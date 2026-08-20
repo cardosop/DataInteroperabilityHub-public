@@ -5,6 +5,8 @@
  */
 
 import { useEffect, useState } from 'react';
+import { Breadcrumbs } from '../../../shared/components/Breadcrumbs';
+import { Button } from '../../../shared/components/Button';
 import { ErrorDisplay } from '../../../shared/components/ErrorDisplay';
 import { LoadingSpinner } from '../../../shared/components/LoadingSpinner';
 import type { ApiError } from '../../../shared/types/api';
@@ -50,7 +52,9 @@ export function ProfilePage() {
 
   const validate = (): boolean => {
     const errs: Record<string, string> = {};
-    if (displayName.length > DISPLAY_NAME_MAX_LENGTH) {
+    if (!displayName.trim()) {
+      errs.display_name = 'Display name is required';
+    } else if (displayName.length > DISPLAY_NAME_MAX_LENGTH) {
       errs.display_name = `Display name must be at most ${DISPLAY_NAME_MAX_LENGTH} characters`;
     }
     if (avatar.trim()) {
@@ -81,7 +85,9 @@ export function ProfilePage() {
       };
       const updated = await authService.updateProfile(payload);
       setUser(updated);
-      await refreshUser();
+      // Pass the PATCH response directly to avoid a redundant GET /auth/me/ that can race
+      // with parallel E2E workers modifying the same user's profile concurrently.
+      await refreshUser(updated);
       setSuccessMessage('Profile updated successfully.');
     } catch (err) {
       setError(normalizeError(err));
@@ -102,6 +108,13 @@ export function ProfilePage() {
 
   return (
     <div className="profile-page">
+      <Breadcrumbs
+        items={[
+          { label: 'Home', href: '/' },
+          { label: 'Settings', href: '/settings/profile' },
+          { label: 'Profile' },
+        ]}
+      />
       <div className="profile-page-header">
         <h1>Profile</h1>
         <p className="profile-page-description">
@@ -127,6 +140,7 @@ export function ProfilePage() {
             id="profile-display_name"
             name="display_name"
             type="text"
+            required
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
             placeholder="Your display name"
@@ -162,9 +176,9 @@ export function ProfilePage() {
         </div>
 
         <div className="profile-form-actions">
-          <button type="submit" className="btn-save" disabled={saving}>
-            {saving ? 'Saving...' : 'Save'}
-          </button>
+          <Button variant="primary" type="submit" loading={saving}>
+            Save
+          </Button>
         </div>
       </form>
 

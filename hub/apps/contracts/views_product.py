@@ -6,7 +6,9 @@ Product creation and workflow actions for contract viewsets.
 SAVING CHECKPOINT: This module contains product-related actions.
 """
 
-from django.db import transaction
+import contextlib
+from typing import Any
+
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import (
     OpenApiParameter,
@@ -18,13 +20,27 @@ from rest_framework import serializers, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from hub.apps.orchestration.workflows.product_creation import ProductCreationWorkflow
+from hub.apps.core.commercial_hooks import get_product_creation_workflow
 
 from .business_rules import ODPSBusinessRules
-from .models import Contract, OriginalSpecType
+from .models import OriginalSpecType
 from .odps_parser import ODPSParser
 from .odps_version_detection import detect_odps_version
 from .serializers import ProductCreateSerializer
+
+
+def _product_error_response(
+    message: str,
+    code: str,
+    details: dict[str, Any] | None = None,
+    *,
+    http_status: int = status.HTTP_400_BAD_REQUEST,
+) -> Response:
+    """Structured product-API error: tests and clients read ``error.message`` / ``error.code``."""
+    payload: dict[str, Any] = {"message": message, "code": code}
+    if details:
+        payload["details"] = details
+    return Response({"error": payload}, status=http_status)
 
 
 class ContractProductMixin:
@@ -69,6 +85,16 @@ class ContractProductMixin:
         }
         """
         self.check_auditor_permissions(request, "create")
+        # Phase 227 Wave 1 (227.L8.1) — 2 MB cap. Same envelope as
+        # the standard contract-create path. Without this, ODPS
+        # bodies could route around the cap via /contracts/products/.
+        from rest_framework.response import Response
+
+        from .serializers import payload_size_envelope
+
+        envelope = payload_size_envelope(request.data)
+        if envelope is not None:
+            return Response(envelope, status=413)
         serializer = ProductCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -82,9 +108,9 @@ class ContractProductMixin:
             request.user.tenant if hasattr(request.user, "tenant") and request.user.tenant else None
         )
         if not tenant:
-            return Response(
-                {"error": "User must belong to a tenant to create products"},
-                status=status.HTTP_400_BAD_REQUEST,
+            return _product_error_response(
+                "User must belong to a tenant to create products",
+                "TENANT_REQUIRED",
             )
 
         # Phase 18.2.4: Validate ODPS via business rules before starting workflow
@@ -96,13 +122,10 @@ class ContractProductMixin:
         try:
             odps_doc = ODPSParser.parse(content=original_raw, format=format_str)
         except Exception as parse_err:
-            return Response(
-                {
-                    "error": f"Failed to parse ODPS document: {parse_err}",
-                    "code": "ODPS_PARSE_FAILED",
-                    "details": {"error": str(parse_err)},
-                },
-                status=status.HTTP_400_BAD_REQUEST,
+            return _product_error_response(
+                f"Failed to parse ODPS document: {parse_err}",
+                "ODPS_PARSE_FAILED",
+                {"error": str(parse_err)},
             )
         try:
             odps_version = detect_odps_version(odps_doc) or "4.1"
@@ -111,32 +134,25 @@ class ContractProductMixin:
         odps_rules = ODPSBusinessRules()
         structure_result = odps_rules.validate_odps_structure(odps_doc, strict=False)
         if not structure_result.is_valid:
-            return Response(
+            return _product_error_response(
+                "; ".join(structure_result.errors) or "ODPS structure validation failed",
+                "BUSINESS_RULES_VALIDATION",
                 {
-                    "error": "; ".join(structure_result.errors)
-                    or "ODPS structure validation failed",
-                    "code": "BUSINESS_RULES_VALIDATION",
-                    "details": {
-                        "validation_errors": structure_result.errors,
-                        "warnings": structure_result.warnings,
-                        "version": odps_version,
-                    },
+                    "validation_errors": structure_result.errors,
+                    "warnings": structure_result.warnings,
+                    "version": odps_version,
                 },
-                status=status.HTTP_400_BAD_REQUEST,
             )
         version_result = odps_rules.validate_odps_version(odps_doc, required_version=odps_version)
         if not version_result.is_valid:
-            return Response(
+            return _product_error_response(
+                "; ".join(version_result.errors) or "ODPS version validation failed",
+                "BUSINESS_RULES_VALIDATION",
                 {
-                    "error": "; ".join(version_result.errors) or "ODPS version validation failed",
-                    "code": "BUSINESS_RULES_VALIDATION",
-                    "details": {
-                        "validation_errors": version_result.errors,
-                        "warnings": version_result.warnings,
-                        "version": odps_version,
-                    },
+                    "validation_errors": version_result.errors,
+                    "warnings": version_result.warnings,
+                    "version": odps_version,
                 },
-                status=status.HTTP_400_BAD_REQUEST,
             )
 
         # Execute ProductCreationWorkflow
@@ -144,6 +160,7 @@ class ContractProductMixin:
         # In production, execute asynchronously and return workflow instance ID
         import os
         import sys
+
         from django.conf import settings
 
         is_test_env = False
@@ -153,8 +170,7 @@ class ContractProductMixin:
         if not is_test_env and hasattr(sys, "argv"):
             test_indicators = ["test", "pytest", "unittest"]
             is_test_env = any(
-                any(indicator in arg.lower() for indicator in test_indicators)
-                for arg in sys.argv
+                any(indicator in arg.lower() for indicator in test_indicators) for arg in sys.argv
             )
         if not is_test_env:
             try:
@@ -162,11 +178,20 @@ class ContractProductMixin:
                 is_test_env = "test" in db_name.lower() or db_name.startswith("test_")
             except Exception:
                 pass
-        
+
         try:
             if is_test_env:
                 # Synchronous execution for tests - returns contracts directly
-                result = ProductCreationWorkflow.execute(
+                workflow = get_product_creation_workflow()
+                if workflow is None:
+                    return Response(
+                        {
+                            "error_code": "FEATURE_NOT_AVAILABLE",
+                            "detail": "Product creation is a SaaS feature — not available in this deployment.",
+                        },
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
+                result = workflow.execute(
                     original_raw=original_raw,
                     original_format=original_format,
                     tenant_id=str(tenant.id),
@@ -174,12 +199,13 @@ class ContractProductMixin:
                     asset_id=str(asset_id) if asset_id else None,
                     resolve_external_refs=resolve_external_refs,
                 )
-                
+
                 # Serialize contracts for response
                 from .serializers import ContractSerializer
+
                 odps_contract_data = ContractSerializer(result["odps_contract"]).data
                 odcs_contract_data = ContractSerializer(result["odcs_contract"]).data
-                
+
                 return Response(
                     {
                         "odps_contract": odps_contract_data,
@@ -190,7 +216,7 @@ class ContractProductMixin:
                 )
             else:
                 # Asynchronous execution for production
-                result = ProductCreationWorkflow.execute_start(
+                result = workflow.execute_start(
                     original_raw=original_raw,
                     original_format=original_format,
                     tenant_id=str(tenant.id),
@@ -210,26 +236,21 @@ class ContractProductMixin:
                     status=status.HTTP_202_ACCEPTED,
                 )
         except ValueError as e:
-            return Response(
-                {
-                    "error": "Product creation failed",
-                    "code": "WORKFLOW_EXECUTION_FAILED",
-                    "details": {"error": str(e)},
-                },
-                status=status.HTTP_400_BAD_REQUEST,
+            return _product_error_response(
+                str(e) or "Product creation failed",
+                "WORKFLOW_EXECUTION_FAILED",
+                {"error": str(e)},
             )
         except Exception as e:
             import logging
 
             logger = logging.getLogger(__name__)
             logger.exception("Product creation failed: %s", e)
-            return Response(
-                {
-                    "error": f"Product creation failed: {str(e)}",
-                    "code": "INTERNAL_ERROR",
-                    "details": {"error": str(e)},
-                },
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            return _product_error_response(
+                f"Product creation failed: {e!s}",
+                "INTERNAL_ERROR",
+                {"error": str(e)},
+                http_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
     @extend_schema(
@@ -303,7 +324,7 @@ class ContractProductMixin:
             WorkflowStatus.ROLLING_BACK: "RUNNING",
             WorkflowStatus.ROLLED_BACK: "FAILED",
         }
-        api_status = status_map.get(workflow_instance.status, "PENDING")
+        status_map.get(workflow_instance.status, "PENDING")
 
         if workflow_instance.status == WorkflowStatus.RUNNING:
             status_data = {
@@ -326,15 +347,11 @@ class ContractProductMixin:
             odps_contract = None
             odcs_contract = None
             if odps_contract_id:
-                try:
+                with contextlib.suppress(Contract.DoesNotExist):
                     odps_contract = Contract.objects.get(id=odps_contract_id)
-                except Contract.DoesNotExist:
-                    pass
             if odcs_contract_id:
-                try:
+                with contextlib.suppress(Contract.DoesNotExist):
                     odcs_contract = Contract.objects.get(id=odcs_contract_id)
-                except Contract.DoesNotExist:
-                    pass
             status_data = {
                 "workflow_instance_id": str(workflow_instance.id),
                 "status": "COMPLETED",
@@ -399,16 +416,21 @@ class ContractProductMixin:
             if hasattr(request, "user") and request.user and not request.user.is_anonymous:
                 user_id = str(request.user.id)
 
-            # Use PaymentGatewayService to get payment gateways
+            # Payment gateways resolve through the commercial hook
+            # (marketplace registers the provider); core-only mode has no
+            # payment layer → an empty gateway list.
+            from hub.apps.core.commercial_hooks import list_payment_gateways_for_contract
             from hub.apps.core.services.base import NotFoundError as ServiceNotFoundError
             from hub.apps.core.services.base import ValidationError as ServiceValidationError
-            from hub.apps.marketplace.payment_gateway_service import PaymentGatewayService
 
             try:
-                payment_gateway_service = PaymentGatewayService(
-                    tenant_id=tenant_id, user_id=user_id
+                payment_gateways = list_payment_gateways_for_contract(
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    contract_id=str(contract.id),
                 )
-                payment_gateways = payment_gateway_service.list_payment_gateways(str(contract.id))
+                if payment_gateways is None:
+                    payment_gateways = {}
 
                 return Response(
                     {
@@ -441,9 +463,9 @@ class ContractProductMixin:
             import logging
 
             logger = logging.getLogger(__name__)
-            logger.error(f"Failed to get payment gateways: {str(e)}", exc_info=True)
+            logger.error(f"Failed to get payment gateways: {e!s}", exc_info=True)
             return Response(
-                {"error": f"Failed to get payment gateways: {str(e)}"},
+                {"error": f"Failed to get payment gateways: {e!s}"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
@@ -576,9 +598,9 @@ class ContractProductMixin:
             import logging
 
             logger = logging.getLogger(__name__)
-            logger.error(f"Failed to get product strategy: {str(e)}", exc_info=True)
+            logger.error(f"Failed to get product strategy: {e!s}", exc_info=True)
             return Response(
-                {"error": f"Failed to get product strategy: {str(e)}"},
+                {"error": f"Failed to get product strategy: {e!s}"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
@@ -642,17 +664,8 @@ class ContractProductMixin:
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            # Get language code from query params
-            lang = request.query_params.get("lang")
-            if not lang:
-                return Response(
-                    {
-                        "error": "lang query parameter is required",
-                        "error_code": "VALIDATION_ERROR",
-                        "details": {"message": "Language code (ISO 639-1) must be provided"},
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+            # Get language code from query params (default: "en")
+            lang = request.query_params.get("lang", "en")
 
             # Get product details from original_raw if available, otherwise from hub_contract_json
             product_details = None
@@ -697,8 +710,8 @@ class ContractProductMixin:
             import logging
 
             logger = logging.getLogger(__name__)
-            logger.error(f"Failed to get product details: {str(e)}", exc_info=True)
+            logger.error(f"Failed to get product details: {e!s}", exc_info=True)
             return Response(
-                {"error": f"Failed to get product details: {str(e)}"},
+                {"error": f"Failed to get product details: {e!s}"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )

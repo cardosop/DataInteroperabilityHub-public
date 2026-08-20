@@ -6,10 +6,13 @@ Uses JWT Bearer token authentication.
 """
 
 import os
+import unittest
 
+import httpx
 import pytest
 from django.test import TestCase
 
+from hub.apps.core.services.base import ConnectionError as HubConnectionError
 from hub.apps.core.services.base import NotFoundError
 from hub.apps.integrations.base import MarketplaceType, SyncDirection
 from hub.apps.integrations.config.marketplace_instances import get_marketplace_instance_config
@@ -21,21 +24,33 @@ def handle_auth_failure(e: Exception) -> None:
     """
     Handle authentication failures by skipping tests with clear message.
 
+    Uses ``unittest.SkipTest`` which is an ``Exception`` subclass.
+    Since this function is always called from inside ``except Exception:``
+    blocks in test methods, the ``SkipTest`` raised here propagates
+    *out* of the except block (Python does not re-catch exceptions
+    raised within an except clause) and reaches Django's test runner,
+    which correctly marks the test as skipped.
+
     Args:
         e: Exception that may indicate authentication failure
-
-    Raises:
-        pytest.skip: If exception indicates authentication failure
     """
+    # Never skip on assertion failures — those are real test bugs.
+    if isinstance(e, (AssertionError, unittest.SkipTest)):
+        raise
+
     error_str = str(e).lower()
     if (
         "authentication failed" in error_str
-        or "signin" in error_str
-        or "login" in error_str
         or "jwt token" in error_str
         or "redirected to signin" in error_str
+        # ``dados.gov.br`` returns a bare HTTP 401 (no descriptive body)
+        # when the JWT token is missing/expired/revoked.
+        or "401" in error_str
+        or "unauthorized" in error_str
     ):
-        pytest.skip(f"JWT token authentication failed (token may be expired or invalid): {e}")
+        raise unittest.SkipTest(
+            f"JWT token authentication failed (token may be expired or invalid): {e}"
+        )
 
 
 @pytest.mark.integration
@@ -50,17 +65,20 @@ class TestDadosGovBrConnectorIntegration(TestCase):
     @classmethod
     def setUpClass(cls):
         """Set up test class with real dados.gov.br connector."""
-        super().setUpClass()
-
-        # Get JWT token from environment (check new name first, then deprecated name for backward compatibility)
+        # Check skip conditions BEFORE super().setUpClass() so that if we
+        # raise SkipTest, no class-level atomics are opened and the PG
+        # connection is not left in a stale transaction for the next class.
         cls.jwt_token = os.getenv("DADOS_GOV_BR_API_KEY") or os.getenv("CKAN_DADOS_GOV_BR_API_KEY")
         if not cls.jwt_token:
-            pytest.skip("CKAN_DADOS_GOV_BR_API_KEY not set - skipping integration tests")
+            raise unittest.SkipTest(
+                "CKAN_DADOS_GOV_BR_API_KEY not set - skipping integration tests"
+            )
 
-        # Get instance configuration
         cls.instance_config = get_marketplace_instance_config("dados.gov.br")
         if not cls.instance_config:
-            pytest.skip("dados.gov.br instance configuration not found")
+            raise unittest.SkipTest("dados.gov.br instance configuration not found")
+
+        super().setUpClass()
 
         # Create connector
         assert cls.instance_config is not None
@@ -91,19 +109,13 @@ class TestDadosGovBrConnectorIntegration(TestCase):
         try:
             result = self.connector.test_connection()
             assert result is True
-        except (ValueError, ConnectionError) as e:
-            # Check if it's an authentication failure
-            error_str = str(e).lower()
-            if (
-                "authentication failed" in error_str
-                or "signin" in error_str
-                or "jwt token" in error_str
-            ):
-                pytest.skip(
-                    f"JWT token authentication failed (token may be expired or invalid): {e}"
-                )
+        except unittest.SkipTest:
+            raise
+        except (ValueError, ConnectionError, HubConnectionError, httpx.HTTPStatusError) as e:
+            handle_auth_failure(e)
             pytest.fail(f"Connection test failed: {e}")
         except Exception as e:
+            handle_auth_failure(e)
             pytest.fail(f"Connection test failed: {e}")
 
     def test_list_listings_basic(self):
@@ -118,16 +130,25 @@ class TestDadosGovBrConnectorIntegration(TestCase):
                 assert listing.marketplace_id is not None
                 assert listing.title is not None
                 assert listing.marketplace_type == MarketplaceType.CKAN_INSTANCE
-        except ValueError as e:
-            # Check if it's an authentication failure
-            if "authentication failed" in str(e).lower() or "signin" in str(e).lower():
-                pytest.skip(f"JWT token authentication failed (token may be expired): {e}")
+        except unittest.SkipTest:
+            raise
+        except (ValueError, ConnectionError, HubConnectionError, httpx.HTTPStatusError) as e:
+            handle_auth_failure(e)
             pytest.fail(f"list_listings failed: {e}")
         except Exception as e:
+            handle_auth_failure(e)
             pytest.fail(f"list_listings failed: {e}")
 
     def test_list_listings_with_filters(self):
-        """Test listing datasets with filters."""
+        """Test listing datasets with query filter.
+
+        The ``q`` filter is passed through to the API as the query
+        parameter.  E2E validation of filter semantics (whether returned
+        datasets actually match the query) cannot be done without
+        inspecting HTTP requests, which this integration test does not
+        do.  This test validates that the filtered call completes without
+        errors and respects the result limit.
+        """
         try:
             listings = self.connector.list_listings(filters={"q": "dados"}, limit=3)
             assert isinstance(listings, list)
@@ -136,6 +157,7 @@ class TestDadosGovBrConnectorIntegration(TestCase):
             handle_auth_failure(e)
             pytest.fail(f"list_listings with filters failed: {e}")
         except Exception as e:
+            handle_auth_failure(e)
             pytest.fail(f"list_listings with filters failed: {e}")
 
     def test_list_listings_pagination(self):
@@ -160,6 +182,7 @@ class TestDadosGovBrConnectorIntegration(TestCase):
             handle_auth_failure(e)
             pytest.fail(f"list_listings pagination failed: {e}")
         except Exception as e:
+            handle_auth_failure(e)
             pytest.fail(f"list_listings pagination failed: {e}")
 
     def test_get_listing_by_id(self):
@@ -168,7 +191,7 @@ class TestDadosGovBrConnectorIntegration(TestCase):
             # First, get a listing ID from search
             listings = self.connector.list_listings(limit=1)
             if not listings:
-                pytest.skip("No datasets available for testing")
+                raise unittest.SkipTest("No datasets available for testing")
 
             listing_id = listings[0].marketplace_id
 
@@ -181,11 +204,12 @@ class TestDadosGovBrConnectorIntegration(TestCase):
             assert listing.title is not None
             assert listing.marketplace_type == MarketplaceType.CKAN_INSTANCE
         except NotFoundError:
-            pytest.skip("Dataset not found - may have been deleted")
+            raise unittest.SkipTest("Dataset not found - may have been deleted")
         except ValueError as e:
             handle_auth_failure(e)
             pytest.fail(f"get_listing failed: {e}")
         except Exception as e:
+            handle_auth_failure(e)
             pytest.fail(f"get_listing failed: {e}")
 
     def test_get_listing_not_found(self):
@@ -193,10 +217,13 @@ class TestDadosGovBrConnectorIntegration(TestCase):
         try:
             with pytest.raises(NotFoundError):
                 self.connector.get_listing("non-existent-dataset-id-12345")
-        except (ValueError, ConnectionError) as e:
-            # If authentication fails, skip this test
+        except (ValueError, ConnectionError, HubConnectionError, httpx.HTTPStatusError) as e:
+            # If authentication fails, skip this test.  handle_auth_failure
+            # raises SkipTest when it matches an auth/network pattern;
+            # if it returns without raising, the error is unrelated and
+            # should be re-raised as a test failure.
             handle_auth_failure(e)
-            pytest.skip(f"Cannot test NotFoundError due to authentication failure: {e}")
+            raise  # non-auth error — fail the test
 
     def test_list_resources(self):
         """Test listing resources for a dataset."""
@@ -204,7 +231,7 @@ class TestDadosGovBrConnectorIntegration(TestCase):
             # First, get a listing with resources
             listings = self.connector.list_listings(limit=10)
             if not listings:
-                pytest.skip("No datasets available for testing")
+                raise unittest.SkipTest("No datasets available for testing")
 
             # Find a listing with resources
             listing_with_resources = None
@@ -214,11 +241,16 @@ class TestDadosGovBrConnectorIntegration(TestCase):
                     if resources:
                         listing_with_resources = listing
                         break
-                except Exception:
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to list resources for listing %r: %s",
+                        listing.marketplace_id,
+                        exc,
+                    )
                     continue
 
             if not listing_with_resources:
-                pytest.skip("No datasets with resources available for testing")
+                raise unittest.SkipTest("No datasets with resources available for testing")
 
             assert listing_with_resources.marketplace_id is not None
             resources = self.connector.list_resources(listing_with_resources.marketplace_id)
@@ -229,11 +261,12 @@ class TestDadosGovBrConnectorIntegration(TestCase):
                 assert resource.resource_id is not None
                 assert resource.name is not None
         except NotFoundError:
-            pytest.skip("Dataset not found - may have been deleted")
+            raise unittest.SkipTest("Dataset not found - may have been deleted")
         except ValueError as e:
             handle_auth_failure(e)
             pytest.fail(f"list_resources failed: {e}")
         except Exception as e:
+            handle_auth_failure(e)
             pytest.fail(f"list_resources failed: {e}")
 
     def test_swagger_dataset_to_listing_mapping(self):
@@ -241,7 +274,7 @@ class TestDadosGovBrConnectorIntegration(TestCase):
         try:
             listings = self.connector.list_listings(limit=1)
             if not listings:
-                pytest.skip("No datasets available for testing")
+                raise unittest.SkipTest("No datasets available for testing")
 
             listing = listings[0]
 
@@ -254,6 +287,7 @@ class TestDadosGovBrConnectorIntegration(TestCase):
             handle_auth_failure(e)
             pytest.fail(f"Dataset mapping failed: {e}")
         except Exception as e:
+            handle_auth_failure(e)
             pytest.fail(f"Dataset mapping failed: {e}")
 
     def test_swagger_resource_to_marketplace_resource_mapping(self):
@@ -262,7 +296,7 @@ class TestDadosGovBrConnectorIntegration(TestCase):
             # Get a listing with resources
             listings = self.connector.list_listings(limit=10)
             if not listings:
-                pytest.skip("No datasets available for testing")
+                raise unittest.SkipTest("No datasets available for testing")
 
             # Find a listing with resources
             listing_with_resources = None
@@ -272,15 +306,20 @@ class TestDadosGovBrConnectorIntegration(TestCase):
                     if resources:
                         listing_with_resources = listing
                         break
-                except Exception:
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to list resources for listing %r: %s",
+                        listing.marketplace_id,
+                        exc,
+                    )
                     continue
 
             if not listing_with_resources:
-                pytest.skip("No datasets with resources available for testing")
+                raise unittest.SkipTest("No datasets with resources available for testing")
 
             resources = self.connector.list_resources(listing_with_resources.marketplace_id)
             if not resources:
-                pytest.skip("No resources available for testing")
+                raise unittest.SkipTest("No resources available for testing")
 
             resource = resources[0]
 
@@ -293,6 +332,7 @@ class TestDadosGovBrConnectorIntegration(TestCase):
             handle_auth_failure(e)
             pytest.fail(f"Resource mapping failed: {e}")
         except Exception as e:
+            handle_auth_failure(e)
             pytest.fail(f"Resource mapping failed: {e}")
 
     def test_jwt_token_authentication(self):
@@ -305,10 +345,11 @@ class TestDadosGovBrConnectorIntegration(TestCase):
             # Try to list listings - should work with valid token
             listings = self.connector.list_listings(limit=1)
             assert isinstance(listings, list)
-        except (ValueError, ConnectionError) as e:
+        except (ValueError, ConnectionError, HubConnectionError, httpx.HTTPStatusError) as e:
             handle_auth_failure(e)
             pytest.fail(f"JWT token authentication failed: {e}")
         except Exception as e:
+            handle_auth_failure(e)
             pytest.fail(f"JWT token authentication failed: {e}")
 
     def test_endpoint_resolution(self):
@@ -322,10 +363,11 @@ class TestDadosGovBrConnectorIntegration(TestCase):
             if listings:
                 listing = self.connector.get_listing(listings[0].marketplace_id)
                 assert listing is not None
-        except (ValueError, ConnectionError) as e:
+        except (ValueError, ConnectionError, HubConnectionError, httpx.HTTPStatusError) as e:
             handle_auth_failure(e)
             pytest.fail(f"Endpoint resolution failed: {e}")
         except Exception as e:
+            handle_auth_failure(e)
             pytest.fail(f"Endpoint resolution failed: {e}")
 
 
@@ -340,14 +382,16 @@ class TestDadosGovBrAPIClientIntegration(TestCase):
     @classmethod
     def setUpClass(cls):
         """Set up test class with real API client."""
-        super().setUpClass()
-
-        # Get JWT token from environment (check new name first, then deprecated name for backward compatibility)
+        # Check skip conditions BEFORE super().setUpClass() so that if we
+        # raise SkipTest, no class-level atomics are opened and the PG
+        # connection is not left in a stale transaction for the next class.
         cls.jwt_token = os.getenv("DADOS_GOV_BR_API_KEY") or os.getenv("CKAN_DADOS_GOV_BR_API_KEY")
         if not cls.jwt_token:
-            pytest.skip(
+            raise unittest.SkipTest(
                 "DADOS_GOV_BR_API_KEY or CKAN_DADOS_GOV_BR_API_KEY not set - skipping integration tests"
             )
+
+        super().setUpClass()
 
         # Create API client (use api_client to avoid conflict with Django TestCase.client)
         assert cls.jwt_token is not None
@@ -365,14 +409,15 @@ class TestDadosGovBrAPIClientIntegration(TestCase):
         """Test loading Swagger specification."""
         try:
             spec = self.api_client.load_swagger_spec("https://dados.gov.br/v3/api-docs")
-            # Spec may be None if endpoint returns HTML instead of JSON
-            # This is acceptable - we have fallback endpoints
-            if spec:
-                assert isinstance(spec, dict)
-                assert "paths" in spec or "openapi" in spec or "swagger" in spec
-        except Exception as e:
-            # Swagger spec loading may fail - that's OK, we have fallbacks
-            pytest.skip(f"Swagger spec loading failed (acceptable): {e}")
+        except (httpx.RequestError, httpx.HTTPStatusError) as e:
+            # Network/API errors are expected when the external service is
+            # unavailable — skip gracefully.
+            raise unittest.SkipTest(f"Swagger spec endpoint unavailable: {e}")
+        # Spec may be None if endpoint returns HTML instead of JSON.
+        # This is acceptable — we have fallback endpoints.
+        if spec is not None:
+            assert isinstance(spec, dict)
+            assert "paths" in spec or "openapi" in spec or "swagger" in spec
 
     def test_get_endpoint_path(self):
         """Test endpoint path resolution."""
@@ -397,6 +442,7 @@ class TestDadosGovBrAPIClientIntegration(TestCase):
             handle_auth_failure(e)
             pytest.fail(f"search_datasets failed: {e}")
         except Exception as e:
+            handle_auth_failure(e)
             pytest.fail(f"search_datasets failed: {e}")
 
     def test_get_dataset(self):
@@ -421,7 +467,7 @@ class TestDadosGovBrAPIClientIntegration(TestCase):
                         results = result.get("results", [])
 
             if not results:
-                pytest.skip("No datasets available for testing")
+                raise unittest.SkipTest("No datasets available for testing")
 
             # Extract dataset ID (handle Portuguese: identificador, English: id, name)
             dataset_data = results[0]
@@ -431,7 +477,7 @@ class TestDadosGovBrAPIClientIntegration(TestCase):
                 or dataset_data.get("name")
             )
             if not dataset_id:
-                pytest.skip("Dataset ID not found in search results")
+                raise unittest.SkipTest("Dataset ID not found in search results")
 
             # Get the dataset
             response = self.api_client.get_dataset(dataset_id)
@@ -442,21 +488,22 @@ class TestDadosGovBrAPIClientIntegration(TestCase):
             handle_auth_failure(e)
             pytest.fail(f"get_dataset failed: {e}")
         except Exception as e:
+            handle_auth_failure(e)
             pytest.fail(f"get_dataset failed: {e}")
 
-    def test_bearer_token_in_headers(self):
-        """Test that Bearer token is included in request headers."""
-        # This is tested implicitly by successful API calls
-        # If token wasn't included, we'd get 401 Unauthorized
+    def test_search_datasets_with_token_auth(self):
+        """Test that search_datasets succeeds with the configured JWT token."""
+        # Token presence is validated implicitly: if the token were missing
+        # or invalid, the API would return 401 Unauthorized.
         try:
             # API requires pagina parameter (page number)
             response = self.api_client.search_datasets(page=1)
             # API returns direct array according to Swagger spec
             assert isinstance(response, list)
-        except (ValueError, ConnectionError) as e:
+        except (ValueError, ConnectionError, HubConnectionError, httpx.HTTPStatusError) as e:
             # If we get authentication failure, token wasn't sent or was invalid
             handle_auth_failure(e)
-            pytest.skip("Bearer token authentication failed - cannot test headers")
+            raise unittest.SkipTest("Bearer token authentication failed - cannot test headers")
         except Exception as e:
             # If we get 401, token wasn't sent or was invalid
             if (
@@ -465,7 +512,7 @@ class TestDadosGovBrAPIClientIntegration(TestCase):
                 or "authentication failed" in str(e).lower()
             ):
                 handle_auth_failure(e)
-                pytest.skip("Bearer token not included in headers or invalid")
+                raise unittest.SkipTest("Bearer token not included in headers or invalid")
             raise
 
 
@@ -513,8 +560,10 @@ class TestDadosGovBrBackwardCompatibility(TestCase):
                 "demo.ckan.org"
             )
             assert isinstance(connector, CKANConnector)
-        except Exception as e:
-            pytest.skip(f"CKANConnector not registered or demo.ckan.org unavailable: {e}")
+        except (ValueError, ConnectionError, httpx.RequestError, httpx.HTTPStatusError) as e:
+            raise unittest.SkipTest(
+                f"CKANConnector not registered or demo.ckan.org unavailable: {e}"
+            )
 
     def test_data_gov_uses_ckan_connector(self):
         """Test that data.gov uses standard CKANConnector."""
@@ -531,7 +580,7 @@ class TestDadosGovBrBackwardCompatibility(TestCase):
             connector = MarketplaceConnectorFactory.create_ckan_connector_from_instance("data.gov")
             assert isinstance(connector, CKANConnector)
         except Exception as e:
-            pytest.skip(f"CKANConnector not registered or data.gov unavailable: {e}")
+            raise unittest.SkipTest(f"CKANConnector not registered or data.gov unavailable: {e}")
 
     def test_dados_gov_br_uses_swagger_connector(self):
         """Test that dados.gov.br uses DadosGovBrConnector."""
@@ -551,12 +600,14 @@ class TestDadosGovBrBackwardCompatibility(TestCase):
             )
             assert isinstance(connector, DadosGovBrConnector)
         except Exception as e:
-            pytest.skip(f"DadosGovBrConnector creation failed: {e}")
+            raise unittest.SkipTest(f"DadosGovBrConnector creation failed: {e}")
 
     def test_list_listings_with_zero_limit(self):
         """Test list_listings() edge case with zero limit"""
         if self.connector is None:
-            pytest.skip("dados.gov.br connector not available (config or API key missing)")
+            raise unittest.SkipTest(
+                "dados.gov.br connector not available (config or API key missing)"
+            )
         try:
             listings = self.connector.list_listings(limit=0)
             self.assertIsInstance(listings, list)
@@ -566,16 +617,14 @@ class TestDadosGovBrBackwardCompatibility(TestCase):
             raise
 
     def test_list_listings_with_none_limit(self):
-        """Test list_listings() error handling with None limit"""
+        """Test list_listings() treats None limit as unbounded (no limit)."""
         if self.connector is None:
-            pytest.skip("dados.gov.br connector not available (config or API key missing)")
+            raise unittest.SkipTest(
+                "dados.gov.br connector not available (config or API key missing)"
+            )
         try:
-            listings = self.connector.list_listings(limit=None)  # type: ignore[arg-type]
-            # Should handle None limit gracefully (may use default)
+            listings = self.connector.list_listings(limit=None)  # type: ignore[arg-type]  # test: None limit for unbounded list exercise
             self.assertIsInstance(listings, list)
-        except (ValueError, TypeError):
-            # Expected if validation is strict
-            pass
         except Exception as e:
             handle_auth_failure(e)
             raise
@@ -583,7 +632,9 @@ class TestDadosGovBrBackwardCompatibility(TestCase):
     def test_get_listing_with_empty_id(self):
         """Test get_listing() error handling with empty ID"""
         if self.connector is None:
-            pytest.skip("dados.gov.br connector not available (config or API key missing)")
+            raise unittest.SkipTest(
+                "dados.gov.br connector not available (config or API key missing)"
+            )
         try:
             with self.assertRaises((ValueError, NotFoundError)):
                 self.connector.get_listing("")
@@ -594,10 +645,12 @@ class TestDadosGovBrBackwardCompatibility(TestCase):
     def test_get_listing_with_none_id(self):
         """Test get_listing() error handling with None ID"""
         if self.connector is None:
-            pytest.skip("dados.gov.br connector not available (config or API key missing)")
+            raise unittest.SkipTest(
+                "dados.gov.br connector not available (config or API key missing)"
+            )
         try:
             with self.assertRaises((ValueError, TypeError, NotFoundError)):
-                self.connector.get_listing(None)  # type: ignore[arg-type]
+                self.connector.get_listing(None)  # type: ignore[arg-type]  # test: edge-case type exercise
         except Exception as e:
             handle_auth_failure(e)
             raise
@@ -605,7 +658,9 @@ class TestDadosGovBrBackwardCompatibility(TestCase):
     def test_list_resources_with_empty_package_id(self):
         """Test list_resources() error handling with empty package ID"""
         if self.connector is None:
-            pytest.skip("dados.gov.br connector not available (config or API key missing)")
+            raise unittest.SkipTest(
+                "dados.gov.br connector not available (config or API key missing)"
+            )
         try:
             with self.assertRaises((ValueError, NotFoundError)):
                 self.connector.list_resources("")
@@ -616,10 +671,12 @@ class TestDadosGovBrBackwardCompatibility(TestCase):
     def test_list_resources_with_none_package_id(self):
         """Test list_resources() error handling with None package ID"""
         if self.connector is None:
-            pytest.skip("dados.gov.br connector not available (config or API key missing)")
+            raise unittest.SkipTest(
+                "dados.gov.br connector not available (config or API key missing)"
+            )
         try:
             with self.assertRaises((ValueError, TypeError, NotFoundError)):
-                self.connector.list_resources(None)  # type: ignore[arg-type]
+                self.connector.list_resources(None)  # type: ignore[arg-type]  # test: edge-case type exercise
         except Exception as e:
             handle_auth_failure(e)
             raise
@@ -633,8 +690,9 @@ class TestDadosGovBrBackwardCompatibility(TestCase):
     def test_connector_initialization_with_none_jwt_token(self):
         """Test connector initialization error handling with None jwt_token"""
         if self.instance_config is None:
-            pytest.skip("dados.gov.br instance configuration not found")
+            raise unittest.SkipTest("dados.gov.br instance configuration not found")
         with self.assertRaises((ValueError, TypeError)):
             DadosGovBrConnector(
-                base_url=self.instance_config.base_url, jwt_token=None  # type: ignore[arg-type]
+                base_url=self.instance_config.base_url,
+                jwt_token=None,  # type: ignore[arg-type]  # test: edge-case type exercise
             )

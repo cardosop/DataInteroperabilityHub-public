@@ -25,9 +25,15 @@ test.describe('JOURNEY-DEV-002: Integrate via SDK', () => {
       const onDeveloper = page.url().includes('/developer');
       const onLogin = page.url().includes('/login');
       const on403 = page.url().includes('/403');
+      if (onLogin || on403) {
+        test.skip(true, 'Auth/role gated — skipping success assertion');
+        return;
+      }
+      expect(onDeveloper).toBe(true);
       const hasContent =
-        (await page.locator('.developer-portal-page, .app-main, .unavailable-page').count()) > 0;
-      expect(onLogin || on403 || (onDeveloper && hasContent)).toBe(true);
+        (await page.locator('.developer-portal-page, .app-main, [data-testid="app-main"]').count()) > 0;
+      expect(hasContent).toBe(true);
+      await expect(page.locator('.error-display, [data-testid="error-display"]').first()).not.toBeVisible();
     });
 
     test('baas page loads for API keys', async ({ page }) => {
@@ -38,9 +44,15 @@ test.describe('JOURNEY-DEV-002: Integrate via SDK', () => {
       const onBaas = page.url().includes('/baas');
       const onLogin = page.url().includes('/login');
       const on403 = page.url().includes('/403');
+      if (onLogin || on403) {
+        test.skip(true, 'Auth/role gated — skipping success assertion');
+        return;
+      }
+      expect(onBaas).toBe(true);
       const hasContent =
-        (await page.locator('.baas-page, .app-main, .unavailable-page').count()) > 0;
-      expect(onLogin || on403 || (onBaas && hasContent)).toBe(true);
+        (await page.locator('.baas-page, .app-main, [data-testid="app-main"]').count()) > 0;
+      expect(hasContent).toBe(true);
+      await expect(page.locator('.error-display, [data-testid="error-display"]').first()).not.toBeVisible();
     });
   });
 
@@ -61,17 +73,4 @@ test.describe('JOURNEY-DEV-002: Integrate via SDK', () => {
     });
   });
 
-  test.describe('Edge', () => {
-    test('developer and baas routes accessible', async ({ page }) => {
-      await loginAsPersona(page, getExternalDeveloperUser);
-      await page.goto('/developer');
-      await page.waitForLoadState('domcontentloaded');
-      await page.waitForTimeout(2000);
-      expect(
-        page.url().includes('/developer') ||
-          page.url().includes('/403') ||
-          page.url().includes('/login')
-      ).toBe(true);
-    });
-  });
 });

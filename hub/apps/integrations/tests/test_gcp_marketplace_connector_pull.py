@@ -11,14 +11,13 @@ These tests validate:
 - map_to_hub_asset() correctly maps Analytics Hub listings to Hub assets
 """
 
-import unittest
-from typing import Any, Dict
 from unittest.mock import MagicMock, Mock, patch
 
 from django.test import TestCase
 
 from hub.apps.assets.models import AssetSourceType
-from hub.apps.core.services.base import NotFoundError, PermissionError
+from hub.apps.core.resilience.circuit_breaker import reset_circuit_breaker_by_name
+from hub.apps.core.services.base import NotFoundError
 from hub.apps.integrations.base import (
     MarketplaceAssetMapping,
     MarketplaceListing,
@@ -33,8 +32,28 @@ from hub.apps.integrations.connectors.gcp_marketplace_connector import GCPMarket
 class TestGCPMarketplaceConnectorMapToHubAsset(TestCase):
     """Test map_to_hub_asset() method"""
 
+    @classmethod
+    def setUpClass(cls):
+        import unittest as _unittest
+
+        try:
+            from hub.apps.integrations.connectors.gcp_marketplace_connector import (
+                GCPMarketplaceConnector as _GCP,
+            )
+
+            # Construction is where the optional Google Cloud SDK gets
+            # imported.
+            _GCP(project_id="probe", use_adc=True)
+        except (ImportError, ValueError):
+            raise _unittest.SkipTest(
+                "Google Cloud SDK not installed (google-cloud-bigquery etc.)"
+            )
+        super().setUpClass()
+
+
     def setUp(self):
         """Set up test fixtures"""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
         self.connector = GCPMarketplaceConnector(project_id="test-project", use_adc=True)
 
     @patch(
@@ -164,7 +183,7 @@ class TestGCPMarketplaceConnectorMapToHubAsset(TestCase):
     def test_map_to_hub_asset_with_none_listing(self, mock_list_resources):
         """Test map_to_hub_asset() error handling with None listing"""
         with self.assertRaises((ValueError, TypeError)):
-            self.connector.map_to_hub_asset(None)  # type: ignore[arg-type]
+            self.connector.map_to_hub_asset(None)  # type: ignore[arg-type]  # test: edge-case type exercise
 
     @patch(
         "hub.apps.integrations.connectors.gcp_marketplace_connector.GCPMarketplaceConnector.get_listing"
@@ -198,7 +217,7 @@ class TestGCPMarketplaceConnectorMapToHubAsset(TestCase):
     ):
         """Test sync_pull() error handling with None listing_ids"""
         try:
-            result = self.connector.sync_pull(listing_ids=None)  # type: ignore[arg-type]
+            result = self.connector.sync_pull(listing_ids=None)  # type: ignore[arg-type]  # test: None listing_ids for full sync exercise
             # Should handle None gracefully (may use default behavior)
             self.assertIsInstance(result, SyncResult)
         except (ValueError, TypeError):
@@ -248,8 +267,28 @@ class TestGCPMarketplaceConnectorMapToHubAsset(TestCase):
 class TestGCPMarketplaceConnectorSyncPull(TestCase):
     """Test sync_pull() method following metadata-first pattern"""
 
+    @classmethod
+    def setUpClass(cls):
+        import unittest as _unittest
+
+        try:
+            from hub.apps.integrations.connectors.gcp_marketplace_connector import (
+                GCPMarketplaceConnector as _GCP,
+            )
+
+            # Construction is where the optional Google Cloud SDK gets
+            # imported.
+            _GCP(project_id="probe", use_adc=True)
+        except (ImportError, ValueError):
+            raise _unittest.SkipTest(
+                "Google Cloud SDK not installed (google-cloud-bigquery etc.)"
+            )
+        super().setUpClass()
+
+
     def setUp(self):
         """Set up test fixtures"""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
         self.connector = GCPMarketplaceConnector(project_id="test-project", use_adc=True)
 
     @patch(
@@ -402,8 +441,28 @@ class TestGCPMarketplaceConnectorSyncPull(TestCase):
 class TestGCPMarketplaceConnectorMapBigQueryType(TestCase):
     """Test _map_bigquery_type() method"""
 
+    @classmethod
+    def setUpClass(cls):
+        import unittest as _unittest
+
+        try:
+            from hub.apps.integrations.connectors.gcp_marketplace_connector import (
+                GCPMarketplaceConnector as _GCP,
+            )
+
+            # Construction is where the optional Google Cloud SDK gets
+            # imported.
+            _GCP(project_id="probe", use_adc=True)
+        except (ImportError, ValueError):
+            raise _unittest.SkipTest(
+                "Google Cloud SDK not installed (google-cloud-bigquery etc.)"
+            )
+        super().setUpClass()
+
+
     def setUp(self):
         """Set up test fixtures"""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
         self.connector = GCPMarketplaceConnector(project_id="test-project", use_adc=True)
 
     def test_map_bigquery_type_string(self):
@@ -448,8 +507,28 @@ class TestGCPMarketplaceConnectorMapBigQueryType(TestCase):
 class TestGCPMarketplaceConnectorExtractSchema(TestCase):
     """Test _extract_schema_from_bigquery_dataset() method"""
 
+    @classmethod
+    def setUpClass(cls):
+        import unittest as _unittest
+
+        try:
+            from hub.apps.integrations.connectors.gcp_marketplace_connector import (
+                GCPMarketplaceConnector as _GCP,
+            )
+
+            # Construction is where the optional Google Cloud SDK gets
+            # imported.
+            _GCP(project_id="probe", use_adc=True)
+        except (ImportError, ValueError):
+            raise _unittest.SkipTest(
+                "Google Cloud SDK not installed (google-cloud-bigquery etc.)"
+            )
+        super().setUpClass()
+
+
     def setUp(self):
         """Set up test fixtures"""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
         self.connector = GCPMarketplaceConnector(project_id="test-project", use_adc=True)
 
     @patch(
@@ -517,8 +596,28 @@ class TestGCPMarketplaceConnectorExtractSchema(TestCase):
 class TestGCPMarketplaceConnectorSubscribeToListing(TestCase):
     """Test _subscribe_to_listing() method"""
 
+    @classmethod
+    def setUpClass(cls):
+        import unittest as _unittest
+
+        try:
+            from hub.apps.integrations.connectors.gcp_marketplace_connector import (
+                GCPMarketplaceConnector as _GCP,
+            )
+
+            # Construction is where the optional Google Cloud SDK gets
+            # imported.
+            _GCP(project_id="probe", use_adc=True)
+        except (ImportError, ValueError):
+            raise _unittest.SkipTest(
+                "Google Cloud SDK not installed (google-cloud-bigquery etc.)"
+            )
+        super().setUpClass()
+
+
     def setUp(self):
         """Set up test fixtures"""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
         self.connector = GCPMarketplaceConnector(project_id="test-project", use_adc=True)
 
     @patch(
@@ -534,7 +633,6 @@ class TestGCPMarketplaceConnectorSubscribeToListing(TestCase):
         mock_get_client.return_value = mock_client
 
         # Mock subscribe response
-        from unittest.mock import Mock
 
         mock_response = Mock()
         mock_dest_dataset = Mock()

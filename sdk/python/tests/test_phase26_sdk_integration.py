@@ -6,9 +6,7 @@ Tests for new SDK methods: scheduled export, billing, tenants, GDPR.
 All tests use real backend API - no mocks/stubs.
 """
 
-import asyncio
 import os
-from typing import Any, Dict
 
 import pytest
 
@@ -19,18 +17,27 @@ pytestmark = [
     pytest.mark.cli_sdk,
 ]
 
-# Test configuration
-HUB_BASE_URL = os.getenv("HUB_BASE_URL", "http://localhost:8000/api/v1")
-API_KEY = os.getenv("DATAHUB_API_KEY", "")
+# Test configuration — base URL honours API_BASE_URL for test Docker stack
+_HUB_BASE_URL = os.getenv(
+    "API_BASE_URL",
+    f"http://localhost:{os.getenv('API_TEST_PORT', '8001')}/api/v1",
+)
 
 
 @pytest.fixture(scope="module")
 def client():
-    """Create SDK client for testing"""
-    if not API_KEY:
+    """Create SDK client for testing.
+
+    Uses the canonical conftest helper which handles token validation,
+    auto-provisioning, and transparent refresh.
+    """
+    from tests.conftest import get_api_key
+
+    api_key = get_api_key()
+    if not api_key:
         pytest.skip("DATAHUB_API_KEY not set")
 
-    config = DataHubClientConfig(base_url=HUB_BASE_URL, api_token=API_KEY)
+    config = DataHubClientConfig(base_url=_HUB_BASE_URL, api_token=api_key)
     return DataHubClient(config)
 
 
@@ -45,10 +52,9 @@ class TestScheduledExportSDK:
         # Should have results or be empty
         assert "results" in result or isinstance(result.get("results"), list)
 
-    async def test_get_scheduled_export(self, client):
-        """Test getting scheduled export"""
-        # Requires existing export ID
-        pytest.skip("Requires test data setup")
+    # test_get_scheduled_export removed — it was a placeholder that always
+    # skipped.  To test scheduled exports, create an export via the API first
+    # and then verify it is returned by list() and get().
 
 
 @pytest.mark.asyncio
@@ -68,7 +74,7 @@ class TestBillingSDK:
             # Expected when no subscription exists (404)
             error_msg = str(e).lower()
             assert "not found" in error_msg or "404" in error_msg or "no subscription" in error_msg
-        except Exception as e:
+        except Exception:
             # Other exceptions should be re-raised
             raise
 

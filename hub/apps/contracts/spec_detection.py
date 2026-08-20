@@ -3,12 +3,14 @@ Spec Detection and Metadata Tracking
 
 Detects contract specification type (ODPS and ODCS) and tracks original spec metadata.
 """
-from typing import Dict, Any, Tuple, Optional
+
+from typing import Any
+
 from .models import OriginalSpecType
 from .odps_version_detection import detect_odps_version as detect_odps_version_from_data
 
 
-def detect_odps_version(contract_data: Dict[str, Any]) -> Optional[str]:
+def detect_odps_version(contract_data: dict[str, Any]) -> str | None:
     """
     Detect ODPS version from contract data.
 
@@ -35,16 +37,14 @@ def detect_odps_version(contract_data: Dict[str, Any]) -> Optional[str]:
     return version
 
 
-def is_odps_contract(contract_data: Dict[str, Any]) -> bool:
+def is_odps_contract(contract_data: dict[str, Any]) -> bool:
     """
     Check if contract data represents an ODPS contract.
 
-    Detection logic:
-    - Checks for 'schema' field with ODPS indicators:
-      * opendataproducts.org/schema
-      * schemas.opendataproducts.io/spec
-    - Checks for 'open-data-product' in schema URL
-    - Checks for 'product' field (ODPS structure indicator)
+    Detection logic (priority order):
+    1. Bitol ODPS: kind: DataProduct + Bitol schema URL prefix
+    2. Pre-Bitol ODPS schema URLs (opendataproducts.org, schemas.opendataproducts.io)
+    3. Product field with details structure
 
     Args:
         contract_data: Contract data dictionary
@@ -55,11 +55,18 @@ def is_odps_contract(contract_data: Dict[str, Any]) -> bool:
     if not isinstance(contract_data, dict):
         return False
 
+    # 1. Bitol ODPS detection (highest priority — explicit discriminator)
+    #    kind: DataProduct + Bitol schema URL or Bitol apiVersion
+    from .odps_version_detection import _detect_bitol_odps_version
+
+    if _detect_bitol_odps_version(contract_data):
+        return True
+
     # Check for schema field with ODPS indicators
     schema_url = contract_data.get("schema")
     if schema_url and isinstance(schema_url, str):
         schema_lower = schema_url.lower()
-        # Check for ODPS schema URL patterns
+        # Check for pre-Bitol ODPS schema URL patterns
         if "opendataproducts.org/schema" in schema_lower:
             return True
         if "schemas.opendataproducts.io/spec" in schema_lower:
@@ -80,7 +87,10 @@ def is_odps_contract(contract_data: Dict[str, Any]) -> bool:
     # This prevents misclassification when ODCS contracts have version fields that
     # could be interpreted as ODPS versions
     if "apiVersion" in contract_data and "kind" in contract_data:
-        # Strong ODCS indicator - don't check version field for ODPS
+        # Check it's not a Bitol DataProduct (already handled above)
+        if contract_data.get("kind") != "DataProduct":
+            return False
+        # kind=DataProduct without Bitol URL — still ODCS-like, not ODPS
         return False
 
     # ODCS-like structure without ODPS schema/product: has "schema" with "fields" (not schema URL)
@@ -102,7 +112,7 @@ def is_odps_contract(contract_data: Dict[str, Any]) -> bool:
     return False
 
 
-def detect_spec_type(contract_data: Dict[str, Any]) -> Tuple[str, str]:
+def detect_spec_type(contract_data: dict[str, Any]) -> tuple[str, str]:
     """
     Detect contract specification type (ODPS or ODCS).
 
@@ -129,7 +139,14 @@ def detect_spec_type(contract_data: Dict[str, Any]) -> Tuple[str, str]:
     if is_odps_contract(contract_data):
         odps_version = detect_odps_version(contract_data)
         if odps_version and odps_version != "unknown":
-            # Normalize version for storage (use detected version)
+            # Bitol ODPS versions are stored with "bitol-" prefix
+            # (e.g. "bitol-1.0.0") — keep as-is for DB storage.
+            # Both Bitol and pre-Bitol store original_spec_type="ODPS"
+            # and differentiate via original_spec_version prefix.
+            if odps_version.startswith("bitol-"):
+                return OriginalSpecType.ODPS, odps_version
+
+            # Normalize pre-Bitol version for storage
             # For .x versions, use the latest known version in that series
             if odps_version == "3.x":
                 spec_version = "3.9"  # Latest 3.x version
@@ -138,7 +155,7 @@ def detect_spec_type(contract_data: Dict[str, Any]) -> Tuple[str, str]:
             elif odps_version == "1.x":
                 spec_version = "1.9"  # Latest 1.x version
             else:
-                spec_version = odps_version  # Use exact version (4.1, 4.0)
+                spec_version = odps_version  # Exact (4.1, 4.0)
 
             return OriginalSpecType.ODPS, spec_version
         else:
@@ -146,9 +163,10 @@ def detect_spec_type(contract_data: Dict[str, Any]) -> Tuple[str, str]:
             return OriginalSpecType.ODPS, "4.1"
 
     # Check for ODCS - has 'apiVersion' and 'kind' fields
-    if 'apiVersion' in contract_data and 'kind' in contract_data:
+    if "apiVersion" in contract_data and "kind" in contract_data:
         # Use detect_odcs_version to properly extract version (handles -preview suffix)
         from .odcs_version_detection import detect_odcs_version
+
         spec_version = detect_odcs_version(contract_data)
 
         # Default to 3.0.2 if version detection failed
@@ -161,7 +179,7 @@ def detect_spec_type(contract_data: Dict[str, Any]) -> Tuple[str, str]:
     return OriginalSpecType.ODCS, "3.0.2"
 
 
-def extract_original_spec_metadata(contract_data: Dict[str, Any]) -> Dict[str, Any]:
+def extract_original_spec_metadata(contract_data: dict[str, Any]) -> dict[str, Any]:
     """
     Extract original specification metadata from contract.
 
@@ -177,19 +195,21 @@ def extract_original_spec_metadata(contract_data: Dict[str, Any]) -> Dict[str, A
     spec_type, spec_version = detect_spec_type(contract_data)
 
     metadata = {
-        'type': spec_type,
-        'version': spec_version,
+        "type": spec_type,
+        "version": spec_version,
     }
 
     # Extract conformance information (dct:conformsTo)
     conforms_to = extract_conformance_info(contract_data, spec_type)
     if conforms_to:
-        metadata['conforms_to'] = conforms_to
+        metadata["conforms_to"] = conforms_to
 
     return metadata
 
 
-def extract_conformance_info(contract_data: Dict[str, Any], spec_type: str) -> Optional[Dict[str, Any]]:
+def extract_conformance_info(
+    contract_data: dict[str, Any], spec_type: str
+) -> dict[str, Any] | None:
     """
     Extract spec conformance tracking information (dct:conformsTo).
 
@@ -204,28 +224,30 @@ def extract_conformance_info(contract_data: Dict[str, Any], spec_type: str) -> O
         return None
 
     # Check for dct:conformsTo field (Dublin Core Terms)
-    conforms_to = contract_data.get('dct:conformsTo') or contract_data.get('conformsTo')
+    conforms_to = contract_data.get("dct:conformsTo") or contract_data.get("conformsTo")
 
     if conforms_to:
         return {
-            'uri': conforms_to if isinstance(conforms_to, str) else conforms_to.get('uri'),
-            'spec_type': spec_type,
-            'spec_version': detect_spec_type(contract_data)[1]
+            "uri": conforms_to if isinstance(conforms_to, str) else conforms_to.get("uri"),
+            "spec_type": spec_type,
+            "spec_version": detect_spec_type(contract_data)[1],
         }
 
     # For ODCS, check apiVersion as conformance indicator
-    if spec_type == OriginalSpecType.ODCS and 'apiVersion' in contract_data:
-        api_version = contract_data.get('apiVersion')
+    if spec_type == OriginalSpecType.ODCS and "apiVersion" in contract_data:
+        api_version = contract_data.get("apiVersion")
         return {
-            'uri': f"https://bitol-io.github.io/open-data-contract-standard/{api_version.split('/')[-1]}",
-            'spec_type': spec_type,
-            'spec_version': detect_spec_type(contract_data)[1]
+            "uri": f"https://bitol-io.github.io/open-data-contract-standard/{api_version.split('/')[-1]}",
+            "spec_type": spec_type,
+            "spec_version": detect_spec_type(contract_data)[1],
         }
 
     return None
 
 
-def store_original_spec_metadata(hub_contract: Dict[str, Any], contract_data: Dict[str, Any]) -> Dict[str, Any]:
+def store_original_spec_metadata(
+    hub_contract: dict[str, Any], contract_data: dict[str, Any]
+) -> dict[str, Any]:
     """
     Store original specification metadata in HubContract.
 
@@ -248,7 +270,6 @@ def store_original_spec_metadata(hub_contract: Dict[str, Any], contract_data: Di
     original_metadata = extract_original_spec_metadata(contract_data)
 
     # Add original_spec section to HubContract
-    hub_contract['original_spec'] = original_metadata
+    hub_contract["original_spec"] = original_metadata
 
     return hub_contract
-

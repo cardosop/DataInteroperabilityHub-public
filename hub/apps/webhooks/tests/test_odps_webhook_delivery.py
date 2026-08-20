@@ -6,14 +6,13 @@ Uses real HTTP server (TestWebhookServer) for delivery tests; no mocks.
 Uses wait_until for delivery state (no fixed time.sleep) per FIX_PLAN_FLAKY_TESTS_5_6_2.
 """
 
-import json
 import uuid
 
 import pytest
 from django.contrib.auth import get_user_model
-from django.test import TestCase
-from django.utils import timezone
+from django.test import TestCase, override_settings
 
+from hub.apps.core.resilience.circuit_breaker import reset_circuit_breaker_by_name
 from hub.apps.tenants.models import KYCStatus, Tenant, TenantStatus
 from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
 from hub.apps.users.models import UserStatus
@@ -25,7 +24,6 @@ from hub.apps.webhooks.models import (
     WebhookStatus,
 )
 from hub.apps.webhooks.odps_webhook_errors import ODPSWebhookValidationError
-from hub.apps.core.resilience.circuit_breaker import reset_circuit_breaker_by_name
 from hub.apps.webhooks.service import WebhookDeliveryService
 from hub.apps.webhooks.tests.test_odps_webhook_integration import TestWebhookServer
 from tests.utils.polling import wait_until
@@ -34,16 +32,24 @@ pytestmark = pytest.mark.django_db(transaction=True)
 User = get_user_model()
 
 
+@override_settings(WEBHOOK_ASYNC_DELIVERY=False)
 class ODPSWebhookDeliveryTest(TestCase):
     """Integration tests for ODPS webhook delivery"""
 
+    reset_sequences = False
+    serialized_rollback = False
+
+    def _fixture_teardown(self):
+        pass
+
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         reset_circuit_breaker_by_name("webhook-delivery")
         # Create tenant
         self.tenant = Tenant.objects.create(
-            name="Test Tenant",
-            slug="test-tenant",
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.VERIFIED,
         )
@@ -51,7 +57,7 @@ class ODPSWebhookDeliveryTest(TestCase):
 
         # Create user
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"test-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,

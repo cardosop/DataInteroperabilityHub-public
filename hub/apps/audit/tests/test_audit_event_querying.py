@@ -2,7 +2,8 @@
 Unit tests for audit event querying and filtering.
 """
 
-from datetime import timedelta
+import uuid
+from datetime import UTC, timedelta
 
 import pytest
 from django.contrib.auth import get_user_model
@@ -14,7 +15,18 @@ from rest_framework.test import APIClient
 from hub.apps.audit.models import AuditEvent
 from hub.apps.audit.utils import create_audit_event
 from hub.apps.tenants.models import Tenant
-from hub.apps.users.models import UserStatus
+from hub.apps.users.models import Role, UserRole, UserStatus
+
+
+def _grant_role(user, tenant, name):
+    """Phase 224.3.1 — raw audit list/retrieve/export require AUDITOR or
+    TENANT_ADMIN; pre-existing tests assumed any authenticated user could
+    read their tenant's events. Granting AUDITOR in setUp preserves the
+    original assertions under the stricter gate.
+    """
+    role, _ = Role.objects.get_or_create(tenant=tenant, name=name, defaults={"description": name})
+    UserRole.objects.get_or_create(user=user, tenant=tenant, role=role)
+
 
 pytestmark = pytest.mark.django_db(transaction=True)
 User = get_user_model()
@@ -37,13 +49,13 @@ class AuditEventQueryingTest(TestCase):
 
         # Create users
         self.user1 = User.objects.create_user(
-            email="user1@example.com",
+            email=f"user1-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant1,
             status=UserStatus.ACTIVE,
         )
         self.user2 = User.objects.create_user(
-            email="user2@example.com",
+            email=f"user2-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant2,
             status=UserStatus.ACTIVE,
@@ -51,11 +63,15 @@ class AuditEventQueryingTest(TestCase):
 
         # Create platform admin
         self.platform_admin = User.objects.create_user(
-            email="admin@example.com",
+            email=f"admin-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             is_platform_admin=True,
             status=UserStatus.ACTIVE,
         )
+
+        # Phase 224.3.1 — AUDITOR grant required for raw audit endpoint access.
+        _grant_role(self.user1, self.tenant1, "AUDITOR")
+        _grant_role(self.user2, self.tenant2, "AUDITOR")
 
         # Create audit events
         self.event1 = create_audit_event(
@@ -154,6 +170,15 @@ class AuditEventQueryingTest(TestCase):
 
         self.assertNotIn(str(self.event2.id), event_ids)
 
+    def test_filter_by_resource_type_all_results_match(self):
+        """Test filtering by resource_type returns only events of that type."""
+        self.client.force_authenticate(user=self.user1)
+
+        response = self.client.get("/api/v1/audit/audit-events/?resource_type=USER")
+
+        for event in response.data["results"]:
+            self.assertEqual(event["resource_type"], "USER")
+
     def test_filter_by_action_returns_200(self):
         """Test filtering by action returns 200."""
         self.client.force_authenticate(user=self.user1)
@@ -205,13 +230,10 @@ class AuditEventQueryingTest(TestCase):
         # Create an old event with timestamp in the past (20 days ago to ensure it's outside the range)
         # Since audit events are immutable and have auto_now_add, we need to use update() to bypass save()
         # Ensure timezone-aware timestamp
-        from datetime import timezone as dt_timezone
-
-        from hub.apps.audit.models import AuditEvent
 
         old_timestamp = timezone.now() - timedelta(days=20)
         if old_timestamp.tzinfo is None:
-            old_timestamp = timezone.make_aware(old_timestamp, dt_timezone.utc)
+            old_timestamp = timezone.make_aware(old_timestamp, UTC)
 
         old_event = create_audit_event(
             resource_type="TEST", action="OLD_ACTION", actor_user=self.user1, tenant=self.tenant1
@@ -227,12 +249,11 @@ class AuditEventQueryingTest(TestCase):
 
         # Filter for recent events (last 7 days)
         # Ensure start_date is timezone-aware and in UTC
-        from datetime import timezone as dt_timezone
 
         start_datetime = timezone.now() - timedelta(days=7)
         if start_datetime.tzinfo is None:
-            start_datetime = timezone.make_aware(start_datetime, dt_timezone.utc)
-        start_datetime = start_datetime.astimezone(dt_timezone.utc)
+            start_datetime = timezone.make_aware(start_datetime, UTC)
+        start_datetime = start_datetime.astimezone(UTC)
         start_date = start_datetime.isoformat()
 
         response = self.client.get(f"/api/v1/audit/audit-events/?start_date={start_date}")
@@ -260,9 +281,7 @@ class AuditEventQueryingTest(TestCase):
 
                     event_timestamp = parser.isoparse(event_timestamp_str)
                     if event_timestamp.tzinfo is None:
-                        from datetime import timezone as dt_timezone
-
-                        event_timestamp = timezone.make_aware(event_timestamp, dt_timezone.utc)
+                        event_timestamp = timezone.make_aware(event_timestamp, UTC)
                     self.assertGreaterEqual(
                         event_timestamp,
                         start_datetime,
@@ -297,6 +316,19 @@ class AuditEventQueryingTest(TestCase):
         response = self.client.get("/api/v1/audit/audit-events/export/?format=json")
 
         self.assertGreater(len(response.data), 0)
+
+    def test_export_json_events_have_required_fields(self):
+        """Test exported JSON events contain required fields."""
+        self.client.force_authenticate(user=self.user1)
+
+        response = self.client.get("/api/v1/audit/audit-events/export/?format=json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        for event in response.data:
+            self.assertIn("id", event)
+            self.assertIn("action", event)
+            self.assertIn("resource_type", event)
+            self.assertIn("timestamp", event)
 
     def test_export_csv(self):
         """Test exporting audit events as CSV"""

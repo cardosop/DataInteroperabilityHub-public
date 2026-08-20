@@ -5,7 +5,7 @@ Provides secure credential masking for destination configurations.
 """
 
 import logging
-from typing import Any, Dict
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,7 @@ class CredentialManager:
     ]
 
     @staticmethod
-    def get_masked_credentials(scheduled_export) -> Dict[str, Any]:
+    def get_masked_credentials(scheduled_export) -> dict[str, Any]:
         """
         Get masked credentials for a scheduled export.
 
@@ -50,7 +50,7 @@ class CredentialManager:
         Returns:
             Dictionary with masked credentials (sensitive fields masked)
         """
-        destination_config = scheduled_export.destination_config or {}
+        destination_config = scheduled_export.get_destination_config()
         masked_config = {}
 
         # Define sensitive fields to mask based on destination type

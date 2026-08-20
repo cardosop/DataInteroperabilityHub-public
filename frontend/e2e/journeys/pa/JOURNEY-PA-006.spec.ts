@@ -16,14 +16,14 @@ const API_BASE =
   `http://localhost:${DEFAULT_API_PORT}/api/v1`;
 
 test.describe('JOURNEY-PA-006: Monitor Marketplace Health', () => {
-  test.setTimeout(180000);
+  test.setTimeout(90000);
 
   test.describe('Success', () => {
     test('platform admin can view marketplace health metrics', async ({ page }) => {
       const paUser = await getPlatformAdminUser();
       await loginAndNavigateToRoute(page, paUser, '/observability', {
         timeout: 60000,
-        contentSelector: '.observability-page, .monitoring-page, .error-display, [data-testid="forbidden-page"]',
+        contentSelector: '.observability-page, .monitoring-page, .error-display, [data-testid="error-display"], [data-testid="forbidden-page"]',
       });
 
       if (page.url().includes('/403') || page.url().includes('/login')) {
@@ -35,6 +35,7 @@ test.describe('JOURNEY-PA-006: Monitor Marketplace Health', () => {
       const accessToken = await page.evaluate(() => localStorage.getItem('access_token'));
       if (!accessToken) return;
 
+      // intentional: tolerates transient/optional HTTP probe failure — the outer flow has its own primary assertion on the final resource state; this fetch is preparatory.
       const healthResp = await page.request.get(`${API_BASE}/marketplace/health/`, {
         headers: { Authorization: `Bearer ${accessToken}` },
       }).catch(() => null);
@@ -47,7 +48,7 @@ test.describe('JOURNEY-PA-006: Monitor Marketplace Health', () => {
       const hasContent =
         (await page.locator('.observability-page').count()) > 0 ||
         (await page.locator('.metrics-section, .health-section').count()) > 0 ||
-        (await page.locator('.empty-state').count()) > 0;
+        (await page.locator('.empty-state, [data-testid="empty-state"]').first().count()) > 0;
       expect(hasContent).toBe(true);
     });
   });
@@ -56,8 +57,9 @@ test.describe('JOURNEY-PA-006: Monitor Marketplace Health', () => {
     test('unauthenticated access to observability redirects', async ({ page }) => {
       await clearAuthStorage(page);
       await page.goto('/observability', { waitUntil: 'domcontentloaded' });
-      await page.waitForURL(/\/(login|observability|403)/, { timeout: 20_000 });
-      expect(page.url()).toMatch(/\/login|\/403|\/observability/);
+      await page.waitForURL(/\/(login|403)/, { timeout: 20_000 });
+      // Unauthenticated users must be redirected — never allowed to stay on /observability
+      expect(page.url()).toMatch(/\/login|\/403/);
     });
   });
 
@@ -66,9 +68,10 @@ test.describe('JOURNEY-PA-006: Monitor Marketplace Health', () => {
       const paUser = await getPlatformAdminUser();
       await loginAndNavigateToRoute(page, paUser, '/observability', {
         timeout: 60000,
-        contentSelector: '.observability-page, .empty-state, .error-display, [data-testid="forbidden-page"]',
+        contentSelector: '.observability-page, .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"], [data-testid="forbidden-page"]',
       });
-      expect(page.url()).toMatch(/\/observability|\/403|\/login/);
+      // Authenticated PA user: /login should not appear; /observability or /403 are valid
+      expect(page.url()).toMatch(/\/observability|\/403/);
     });
   });
 });

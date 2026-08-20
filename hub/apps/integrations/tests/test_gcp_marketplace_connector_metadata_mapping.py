@@ -12,13 +12,12 @@ These tests validate:
 - Metadata extraction (ODPS and ODCS) is correct
 """
 
-import unittest
-from typing import Any, Dict
 from unittest.mock import Mock, patch
 
 from django.test import TestCase
 
 from hub.apps.assets.models import AssetSourceType
+from hub.apps.core.resilience.circuit_breaker import reset_circuit_breaker_by_name
 from hub.apps.core.services.base import NotFoundError
 from hub.apps.integrations.base import (
     MarketplaceAssetMapping,
@@ -30,10 +29,33 @@ from hub.apps.integrations.connectors.gcp_marketplace_connector import GCPMarket
 
 
 class TestGCPMarketplaceConnectorMetadataMapping(TestCase):
-    """Test metadata mapping operations"""
+    """Test metadata mapping operations.
+
+    The GCP connector requires the optional Google Cloud SDK; the whole
+    class skips when it is absent.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import unittest as _unittest
+
+        try:
+            from hub.apps.integrations.connectors.gcp_marketplace_connector import (
+                GCPMarketplaceConnector as _GCP,
+            )
+
+            # Construction is where the optional SDK gets imported.
+            _GCP(project_id="probe", use_adc=True)
+        except (ImportError, ValueError):
+            raise _unittest.SkipTest(
+                "Google Cloud SDK not installed (google-cloud-bigquery etc.)"
+            )
+        super().setUpClass()
+
 
     def setUp(self):
         """Set up test fixtures"""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
         self.connector = GCPMarketplaceConnector(project_id="test-project", use_adc=True)
 
     @patch(
@@ -175,7 +197,7 @@ class TestGCPMarketplaceConnectorMetadataMapping(TestCase):
     def test_map_to_hub_asset_missing_listing(self):
         """Test map_to_hub_asset() raises ValueError for missing listing"""
         with self.assertRaises(ValueError) as cm:
-            self.connector.map_to_hub_asset(None)  # type: ignore[arg-type]
+            self.connector.map_to_hub_asset(None)  # type: ignore[arg-type]  # test: edge-case type exercise
         self.assertIn("required", str(cm.exception).lower())
 
     def test_map_from_hub_asset_raises_not_implemented(self):
@@ -384,7 +406,6 @@ class TestGCPMarketplaceConnectorMetadataMapping(TestCase):
         )
 
         # Simulate list_resources raising an error
-        from hub.apps.core.services.base import NotFoundError
 
         mock_list_resources.side_effect = NotFoundError("Resources not found")
 
@@ -402,17 +423,17 @@ class TestGCPMarketplaceConnectorMetadataMapping(TestCase):
     def test_map_from_hub_asset_with_none(self):
         """Test map_from_hub_asset() error handling with None"""
         with self.assertRaises((NotImplementedError, ValueError, TypeError)):
-            self.connector.map_from_hub_asset(None)  # type: ignore[arg-type]
+            self.connector.map_from_hub_asset(None)  # type: ignore[arg-type]  # test: edge-case type exercise
 
     def test_create_listing_with_none(self):
         """Test create_listing() error handling with None"""
         with self.assertRaises((NotImplementedError, ValueError, TypeError)):
-            self.connector.create_listing(None)  # type: ignore[arg-type]
+            self.connector.create_listing(None)  # type: ignore[arg-type]  # test: edge-case type exercise
 
     def test_update_listing_with_invalid_id(self):
         """Test update_listing() error handling with invalid ID"""
         listing = Mock()
         with self.assertRaises(NotImplementedError):
-            self.connector.update_listing(None, listing)  # type: ignore[arg-type]
+            self.connector.update_listing(None, listing)  # type: ignore[arg-type]  # test: edge-case type exercise
         with self.assertRaises(NotImplementedError):
             self.connector.update_listing("", listing)

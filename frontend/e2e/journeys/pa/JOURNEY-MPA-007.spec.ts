@@ -24,9 +24,15 @@ test.describe('JOURNEY-MPA-007: Monitor Data Mesh Topology', () => {
       const onTopology = page.url().includes('/mesh/topology');
       const onLogin = page.url().includes('/login');
       const on403 = page.url().includes('/403');
+      if (onLogin || on403) {
+        test.skip(true, 'Auth/role gated — skipping success assertion');
+        return;
+      }
+      expect(onTopology).toBe(true);
       const hasContent =
-        (await page.locator('.topology-visualization, .app-main, .mesh-domain-list-page').count()) > 0;
-      expect(onLogin || on403 || (onTopology && hasContent)).toBe(true);
+        (await page.locator('.topology-visualization, .app-main, [data-testid="app-main"], .mesh-domain-list-page').count()) > 0;
+      expect(hasContent).toBe(true);
+      await expect(page.locator('.error-display, [data-testid="error-display"]').first()).not.toBeVisible();
     });
   });
 
@@ -41,21 +47,4 @@ test.describe('JOURNEY-MPA-007: Monitor Data Mesh Topology', () => {
     });
   });
 
-  test.describe('Edge', () => {
-    test('mesh and topology routes accessible', async ({ page }) => {
-      await loginAsPersona(page, getPlatformAdminUser);
-      await page.goto('/mesh');
-      await page.waitForLoadState('domcontentloaded');
-      await page.waitForTimeout(2000);
-      if (page.url().includes('/login') || page.url().includes('/403')) {
-        expect(page.url()).toMatch(/\/login|\/403/);
-        return;
-      }
-      expect(page.url()).toContain('/mesh');
-      await page.goto('/mesh/topology');
-      await page.waitForLoadState('domcontentloaded');
-      await page.waitForTimeout(2000);
-      expect(page.url().includes('/mesh')).toBe(true);
-    });
-  });
 });

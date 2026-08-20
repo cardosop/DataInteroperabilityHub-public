@@ -4,244 +4,207 @@ Integration tests for VirtualizationService and VirtualizationWorkflow integrati
 Tests the integration between VirtualizationService.execute_query() and VirtualizationWorkflow.
 Feat1 2.1.3: workflow vs REST parity and single execution path (no mocks).
 """
+
+import socket
+import unittest
 import uuid
+
 import pytest
+from django.conf import settings
 from django.test import TestCase
 from django.utils import timezone
 
-from hub.apps.virtualization.services import VirtualizationService
+from hub.apps.assets.models import Asset, AssetSourceType, DataStrategy
+from hub.apps.billing.models import Subscription, SubscriptionStatus
+from hub.apps.orchestration.models import WorkflowInstance, WorkflowStatus
+from hub.apps.orchestration.registry import reset_workflow_definition_cache
+from hub.apps.tenants.models import KYCStatus, PlanTier, Tenant, TenantPlan
+from hub.apps.users.models import User, UserStatus
 from hub.apps.virtualization.models import (
+    QueryExecution,
+    QueryExecutionMode,
+    QueryExecutionStatus,
+    QueryType,
     VirtualDataset,
     VirtualDatasetStatus,
-    QueryExecution,
-    QueryExecutionStatus,
-    QueryExecutionMode,
-    QueryType,
 )
-from hub.apps.orchestration.models import WorkflowInstance, WorkflowStatus
-from hub.apps.tenants.models import Tenant, KYCStatus
-from hub.apps.users.models import User, UserStatus
-from hub.apps.assets.models import Asset, AssetSourceType, DataStrategy
+from hub.apps.virtualization.services import VirtualizationService
 
 pytestmark = pytest.mark.django_db(transaction=True)
+
+
+def _database_reachable():
+    """Check if the test database is reachable via TCP connection."""
+    db = settings.DATABASES["default"]
+    try:
+        sock = socket.create_connection(
+            (db.get("HOST", "localhost"), int(db.get("PORT", 5432))), timeout=2
+        )
+        sock.close()
+        return True
+    except OSError:
+        return False
+
+
+from hub.apps.testing.virtualization_support import get_test_db_source as _get_test_db_source
+
 
 
 class ServiceWorkflowIntegrationTest(TestCase):
     """Integration tests for VirtualizationService and VirtualizationWorkflow"""
 
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        if not _database_reachable():
+            raise unittest.SkipTest("Database source not reachable")
+
     def setUp(self):
         """Set up test fixtures"""
+        reset_workflow_definition_cache()
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant",
-            slug="test-tenant",
-            kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
-            status=UserStatus.ACTIVE
+            status=UserStatus.ACTIVE,
         )
+
+        # Create DATA_PROVIDER role and assign to user
+        from hub.apps.users.models import Role, UserRole
+
+        provider_role, _ = Role.objects.get_or_create(
+            tenant=self.tenant, name="DATA_PROVIDER", defaults={"description": "Data Provider"}
+        )
+        UserRole.objects.get_or_create(user=self.user, role=provider_role)
+
+        # Set up subscription/plan
+
+        plan, _ = TenantPlan.objects.get_or_create(
+            slug="virtualization-test-plan",
+            defaults={
+                "name": "Virtualization Test Plan",
+                "tier": PlanTier.PRO,
+                "limits_json": {
+                    "max_assets": 100,
+                    "max_storage_gb": 1000,
+                    "max_virtual_datasets": 100,
+                },
+                "is_active": True,
+            },
+        )
+        if "max_storage_gb" not in (plan.limits_json or {}):
+            plan.limits_json = {
+                **(plan.limits_json or {}),
+                "max_storage_gb": 1000,
+                "max_virtual_datasets": 100,
+            }
+            plan.save(update_fields=["limits_json"])
+        if self.tenant.plan_id != plan.id:
+            self.tenant.plan = plan
+            self.tenant.save(update_fields=["plan"])
+        Subscription.objects.get_or_create(
+            tenant=self.tenant,
+            defaults={
+                "plan": plan,
+                "status": SubscriptionStatus.ACTIVE,
+                "current_period_start": timezone.now(),
+                "current_period_end": timezone.now(),
+            },
+        )
+
         self.virtual_dataset = VirtualDataset.objects.create(
             tenant=self.tenant,
             created_by=self.user,
             name="Test Virtual Dataset",
-            query="SELECT id, name FROM users WHERE age > 18",
+            query="SELECT 1 AS id, 'test' AS name",
             query_type=QueryType.SQL,
-            sources=[
-                {
-                    "type": "postgresql",
-                    "host": "localhost",
-                    "database": "testdb"
-                }
-            ],
-            status=VirtualDatasetStatus.ACTIVE
+            sources=[_get_test_db_source()],
+            status=VirtualDatasetStatus.ACTIVE,
         )
         self.service = VirtualizationService(
-            tenant_id=str(self.tenant.id),
-            user_id=str(self.user.id)
+            tenant_id=str(self.tenant.id), user_id=str(self.user.id)
         )
 
     def test_execute_query_creates_workflow_instance(self):
         """Test that execute_query creates a workflow instance"""
-        # Execute query (may fail at query execution if database not available)
-        try:
-            execution = self.service.execute_query(
-                virtual_dataset_id=str(self.virtual_dataset.id),
-                tenant_id=str(self.tenant.id),
-                user_id=str(self.user.id),
-                parameters={},
-                execution_mode=QueryExecutionMode.ASYNC
-            )
+        execution = self.service.execute_query(
+            virtual_dataset_id=str(self.virtual_dataset.id),
+            tenant_id=str(self.tenant.id),
+            user_id=str(self.user.id),
+            parameters={},
+            execution_mode=QueryExecutionMode.ASYNC,
+        )
 
-            # Verify execution has workflow instance
-            self.assertIsNotNone(execution.workflow_instance)
-            self.assertEqual(
-                execution.workflow_instance.workflow_name,
-                "virtualization_query_execution"
-            )
+        self.assertIsNotNone(execution.workflow_instance)
+        self.assertEqual(
+            execution.workflow_instance.workflow_name, "virtualization_query_execution"
+        )
 
-            # Verify workflow instance exists
-            workflow_instance = WorkflowInstance.objects.get(
-                id=execution.workflow_instance.id
-            )
-            self.assertEqual(workflow_instance.tenant_id, self.tenant.id)
-            self.assertEqual(workflow_instance.created_by_id, self.user.id)
-
-        except Exception as e:
-            # If execution fails (e.g., database not available), verify workflow instance was still created
-            workflow_instances = WorkflowInstance.objects.filter(
-                workflow_name="virtualization_query_execution",
-                tenant_id=self.tenant.id
-            ).order_by('-created_at')
-
-            if workflow_instances.exists():
-                workflow_instance = workflow_instances.first()
-                execution_id = workflow_instance.state_data.get("execution_id")
-                if execution_id:
-                    execution = QueryExecution.objects.get(id=execution_id)
-                    self.assertIsNotNone(execution.workflow_instance)
-                    self.assertEqual(execution.workflow_instance.id, workflow_instance.id)
+        workflow_instance = WorkflowInstance.objects.get(id=execution.workflow_instance.id)
+        self.assertEqual(workflow_instance.tenant_id, self.tenant.id)
+        self.assertEqual(workflow_instance.created_by_id, self.user.id)
 
     def test_get_workflow_instance(self):
         """Test get_workflow_instance method"""
-        # Execute query (may fail at query execution if database not available)
-        try:
-            execution = self.service.execute_query(
-                virtual_dataset_id=str(self.virtual_dataset.id),
-                tenant_id=str(self.tenant.id),
-                user_id=str(self.user.id),
-                parameters={},
-                execution_mode=QueryExecutionMode.ASYNC
-            )
+        execution = self.service.execute_query(
+            virtual_dataset_id=str(self.virtual_dataset.id),
+            tenant_id=str(self.tenant.id),
+            user_id=str(self.user.id),
+            parameters={},
+            execution_mode=QueryExecutionMode.ASYNC,
+        )
 
-            # Get workflow instance
-            workflow_instance = self.service.get_workflow_instance(
-                execution_id=str(execution.id),
-                tenant_id=str(self.tenant.id)
-            )
+        workflow_instance = self.service.get_workflow_instance(
+            execution_id=str(execution.id), tenant_id=str(self.tenant.id)
+        )
 
-            self.assertIsNotNone(workflow_instance)
-            self.assertEqual(workflow_instance.id, execution.workflow_instance.id)
-
-        except Exception as e:
-            # If execution fails, try to get workflow instance from failed execution
-            workflow_instances = WorkflowInstance.objects.filter(
-                workflow_name="virtualization_query_execution",
-                tenant_id=self.tenant.id
-            ).order_by('-created_at')
-
-            if workflow_instances.exists():
-                workflow_instance = workflow_instances.first()
-                execution_id = workflow_instance.state_data.get("execution_id")
-                if execution_id:
-                    execution = QueryExecution.objects.get(id=execution_id)
-                    execution.workflow_instance = workflow_instance
-                    execution.save()
-
-                    # Get workflow instance
-                    retrieved_instance = self.service.get_workflow_instance(
-                        execution_id=str(execution.id),
-                        tenant_id=str(self.tenant.id)
-                    )
-                    self.assertIsNotNone(retrieved_instance)
-                    self.assertEqual(retrieved_instance.id, workflow_instance.id)
+        self.assertIsNotNone(workflow_instance)
+        self.assertEqual(workflow_instance.id, execution.workflow_instance.id)
 
     def test_get_workflow_state(self):
         """Test get_workflow_state method"""
-        # Execute query (may fail at query execution if database not available)
-        try:
-            execution = self.service.execute_query(
-                virtual_dataset_id=str(self.virtual_dataset.id),
-                tenant_id=str(self.tenant.id),
-                user_id=str(self.user.id),
-                parameters={},
-                execution_mode=QueryExecutionMode.ASYNC
-            )
+        execution = self.service.execute_query(
+            virtual_dataset_id=str(self.virtual_dataset.id),
+            tenant_id=str(self.tenant.id),
+            user_id=str(self.user.id),
+            parameters={},
+            execution_mode=QueryExecutionMode.ASYNC,
+        )
 
-            # Get workflow state
-            state = self.service.get_workflow_state(
-                execution_id=str(execution.id),
-                tenant_id=str(self.tenant.id)
-            )
+        state = self.service.get_workflow_state(
+            execution_id=str(execution.id), tenant_id=str(self.tenant.id)
+        )
 
-            self.assertIn("workflow_instance_id", state)
-            self.assertIn("workflow_name", state)
-            self.assertIn("status", state)
-            self.assertIn("state_data", state)
-            self.assertEqual(state["workflow_name"], "virtualization_query_execution")
-
-        except Exception as e:
-            # If execution fails, try to get workflow state from failed execution
-            workflow_instances = WorkflowInstance.objects.filter(
-                workflow_name="virtualization_query_execution",
-                tenant_id=self.tenant.id
-            ).order_by('-created_at')
-
-            if workflow_instances.exists():
-                workflow_instance = workflow_instances.first()
-                execution_id = workflow_instance.state_data.get("execution_id")
-                if execution_id:
-                    execution = QueryExecution.objects.get(id=execution_id)
-                    execution.workflow_instance = workflow_instance
-                    execution.save()
-
-                    # Get workflow state
-                    state = self.service.get_workflow_state(
-                        execution_id=str(execution.id),
-                        tenant_id=str(self.tenant.id)
-                    )
-                    self.assertIn("workflow_instance_id", state)
-                    self.assertIn("workflow_name", state)
-                    self.assertIn("status", state)
+        self.assertIn("workflow_instance_id", state)
+        self.assertIn("workflow_name", state)
+        self.assertIn("status", state)
+        self.assertIn("state_data", state)
+        self.assertEqual(state["workflow_name"], "virtualization_query_execution")
 
     def test_get_workflow_progress(self):
         """Test get_workflow_progress method"""
-        # Execute query (may fail at query execution if database not available)
-        try:
-            execution = self.service.execute_query(
-                virtual_dataset_id=str(self.virtual_dataset.id),
-                tenant_id=str(self.tenant.id),
-                user_id=str(self.user.id),
-                parameters={},
-                execution_mode=QueryExecutionMode.ASYNC
-            )
+        execution = self.service.execute_query(
+            virtual_dataset_id=str(self.virtual_dataset.id),
+            tenant_id=str(self.tenant.id),
+            user_id=str(self.user.id),
+            parameters={},
+            execution_mode=QueryExecutionMode.ASYNC,
+        )
 
-            # Get workflow progress
-            progress = self.service.get_workflow_progress(
-                execution_id=str(execution.id),
-                tenant_id=str(self.tenant.id)
-            )
+        progress = self.service.get_workflow_progress(
+            execution_id=str(execution.id), tenant_id=str(self.tenant.id)
+        )
 
-            self.assertIn("progress_percentage", progress)
-            self.assertIn("current_step", progress)
-            self.assertIn("status", progress)
-            self.assertIn("workflow_instance_id", progress)
-            self.assertGreaterEqual(progress["progress_percentage"], 0)
-            self.assertLessEqual(progress["progress_percentage"], 100)
-
-        except Exception as e:
-            # If execution fails, try to get workflow progress from failed execution
-            workflow_instances = WorkflowInstance.objects.filter(
-                workflow_name="virtualization_query_execution",
-                tenant_id=self.tenant.id
-            ).order_by('-created_at')
-
-            if workflow_instances.exists():
-                workflow_instance = workflow_instances.first()
-                execution_id = workflow_instance.state_data.get("execution_id")
-                if execution_id:
-                    execution = QueryExecution.objects.get(id=execution_id)
-                    execution.workflow_instance = workflow_instance
-                    execution.save()
-
-                    # Get workflow progress
-                    progress = self.service.get_workflow_progress(
-                        execution_id=str(execution.id),
-                        tenant_id=str(self.tenant.id)
-                    )
-                    self.assertIn("progress_percentage", progress)
-                    self.assertIn("status", progress)
+        self.assertIn("progress_percentage", progress)
+        self.assertIn("current_step", progress)
+        self.assertIn("status", progress)
+        self.assertIn("workflow_instance_id", progress)
+        self.assertGreaterEqual(progress["progress_percentage"], 0)
+        self.assertLessEqual(progress["progress_percentage"], 100)
 
     def test_execute_query_with_cached_result(self):
         """Test that execute_query returns cached result without workflow"""
@@ -249,11 +212,11 @@ class ServiceWorkflowIntegrationTest(TestCase):
 
         # Create cache entry
         cache_key = self.service._get_query_cache_key(self.virtual_dataset, {})
-        cache.set(cache_key, {
-            "data": [{"id": 1, "name": "Test"}],
-            "row_count": 1,
-            "columns": ["id", "name"]
-        }, 3600)
+        cache.set(
+            cache_key,
+            {"data": [{"id": 1, "name": "Test"}], "row_count": 1, "columns": ["id", "name"]},
+            3600,
+        )
 
         # Execute query (should return cached result)
         execution = self.service.execute_query(
@@ -261,51 +224,35 @@ class ServiceWorkflowIntegrationTest(TestCase):
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             parameters={},
-            execution_mode=QueryExecutionMode.SYNC
+            execution_mode=QueryExecutionMode.SYNC,
         )
 
         # Verify execution is completed and has no workflow instance (cached results don't use workflow)
         self.assertEqual(execution.status, QueryExecutionStatus.COMPLETED)
         self.assertIsNone(execution.workflow_instance)
         self.assertEqual(execution.result_cache_key, cache_key)
+        self.assertIsNotNone(execution.metrics, "Cached execution should have metrics")
         self.assertTrue(execution.metrics.get("cached", False))
 
     def test_execute_query_links_workflow_on_failure(self):
         """Test that execute_query links workflow instance even on failure"""
-        # Execute query with invalid dataset (will fail)
-        try:
-            execution = self.service.execute_query(
-                virtual_dataset_id=str(self.virtual_dataset.id),
-                tenant_id=str(self.tenant.id),
-                user_id=str(self.user.id),
-                parameters={},
-                execution_mode=QueryExecutionMode.ASYNC
-            )
-        except Exception:
-            # Query execution failed - verify workflow instance was still created and linked
-            workflow_instances = WorkflowInstance.objects.filter(
-                workflow_name="virtualization_query_execution",
-                tenant_id=self.tenant.id
-            ).order_by('-created_at')
-
-            if workflow_instances.exists():
-                workflow_instance = workflow_instances.first()
-                execution_id = workflow_instance.state_data.get("execution_id")
-                if execution_id:
-                    execution = QueryExecution.objects.get(id=execution_id)
-                    # Verify workflow instance is linked
-                    if execution.workflow_instance:
-                        self.assertEqual(execution.workflow_instance.id, workflow_instance.id)
-                    else:
-                        # Link it manually to verify the relationship works
-                        execution.workflow_instance = workflow_instance
-                        execution.save()
-                        self.assertEqual(execution.workflow_instance.id, workflow_instance.id)
+        execution = self.service.execute_query(
+            virtual_dataset_id=str(self.virtual_dataset.id),
+            tenant_id=str(self.tenant.id),
+            user_id=str(self.user.id),
+            parameters={},
+            execution_mode=QueryExecutionMode.ASYNC,
+        )
+        self.assertIsNotNone(execution.workflow_instance, "Workflow instance should be linked")
+        self.assertEqual(
+            execution.workflow_instance.workflow_name, "virtualization_query_execution"
+        )
 
     def test_execute_query_multi_source_federated_metadata(self):
         """Test execute_query with multi-source federated dataset (metadata-only sources)."""
-        from hub.apps.assets.models import Asset, AssetSourceType, DataStrategy
         import uuid as uuid_mod
+
+        from hub.apps.assets.models import Asset, AssetSourceType, DataStrategy
 
         asset1 = Asset.objects.create(
             tenant=self.tenant,
@@ -313,7 +260,7 @@ class ServiceWorkflowIntegrationTest(TestCase):
             key=f"fed-svc-1-{uuid_mod.uuid4()}",
             name="Service Fed 1",
             source_type=AssetSourceType.FEDERATED,
-            data_strategy=DataStrategy.METADATA_ONLY
+            data_strategy=DataStrategy.METADATA_ONLY,
         )
         asset2 = Asset.objects.create(
             tenant=self.tenant,
@@ -321,7 +268,7 @@ class ServiceWorkflowIntegrationTest(TestCase):
             key=f"fed-svc-2-{uuid_mod.uuid4()}",
             name="Service Fed 2",
             source_type=AssetSourceType.FEDERATED,
-            data_strategy=DataStrategy.METADATA_ONLY
+            data_strategy=DataStrategy.METADATA_ONLY,
         )
         multi_vd = VirtualDataset.objects.create(
             tenant=self.tenant,
@@ -333,18 +280,22 @@ class ServiceWorkflowIntegrationTest(TestCase):
                 {"type": "federated_asset", "asset_id": str(asset1.id)},
                 {"type": "federated_asset", "asset_id": str(asset2.id)},
             ],
-            status=VirtualDatasetStatus.ACTIVE
+            status=VirtualDatasetStatus.ACTIVE,
         )
         execution = self.service.execute_query(
             virtual_dataset_id=str(multi_vd.id),
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             parameters={},
-            execution_mode=QueryExecutionMode.ASYNC
+            execution_mode=QueryExecutionMode.ASYNC,
         )
         self.assertIsNotNone(execution)
+        self.assertEqual(execution.virtual_dataset_id, multi_vd.id)
         self.assertIsNotNone(execution.workflow_instance)
-        self.assertEqual(execution.workflow_instance.workflow_name, "virtualization_query_execution")
+        self.assertEqual(str(execution.workflow_instance.tenant_id), str(self.tenant.id))
+        self.assertEqual(
+            execution.workflow_instance.workflow_name, "virtualization_query_execution"
+        )
         instance = execution.workflow_instance
         instance.refresh_from_db()
         self.assertEqual(
@@ -361,8 +312,9 @@ class ServiceWorkflowIntegrationTest(TestCase):
 
     def test_service_and_workflow_parity_single_federated_source(self):
         """Test service execution and workflow execution parity for single federated_asset source."""
-        from hub.apps.assets.models import Asset, AssetSourceType, DataStrategy
         import uuid as uuid_mod
+
+        from hub.apps.assets.models import Asset, AssetSourceType, DataStrategy
 
         asset = Asset.objects.create(
             tenant=self.tenant,
@@ -370,7 +322,7 @@ class ServiceWorkflowIntegrationTest(TestCase):
             key=f"fed-parity-svc-{uuid_mod.uuid4()}",
             name="Parity Asset",
             source_type=AssetSourceType.FEDERATED,
-            data_strategy=DataStrategy.METADATA_ONLY
+            data_strategy=DataStrategy.METADATA_ONLY,
         )
         vd = VirtualDataset.objects.create(
             tenant=self.tenant,
@@ -379,14 +331,14 @@ class ServiceWorkflowIntegrationTest(TestCase):
             query="SELECT * FROM t",
             query_type=QueryType.SQL,
             sources=[{"type": "federated_asset", "asset_id": str(asset.id)}],
-            status=VirtualDatasetStatus.ACTIVE
+            status=VirtualDatasetStatus.ACTIVE,
         )
         direct_result = self.service._execute_query_against_sources(
             query=vd.query,
             query_type=vd.query_type,
-            sources=vd.sources,
+            sources=vd.get_sources(),
             parameters={},
-            timeout_seconds=300
+            timeout_seconds=300,
         )
         self.assertEqual(len(direct_result), 1)
         direct_row_count = direct_result[0].get("row_count", 0)
@@ -395,7 +347,7 @@ class ServiceWorkflowIntegrationTest(TestCase):
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             parameters={},
-            execution_mode=QueryExecutionMode.ASYNC
+            execution_mode=QueryExecutionMode.ASYNC,
         )
         self.assertIsNotNone(execution.workflow_instance)
         execution.workflow_instance.refresh_from_db()
@@ -449,7 +401,7 @@ class ServiceWorkflowIntegrationTest(TestCase):
 
         # Direct path: same entrypoint the workflow uses internally
         results = self.service._execute_query_against_sources(
-            query, vd.query_type, vd.sources or [], params, timeout
+            query, vd.query_type, vd.get_sources() or [], params, timeout
         )
         aggregated = self.service._aggregate_results(results, vd.query_type)
         all_columns = set()
@@ -542,7 +494,7 @@ class ServiceWorkflowIntegrationTest(TestCase):
 
         # Direct path (same as workflow's _execute_via_service_sources)
         results = self.service._execute_query_against_sources(
-            query, vd.query_type, vd.sources or [], params, timeout
+            query, vd.query_type, vd.get_sources() or [], params, timeout
         )
         aggregated = self.service._aggregate_results(results, vd.query_type)
         all_columns = set()
@@ -587,4 +539,3 @@ class ServiceWorkflowIntegrationTest(TestCase):
         asset_ids = {str(asset1.id), str(asset2.id)}
         wf_asset_ids = {row.get("asset_id") for row in workflow_result.get("data", [])}
         self.assertEqual(wf_asset_ids, asset_ids)
-

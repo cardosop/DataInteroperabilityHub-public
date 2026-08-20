@@ -6,6 +6,7 @@
 import { apiClient } from '../../../shared/api/client';
 import type {
   AccessRequest,
+  AccessRequestComment,
   AccessRequestCreateRequest,
   AccessRequestListFilters,
 } from '../../../shared/types/governance';
@@ -79,6 +80,78 @@ export const governanceService = {
     const response = await apiClient
       .getClient()
       .post<AccessRequest>(`${GOVERNANCE_ACCESS_REQUESTS_PATH}/${id}/reject/`, { reason });
+    return response.data;
+  },
+
+  /**
+   * Revoke an approved access request (and its marketplace entitlement)
+   */
+  async revoke(id: string): Promise<AccessRequest> {
+    const response = await apiClient
+      .getClient()
+      .post<AccessRequest>(`${GOVERNANCE_ACCESS_REQUESTS_PATH}/${id}/revoke/`, {});
+    return response.data;
+  },
+
+  /**
+   * Pending access request count for the caller's scope.
+   * Backend restricts to TENANT_ADMIN / PLATFORM_ADMIN.
+   */
+  async getPendingCount(): Promise<number> {
+    const response = await apiClient
+      .getClient()
+      .get<{ count: number }>(`${GOVERNANCE_ACCESS_REQUESTS_PATH}/pending-count/`);
+    return response.data.count ?? 0;
+  },
+
+  /** 223.3.3 — bulk approve pending access requests */
+  async bulkApprove(
+    ids: string[],
+    comments?: string,
+  ): Promise<{ succeeded: string[]; failed: Array<{ id: string; error: string }> }> {
+    const body: Record<string, unknown> = { ids };
+    if (comments !== undefined) body.comments = comments;
+    const response = await apiClient
+      .getClient()
+      .post<{ succeeded: string[]; failed: Array<{ id: string; error: string }> }>(
+        `${GOVERNANCE_ACCESS_REQUESTS_PATH}/bulk-approve/`,
+        body,
+      );
+    return response.data;
+  },
+
+  // ── Phase 272.1 — AccessRequestComment endpoints ─────────────────
+
+  /** List comments for an access request (chronological). */
+  async listComments(id: string): Promise<AccessRequestComment[]> {
+    const response = await apiClient
+      .getClient()
+      .get<AccessRequestComment[]>(`${GOVERNANCE_ACCESS_REQUESTS_PATH}/${id}/comments/`);
+    return response.data;
+  },
+
+  /** Create a standalone comment on an access request. */
+  async createComment(id: string, body: string): Promise<AccessRequestComment> {
+    const response = await apiClient
+      .getClient()
+      .post<AccessRequestComment>(
+        `${GOVERNANCE_ACCESS_REQUESTS_PATH}/${id}/comments/`,
+        { body },
+      );
+    return response.data;
+  },
+
+  /** 223.3.3 — bulk reject pending access requests */
+  async bulkReject(
+    ids: string[],
+    reason: string,
+  ): Promise<{ succeeded: string[]; failed: Array<{ id: string; error: string }> }> {
+    const response = await apiClient
+      .getClient()
+      .post<{ succeeded: string[]; failed: Array<{ id: string; error: string }> }>(
+        `${GOVERNANCE_ACCESS_REQUESTS_PATH}/bulk-reject/`,
+        { ids, reason },
+      );
     return response.data;
   },
 };

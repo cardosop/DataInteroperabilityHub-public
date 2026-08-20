@@ -5,7 +5,7 @@ Service layer for health check operations.
 Extracts business logic from views for better testability and separation of concerns.
 """
 
-from typing import Any, Dict, Optional
+from typing import Any
 
 from django.conf import settings
 from django.db import connection
@@ -27,7 +27,7 @@ class HealthService(BaseService):
 
     service_name = "health_service"
 
-    def __init__(self, tenant_id: Optional[str] = None, user_id: Optional[str] = None):
+    def __init__(self, tenant_id: str | None = None, user_id: str | None = None):
         """
         Initialize HealthService.
 
@@ -38,7 +38,7 @@ class HealthService(BaseService):
         self.tenant_id = tenant_id
         self.user_id = user_id
 
-    def check_database_health(self) -> Dict[str, Any]:
+    def check_database_health(self) -> dict[str, Any]:
         """
         Check database connectivity.
 
@@ -54,12 +54,12 @@ class HealthService(BaseService):
             }
         except Exception as e:
             return {
-                "status": f"error: {str(e)}",
+                "status": f"error: {e!s}",
                 "healthy": False,
                 "error": str(e),
             }
 
-    def check_redis_health(self) -> Dict[str, Any]:
+    def check_redis_health(self) -> dict[str, Any]:
         """
         Check all Redis instances health.
 
@@ -89,7 +89,62 @@ class HealthService(BaseService):
             "unhealthy_instances": unhealthy_instances,
         }
 
-    def check_baas_health(self) -> Dict[str, Any]:
+    def check_clamav_health(self) -> dict[str, Any]:
+        """
+        Phase 277.B.079 — health probe for ClamAV daemon.
+
+        Sends a ``zVERSION`` command to clamd and checks the response
+        contains ``ClamAV`` — same probe as the docker-compose
+        healthcheck and the Kubernetes exec probe.
+
+        When ``CLAMAV_ENABLED`` is False, returns status=disabled.
+        Connection failures return status=unhealthy.
+        """
+        if not getattr(settings, "CLAMAV_ENABLED", False):
+            return {"status": "disabled", "healthy": True}
+
+        host = getattr(settings, "CLAMAV_HOST", "clamav")
+        port = int(getattr(settings, "CLAMAV_PORT", 3310))
+        timeout = float(getattr(settings, "CLAMAV_TIMEOUT_SECONDS", 10.0))
+
+        try:
+            import socket
+
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(min(timeout, 5.0))
+            try:
+                sock.connect((host, port))
+                sock.sendall(b"zVERSION\n")
+                banner = b""
+                while True:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        break
+                    banner += chunk
+                    if b"\n" in banner:
+                        break
+                banner_str = banner.decode("utf-8", errors="replace").strip()
+                if "ClamAV" in banner_str:
+                    return {
+                        "status": "healthy",
+                        "healthy": True,
+                        "version": banner_str,
+                    }
+                return {
+                    "status": "unhealthy",
+                    "healthy": False,
+                    "error": f"Unexpected VERSION response: {banner_str!r}",
+                }
+            finally:
+                sock.close()
+        except (TimeoutError, ConnectionRefusedError, OSError) as exc:
+            return {
+                "status": "unhealthy",
+                "healthy": False,
+                "error": str(exc),
+            }
+
+    def check_baas_health(self) -> dict[str, Any]:
         """
         Check BaaS Postgres and Redis when BAAS_DATABASE_URL / BAAS_REDIS_URL are set.
 
@@ -125,7 +180,7 @@ class HealthService(BaseService):
                 result["all_healthy"] = False
         return result
 
-    def get_overall_health_status(self) -> Dict[str, Any]:
+    def get_overall_health_status(self) -> dict[str, Any]:
         """
         Get overall health status including database and Redis.
 
@@ -159,21 +214,30 @@ class HealthService(BaseService):
         if not redis_health["all_healthy"]:
             status["status"] = "unhealthy"
 
+        # Phase 277.B.079 — Check ClamAV when enabled
+        if getattr(settings, "CLAMAV_ENABLED", False):
+            clamav_health = self.check_clamav_health()
+            status["clamav"] = clamav_health
+            if not clamav_health.get("healthy", True):
+                status["status"] = "degraded"
+
         # Check BaaS Postgres/Redis when BAAS_*_URL are set
         baas_health = self.check_baas_health()
         if "postgres" in baas_health or "redis" in baas_health:
-            status["baas"] = {
-                k: v for k, v in baas_health.items() if k != "all_healthy"
-            }
+            status["baas"] = {k: v for k, v in baas_health.items() if k != "all_healthy"}
             if not baas_health.get("all_healthy", True):
                 status["status"] = "unhealthy"
 
-        http_status = 200 if status["status"] == "healthy" else 503
+        # Liveness contract: the LB/monitoring probe must receive 200 for
+        # both 'healthy' and 'degraded' (optional-service outages must not
+        # remove pods from rotation); 503 is reserved for 'unhealthy'
+        # (DB/Redis down).
+        http_status = 503 if status["status"] == "unhealthy" else 200
         status["http_status"] = http_status
 
         return status
 
-    def get_circuit_breaker_status(self, service_name: Optional[str] = None) -> Dict[str, Any]:
+    def get_circuit_breaker_status(self, service_name: str | None = None) -> dict[str, Any]:
         """
         Get circuit breaker status for all breakers or a specific one.
 

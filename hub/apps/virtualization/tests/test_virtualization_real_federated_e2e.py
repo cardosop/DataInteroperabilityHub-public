@@ -5,23 +5,29 @@ E2E tests for virtualization against real federated assets created from
 demo.ckan.org (PULL → federated asset → virtual dataset → execute query).
 No mocks or stubs; uses real CKAN API and real virtualization code paths.
 """
+
+import unittest
+import uuid
+
 import pytest
-from django.test import TestCase
+
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.test import TestCase
 
-from hub.apps.tenants.models import Tenant, KYCStatus
+from hub.apps.billing.models import Subscription, SubscriptionStatus
+from hub.apps.core.services.base import ValidationError
+from hub.apps.tenants.models import KYCStatus, PlanTier, Tenant, TenantPlan
 from hub.apps.virtualization.models import (
-    VirtualDataset,
-    QueryType,
-    VirtualDatasetStatus,
-    QueryExecutionStatus,
     QueryExecutionMode,
+    QueryExecutionStatus,
+    QueryType,
+    VirtualDataset,
+    VirtualDatasetStatus,
 )
 from hub.apps.virtualization.services import VirtualizationService
-from hub.apps.core.services.base import ValidationError
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = [pytest.mark.slow, pytest.mark.django_db(transaction=True)]
 User = get_user_model()
 
 # CKAN instances to try for CSV row-count test (21.2)
@@ -35,6 +41,7 @@ def _demo_ckan_reachable() -> bool:
     """Check if demo.ckan.org is reachable."""
     try:
         import httpx
+
         r = httpx.get("https://demo.ckan.org/api/3/action/status_show", timeout=10)
         return r.status_code == 200 and r.json().get("success") is True
     except Exception:
@@ -46,8 +53,8 @@ def _find_ckan_package_with_downloadable_csv():
     Find a CKAN package with a CSV resource that can be downloaded.
     Returns (base_url, listing_id, resource_id) or (None, None, None).
     """
-    from hub.apps.integrations.factory import MarketplaceConnectorFactory
     from hub.apps.integrations.base import MarketplaceType
+    from hub.apps.integrations.factory import MarketplaceConnectorFactory
 
     for base_url in CKAN_BASE_URLS:
         try:
@@ -66,8 +73,9 @@ def _find_ckan_package_with_downloadable_csv():
                         continue
                     # Try to download
                     try:
-                        import tempfile
                         import os
+                        import tempfile
+
                         with tempfile.NamedTemporaryFile(delete=False, suffix=".csv") as tmp:
                             tmp_path = tmp.name
                         try:
@@ -94,13 +102,18 @@ class VirtualizationFederatedAssetE2ETest(TestCase):
     """
 
     def setUp(self):
+        from hub.apps.orchestration.registry import reset_workflow_definition_cache
+
+        reset_workflow_definition_cache()
+        _uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Federated E2E Test Tenant",
-            slug="federated-e2e-test-tenant",
+            name=f"Federated E2E Test Tenant {_uid}",
+            slug=f"federated-e2e-test-{_uid}",
             kyc_status=KYCStatus.VERIFIED,
+            federated_import_enabled=True,
         )
         self.user = User.objects.create_user(
-            email="federatede2e@example.com",
+            email=f"federatede2e-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
         )
@@ -112,13 +125,51 @@ class VirtualizationFederatedAssetE2ETest(TestCase):
             defaults={"description": "Data Provider"},
         )
         UserRole.objects.get_or_create(user=self.user, role=provider_role)
+
+        # Set up subscription/plan
+        from django.utils import timezone
+
+        plan, _ = TenantPlan.objects.get_or_create(
+            slug="virtualization-test-plan",
+            defaults={
+                "name": "Virtualization Test Plan",
+                "tier": PlanTier.PRO,
+                "limits_json": {
+                    "max_assets": 100,
+                    "max_storage_gb": 1000,
+                    "max_virtual_datasets": 100,
+                },
+                "is_active": True,
+            },
+        )
+        if "max_storage_gb" not in (plan.limits_json or {}):
+            plan.limits_json = {
+                **(plan.limits_json or {}),
+                "max_storage_gb": 1000,
+                "max_virtual_datasets": 100,
+            }
+            plan.save(update_fields=["limits_json"])
+        if self.tenant.plan_id != plan.id:
+            self.tenant.plan = plan
+            self.tenant.save(update_fields=["plan"])
+        Subscription.objects.get_or_create(
+            tenant=self.tenant,
+            defaults={
+                "plan": plan,
+                "status": SubscriptionStatus.ACTIVE,
+                "current_period_start": timezone.now(),
+                "current_period_end": timezone.now(),
+            },
+        )
+
         self.virt_service = VirtualizationService(
             tenant_id=str(self.tenant.id), user_id=str(self.user.id)
         )
         cache.clear()
 
     @pytest.mark.integration
-    @pytest.mark.real_virtualization_e2e
+    @pytest.mark.virtualization
+    @pytest.mark.network
     def test_e2e_pull_from_demo_ckan_create_federated_asset_virtual_dataset_execute_query(self):
         """
         21.1 E2E: PULL from demo.ckan.org → create federated asset → create virtual dataset → execute query.
@@ -133,10 +184,10 @@ class VirtualizationFederatedAssetE2ETest(TestCase):
         7. Assert execution COMPLETED and result has expected structure
         """
         if not _demo_ckan_reachable():
-            pytest.skip("demo.ckan.org unreachable")
+            raise unittest.SkipTest("demo.ckan.org unreachable")
 
-        from hub.apps.integrations.factory import MarketplaceConnectorFactory
         from hub.apps.integrations.base import MarketplaceType
+        from hub.apps.integrations.factory import MarketplaceConnectorFactory
         from hub.apps.integrations.models import MarketplaceConnection
         from hub.apps.integrations.services import MarketplaceIntegrationService
 
@@ -161,10 +212,10 @@ class VirtualizationFederatedAssetE2ETest(TestCase):
             try:
                 listings = connector.list_listings(limit=5)
                 if not listings:
-                    pytest.skip(f"No listings from demo.ckan.org: {e}")
+                    raise unittest.SkipTest(f"No listings from demo.ckan.org: {e}")
                 listing = connector.get_listing(listings[0].marketplace_id)
             except Exception as e2:
-                pytest.skip(f"Cannot get listing from demo.ckan.org: {e2}")
+                raise unittest.SkipTest(f"Cannot get listing from demo.ckan.org: {e2}")
 
         # 3. Map to hub asset
         mapping = connector.map_to_hub_asset(listing)
@@ -219,9 +270,7 @@ class VirtualizationFederatedAssetE2ETest(TestCase):
             f"Expected COMPLETED, got {execution.status}. Log: {getattr(execution, 'execution_log', '')}",
         )
 
-        result = self.virt_service.get_query_result(
-            execution_id=str(execution.id), format="json"
-        )
+        result = self.virt_service.get_query_result(execution_id=str(execution.id), format="json")
         self.assertIn("data", result)
         self.assertIsInstance(result["data"], list)
         self.assertGreaterEqual(len(result["data"]), 1)
@@ -229,7 +278,8 @@ class VirtualizationFederatedAssetE2ETest(TestCase):
         self.assertGreaterEqual(result["total_count"], 1)
 
     @pytest.mark.integration
-    @pytest.mark.real_virtualization_e2e
+    @pytest.mark.virtualization
+    @pytest.mark.network
     def test_e2e_using_demo_ckan_fixture_virtual_dataset_execute_query(self):
         """
         23.2 Virtualization: Use get_or_create_demo_ckan_federated_asset fixture → virtual dataset → execute query.
@@ -238,7 +288,7 @@ class VirtualizationFederatedAssetE2ETest(TestCase):
         a federated asset from demo.ckan.org (annakarenina), then runs virtualization E2E.
         """
         if not _demo_ckan_reachable():
-            pytest.skip("demo.ckan.org unreachable")
+            raise unittest.SkipTest("demo.ckan.org unreachable")
 
         from hub.apps.integrations.tests.utils.marketplace_fixtures import (
             get_or_create_demo_ckan_federated_asset,
@@ -285,9 +335,7 @@ class VirtualizationFederatedAssetE2ETest(TestCase):
             f"Expected COMPLETED, got {execution.status}. Log: {getattr(execution, 'execution_log', '')}",
         )
 
-        result = self.virt_service.get_query_result(
-            execution_id=str(execution.id), format="json"
-        )
+        result = self.virt_service.get_query_result(execution_id=str(execution.id), format="json")
         self.assertIn("data", result)
         self.assertIsInstance(result["data"], list)
         self.assertGreaterEqual(len(result["data"]), 1)
@@ -295,7 +343,8 @@ class VirtualizationFederatedAssetE2ETest(TestCase):
         self.assertGreaterEqual(result["total_count"], 1)
 
     @pytest.mark.integration
-    @pytest.mark.real_virtualization_e2e
+    @pytest.mark.virtualization
+    @pytest.mark.network
     def test_ckan_package_csv_row_count(self):
         """
         21.2 Use CKAN package with real CSV resource; assert row count in virtualization result.
@@ -306,16 +355,30 @@ class VirtualizationFederatedAssetE2ETest(TestCase):
 
         Skip conditions:
         - No CKAN package with downloadable CSV resource found
+        - CKAN service not reachable
         """
+        # Check if CKAN is reachable before attempting the slow search
+        try:
+            import httpx
+
+            resp = httpx.get(
+                "https://demo.ckan.org/api/3/action/status_show",
+                timeout=5,
+            )
+            if resp.status_code != 200:
+                raise unittest.SkipTest("CKAN service not reachable")
+        except Exception:
+            raise unittest.SkipTest("CKAN service not reachable")
+
         base_url, listing_id, resource_id = _find_ckan_package_with_downloadable_csv()
         if not base_url or not listing_id or not resource_id:
-            pytest.skip(
+            raise unittest.SkipTest(
                 "No CKAN package with downloadable CSV resource found "
                 f"(tried: {', '.join(CKAN_BASE_URLS)})"
             )
 
-        from hub.apps.integrations.factory import MarketplaceConnectorFactory
         from hub.apps.integrations.base import MarketplaceType
+        from hub.apps.integrations.factory import MarketplaceConnectorFactory
         from hub.apps.integrations.models import MarketplaceConnection
         from hub.apps.integrations.services import MarketplaceIntegrationService
 
@@ -345,6 +408,7 @@ class VirtualizationFederatedAssetE2ETest(TestCase):
             user_id=str(self.user.id),
             data_strategy="DOWNLOAD_SELECTIVE",
             download_resources=[resource_id],
+            skip_semantic_mapping=True,
         )
 
         # Virtual dataset with resource_id to target the CSV.
@@ -380,9 +444,7 @@ class VirtualizationFederatedAssetE2ETest(TestCase):
         self.assertIsNotNone(execution)
         self.assertEqual(execution.status, QueryExecutionStatus.COMPLETED)
 
-        result = self.virt_service.get_query_result(
-            execution_id=str(execution.id), format="json"
-        )
+        result = self.virt_service.get_query_result(execution_id=str(execution.id), format="json")
         self.assertIn("total_count", result)
         self.assertGreater(
             result["total_count"],

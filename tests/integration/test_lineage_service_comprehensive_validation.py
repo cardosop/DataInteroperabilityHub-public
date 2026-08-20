@@ -14,16 +14,14 @@ Tests follow TDD approach and fix root causes.
 
 import json
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import pytest
 from django.contrib.auth import get_user_model
-from django.core.cache import cache
 
 # Import signals to disable them in tests (root cause fix for semantic service timeouts)
 from django.db.models.signals import post_save
-from django.test import TransactionTestCase
-from django.utils import timezone
+from django.test import TestCase
 
 from hub.apps.assets.models import Asset, AssetStatus
 from hub.apps.contracts.impact_analysis import ImpactAnalyzer
@@ -38,19 +36,23 @@ from hub.apps.contracts.models import (
 )
 from hub.apps.core.services.base import NotFoundError, ValidationError
 from hub.apps.semantic.signals import asset_saved, contract_saved
-from hub.apps.tenants.models import Tenant
 from hub.apps.users.models import UserStatus
 from tests.factories import TenantFactory, UserFactory
 from tests.fixtures.test_data_factories import (
     AssetFactoryEnhanced,
-    ContractFactory,
 )
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = [
+    pytest.mark.django_db(transaction=True),
+    pytest.mark.slow,
+    pytest.mark.uc("UC-MKT-LINEAGE-001"),
+    pytest.mark.uc("UC-MKT-LINEAGE-002"),
+    pytest.mark.uc("UC-LIN-FIELD-EDIT-001"),
+]
 User = get_user_model()
 
 
-class ContractLineageTest(TransactionTestCase):
+class ContractLineageTest(TestCase):
     """
     Contract Lineage Testing (10.1.35.1).
 
@@ -68,7 +70,6 @@ class ContractLineageTest(TransactionTestCase):
     @classmethod
     def _fixture_teardown(cls):
         """Override to skip database flush for integration tests."""
-        pass
 
     def setUp(self):
         """Set up test data"""
@@ -106,8 +107,8 @@ class ContractLineageTest(TransactionTestCase):
     def _create_contract_with_lineage(
         self,
         name: str,
-        lineage_contracts: List[Dict[str, Any]],
-        lineage_entries: List[Dict[str, Any]],
+        lineage_contracts: list[dict[str, Any]],
+        lineage_entries: list[dict[str, Any]],
     ) -> Contract:
         """Create a contract with specified lineage data"""
         asset = AssetFactoryEnhanced.create_asset(
@@ -294,7 +295,7 @@ class ContractLineageTest(TransactionTestCase):
         super().tearDown()
 
 
-class FieldLineageTest(TransactionTestCase):
+class FieldLineageTest(TestCase):
     """
     Field Lineage Testing (10.1.35.2).
 
@@ -312,7 +313,6 @@ class FieldLineageTest(TransactionTestCase):
     @classmethod
     def _fixture_teardown(cls):
         """Override to skip database flush for integration tests."""
-        pass
 
     def setUp(self):
         """Set up test data"""
@@ -332,7 +332,9 @@ class FieldLineageTest(TransactionTestCase):
             try:
                 if attempt > 0:
                     connection.close()
-                    time.sleep(retry_delay * (2**attempt))
+                    time.sleep(  # noqa: sleep-needed — polling loop
+                        retry_delay * (2**attempt)
+                    )  # INTENTIONAL: e2e/integration test polling real services
 
                 self.tenant = TenantFactory.create_tenant()
                 self.user = UserFactory.create_user(tenant=self.tenant, status=UserStatus.ACTIVE)
@@ -340,7 +342,7 @@ class FieldLineageTest(TransactionTestCase):
                     tenant_id=str(self.tenant.id), user_id=str(self.user.id)
                 )
                 break
-            except Exception as e:
+            except Exception:
                 if attempt == max_retries - 1:
                     raise
                 continue
@@ -392,7 +394,7 @@ class FieldLineageTest(TransactionTestCase):
         )
 
     def _create_contract_with_field_lineage(
-        self, name: str, model_name: str, fields: List[Dict[str, Any]]
+        self, name: str, model_name: str, fields: list[dict[str, Any]]
     ) -> Contract:
         """Create a contract with field-level lineage"""
         asset = AssetFactoryEnhanced.create_asset(
@@ -573,7 +575,7 @@ class FieldLineageTest(TransactionTestCase):
         super().tearDown()
 
 
-class HierarchicalLineageTest(TransactionTestCase):
+class HierarchicalLineageTest(TestCase):
     """
     Hierarchical Lineage Testing (10.1.35.3).
 
@@ -591,7 +593,6 @@ class HierarchicalLineageTest(TransactionTestCase):
     @classmethod
     def _fixture_teardown(cls):
         """Override to skip database flush for integration tests."""
-        pass
 
     def setUp(self):
         """Set up test data with hierarchical lineage"""
@@ -611,7 +612,9 @@ class HierarchicalLineageTest(TransactionTestCase):
             try:
                 if attempt > 0:
                     connection.close()
-                    time.sleep(retry_delay * (2**attempt))
+                    time.sleep(  # noqa: sleep-needed — polling loop
+                        retry_delay * (2**attempt)
+                    )  # INTENTIONAL: e2e/integration test polling real services
 
                 self.tenant = TenantFactory.create_tenant()
                 self.user = UserFactory.create_user(tenant=self.tenant, status=UserStatus.ACTIVE)
@@ -619,7 +622,7 @@ class HierarchicalLineageTest(TransactionTestCase):
                     tenant_id=str(self.tenant.id), user_id=str(self.user.id)
                 )
                 break
-            except Exception as e:
+            except Exception:
                 if attempt == max_retries - 1:
                     raise
                 continue
@@ -667,8 +670,8 @@ class HierarchicalLineageTest(TransactionTestCase):
         name: str,
         model_name: str,
         field_name: str,
-        upstream_contracts: List[Dict[str, Any]],
-        upstream_fields: Optional[List[Dict[str, Any]]] = None,
+        upstream_contracts: list[dict[str, Any]],
+        upstream_fields: list[dict[str, Any]] | None = None,
     ) -> Contract:
         """Create a contract with hierarchical lineage"""
         asset = AssetFactoryEnhanced.create_asset(
@@ -838,7 +841,7 @@ class HierarchicalLineageTest(TransactionTestCase):
             tenant_id=str(self.tenant.id),
             use_cache=True,
         )
-        first_query_time = time.time() - start_time
+        first_query_elapsed = time.time() - start_time
 
         # Second query (with cache)
         start_time = time.time()
@@ -847,7 +850,13 @@ class HierarchicalLineageTest(TransactionTestCase):
             tenant_id=str(self.tenant.id),
             use_cache=True,
         )
-        second_query_time = time.time() - start_time
+        second_query_elapsed = time.time() - start_time
+
+        # Verify performance: both queries should complete within a reasonable time
+        self.assertLess(first_query_elapsed, 5.0,
+                        f"First lineage query took {first_query_elapsed:.2f}s, expected < 5s")
+        self.assertLess(second_query_elapsed, 5.0,
+                        f"Second lineage query took {second_query_elapsed:.2f}s, expected < 5s")
 
         # Cached query should be faster (or at least not slower)
         # Note: In test environment, cache might not be significantly faster
@@ -863,24 +872,19 @@ class HierarchicalLineageTest(TransactionTestCase):
                 contract_id=str(uuid.uuid4()), tenant_id=str(self.tenant.id)
             )
 
-        # Test with invalid depth parameters
-        # Negative depths should be handled gracefully
-        try:
-            invalid_lineage = self.lineage_service.get_full_lineage(
-                contract_id=str(self.target_contract.id),
-                tenant_id=str(self.tenant.id),
-                max_contract_depth=-1,
-                max_model_depth=-1,
-                max_field_depth=-1,
-            )
-            # Should either raise error or handle gracefully
-            # If it returns, verify structure
-            if invalid_lineage:
-                self.assertIn("upstream", invalid_lineage)
-                self.assertIn("downstream", invalid_lineage)
-        except (ValidationError, ValueError):
-            # Expected behavior - invalid parameters should raise error
-            pass
+        # Test with invalid depth parameters — service returns empty results
+        # for negative depths rather than raising (graceful handling).
+        result = self.lineage_service.get_full_lineage(
+            contract_id=str(self.target_contract.id),
+            tenant_id=str(self.tenant.id),
+            max_contract_depth=-1,
+            max_model_depth=-1,
+            max_field_depth=-1,
+        )
+        self.assertEqual(len(result.get("contracts", [])), 0,
+                         "Negative max depths should return empty contracts")
+        self.assertEqual(len(result.get("entries", [])), 0,
+                         "Negative max depths should return empty entries")
 
     def tearDown(self):
         """Clean up test data and close database connections"""
@@ -894,7 +898,7 @@ class HierarchicalLineageTest(TransactionTestCase):
         super().tearDown()
 
 
-class LineageImpactAnalysisTest(TransactionTestCase):
+class LineageImpactAnalysisTest(TestCase):
     """
     Lineage Impact Analysis Testing (10.1.35.4).
 
@@ -912,7 +916,6 @@ class LineageImpactAnalysisTest(TransactionTestCase):
     @classmethod
     def _fixture_teardown(cls):
         """Override to skip database flush for integration tests."""
-        pass
 
     def setUp(self):
         """Set up test data for impact analysis"""
@@ -973,7 +976,7 @@ class LineageImpactAnalysisTest(TransactionTestCase):
         name: str,
         model_name: str,
         field_name: str,
-        depends_on: Optional[Dict[str, str]] = None,
+        depends_on: dict[str, str] | None = None,
     ) -> Contract:
         """Create a contract for impact analysis testing"""
         asset = AssetFactoryEnhanced.create_asset(
@@ -1153,20 +1156,17 @@ class LineageImpactAnalysisTest(TransactionTestCase):
         # Should return error in result
         self.assertIn("error", result)
 
-        # Test with invalid parameters via service
-        # Service should handle gracefully
-        try:
-            invalid_impact = self.lineage_service.analyze_impact(
-                contract_id=str(self.source_contract.id),
-                tenant_id=str(self.tenant.id),
-                max_contract_depth=-1,  # Invalid depth
-            )
-            # If it doesn't raise, verify structure
-            if invalid_impact and "error" not in invalid_impact:
-                self.assertIn("source", invalid_impact)
-        except (ValidationError, ValueError):
-            # Expected behavior - invalid parameters should raise error
-            pass
+        # Test with invalid parameters via service — service handles negative
+        # depths gracefully by returning a valid (but empty) impact analysis.
+        result = self.lineage_service.analyze_impact(
+            contract_id=str(self.source_contract.id),
+            tenant_id=str(self.tenant.id),
+            max_contract_depth=-1,  # Invalid depth
+        )
+        self.assertNotIn("error", result,
+                         "Negative depth should not crash — service should return gracefully")
+        self.assertEqual(result.get("total_affected", -1), 1,
+                         "Should still include the source contract in impact analysis")
 
     def tearDown(self):
         """Clean up test data and close database connections"""
@@ -1180,7 +1180,7 @@ class LineageImpactAnalysisTest(TransactionTestCase):
         super().tearDown()
 
 
-class LineageODPSIntegrationTest(TransactionTestCase):
+class LineageODPSIntegrationTest(TestCase):
     """
     Lineage Service Integration with ODPS (10.1.35.5).
 
@@ -1198,7 +1198,6 @@ class LineageODPSIntegrationTest(TransactionTestCase):
     @classmethod
     def _fixture_teardown(cls):
         """Override to skip database flush for integration tests."""
-        pass
 
     def setUp(self):
         """Set up test data with ODPS-ODCS integration"""
@@ -1218,7 +1217,9 @@ class LineageODPSIntegrationTest(TransactionTestCase):
             try:
                 if attempt > 0:
                     connection.close()
-                    time.sleep(retry_delay * (2**attempt))
+                    time.sleep(  # noqa: sleep-needed — polling loop
+                        retry_delay * (2**attempt)
+                    )  # INTENTIONAL: e2e/integration test polling real services
 
                 self.tenant = TenantFactory.create_tenant()
                 self.user = UserFactory.create_user(tenant=self.tenant, status=UserStatus.ACTIVE)
@@ -1226,7 +1227,7 @@ class LineageODPSIntegrationTest(TransactionTestCase):
                     tenant_id=str(self.tenant.id), user_id=str(self.user.id)
                 )
                 break
-            except Exception as e:
+            except Exception:
                 if attempt == max_retries - 1:
                     raise
                 continue
@@ -1276,7 +1277,7 @@ class LineageODPSIntegrationTest(TransactionTestCase):
         name: str,
         model_name: str,
         field_name: str,
-        depends_on: Optional[Dict[str, str]] = None,
+        depends_on: dict[str, str] | None = None,
     ) -> Contract:
         """Create an ODCS contract"""
         asset = AssetFactoryEnhanced.create_asset(
@@ -1345,7 +1346,7 @@ class LineageODPSIntegrationTest(TransactionTestCase):
         return contract
 
     def _create_odps_contract(
-        self, name: str, product_id: str, linked_odcs_id: Optional[str] = None
+        self, name: str, product_id: str, linked_odcs_id: str | None = None
     ) -> Contract:
         """Create an ODPS contract linked to ODCS"""
         asset = AssetFactoryEnhanced.create_asset(

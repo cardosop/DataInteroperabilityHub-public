@@ -15,11 +15,9 @@ All tests use real implementations (no mocks/stubs) and verify:
 """
 
 import json
+import uuid
 
-from django.test import TestCase
-
-from hub.apps.contracts.business_rules import ODPSLinkingRules, ODPSRuleExecutionContext
-from hub.apps.contracts.linking_validation import LinkingValidationError
+from hub.apps.contracts.business_rules import ODPSLinkingRules
 from hub.apps.contracts.models import (
     Contract,
     ContractStatus,
@@ -28,8 +26,6 @@ from hub.apps.contracts.models import (
     OriginalSpecType,
 )
 from hub.apps.contracts.tests.test_base import ContractsTestBase
-from hub.apps.core.business_rules.base import ValidationResult
-from hub.apps.core.services.base import ValidationError
 from hub.apps.tenants.models import KYCStatus, Tenant, TenantStatus
 
 
@@ -651,7 +647,8 @@ class ODPSLinkingRulesComprehensiveTest(ODPSLinkingRulesTestBase):
 
         # Should still validate link and integrity (but not circular references)
         # Since there's no link, should pass with warnings
-        self.assertTrue(result.is_valid or len(result.errors) == 0)
+        self.assertTrue(result.is_valid)
+        self.assertEqual(len(result.errors), 0)
 
     def test_validate_all_linking_rules_with_integrity_violation(self):
         """Test comprehensive validation fails when referential integrity violated."""
@@ -693,7 +690,7 @@ class ODPSLinkingRulesComprehensiveTest(ODPSLinkingRulesTestBase):
     # Edge cases and error handling tests
     def test_validate_odps_to_odcs_link_with_none_contract(self):
         """Test validation with None contract."""
-        result = self.rules.validate_odps_to_odcs_link(None)  # type: ignore
+        result = self.rules.validate_odps_to_odcs_link(None)  # type: ignore[misc]  # test: edge-case type exercise
         # Should handle None gracefully
         self.assertFalse(result.is_valid)
         self.assertGreater(len(result.errors), 0)
@@ -704,8 +701,13 @@ class ODPSLinkingRulesComprehensiveTest(ODPSLinkingRulesTestBase):
         self.odps_contract.save()
 
         result = self.rules.validate_odps_to_odcs_link(self.odps_contract)
-        # Should handle empty hub_contract_json gracefully
         self.assertIsNotNone(result)
+        self.assertIsInstance(
+            result.is_valid, bool, "ValidationResult must have a boolean is_valid field"
+        )
+        # Empty hub_contract_json contains no linkable data — the result
+        # may be valid (no link found) or invalid (empty structure rejected);
+        # either is a legitimate outcome for an empty contract.
 
     def test_validate_odps_to_odcs_link_with_missing_extensions(self):
         """Test validation with missing extensions section."""
@@ -715,8 +717,12 @@ class ODPSLinkingRulesComprehensiveTest(ODPSLinkingRulesTestBase):
         self.odps_contract.save()
 
         result = self.rules.validate_odps_to_odcs_link(self.odps_contract)
-        # Should handle missing extensions gracefully
         self.assertIsNotNone(result)
+        self.assertIsInstance(
+            result.is_valid, bool, "ValidationResult must have a boolean is_valid field"
+        )
+        # Missing extensions section is a valid state — the contract
+        # simply has no ODPS-to-ODCS link to validate.
 
     def test_validate_odps_to_odcs_link_with_special_characters_in_link_id(self):
         """Test validation with special characters in link ID."""
@@ -731,14 +737,18 @@ class ODPSLinkingRulesComprehensiveTest(ODPSLinkingRulesTestBase):
         self.odps_contract.save()
 
         result = self.rules.validate_odps_to_odcs_link(self.odps_contract)
-        # Should handle special characters gracefully
         self.assertIsNotNone(result)
+        self.assertIsInstance(
+            result.is_valid,
+            bool,
+            "Special-char link ID must return a ValidationResult with a boolean is_valid",
+        )
 
     def test_validate_circular_references_with_none_ids(self):
         """Test circular reference validation with None IDs."""
         result = self.rules.validate_circular_references(
-            odps_contract_id=None,  # type: ignore
-            odcs_contract_id=None,  # type: ignore
+            odps_contract_id=None,  # type: ignore[misc]  # test: edge-case type exercise
+            odcs_contract_id=None,  # type: ignore[misc]  # test: edge-case type exercise
         )
         # Should handle None IDs gracefully
         self.assertFalse(result.is_valid)
@@ -756,15 +766,16 @@ class ODPSLinkingRulesComprehensiveTest(ODPSLinkingRulesTestBase):
     def test_validate_circular_references_cross_tenant(self):
         """Test circular reference validation respects tenant isolation."""
         # Create another tenant
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant",
-            slug="other-tenant-circular",
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-circular-{_uid}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.VERIFIED,
         )
 
         # Create contracts in other tenant
-        from hub.apps.contracts.services import ContractService, ODPSService
+        from hub.apps.contracts.services import ContractService
 
         contract_service = ContractService(
             tenant_id=str(other_tenant.id), user_id=str(self.user.id)
@@ -793,12 +804,14 @@ class ODPSLinkingRulesComprehensiveTest(ODPSLinkingRulesTestBase):
         result = self.rules.validate_circular_references(
             odps_contract_id=str(self.odps_contract.id), odcs_contract_id=str(other_odcs.id)
         )
-        # May or may not detect cross-tenant issue, but should handle gracefully
+        # Cross-tenant references must not create false circular refs.
         self.assertIsNotNone(result)
+        self.assertTrue(result.is_valid,
+            f"Cross-tenant references should not create false circular refs: {result.errors}")
 
     def test_validate_referential_integrity_with_none_contract(self):
         """Test referential integrity validation with None contract."""
-        result = self.rules.validate_referential_integrity(None)  # type: ignore
+        result = self.rules.validate_referential_integrity(None)  # type: ignore[misc]  # test: edge-case type exercise
         # Should handle None gracefully
         self.assertFalse(result.is_valid)
         self.assertGreater(len(result.errors), 0)
@@ -811,14 +824,18 @@ class ODPSLinkingRulesComprehensiveTest(ODPSLinkingRulesTestBase):
         self.odps_contract.save()
 
         result = self.rules.validate_referential_integrity(self.odps_contract)
-        # Should handle empty extensions gracefully
         self.assertIsNotNone(result)
+        self.assertIsInstance(
+            result.is_valid,
+            bool,
+            "Referential integrity with empty extensions must return ValidationResult",
+        )
 
     def test_validate_all_linking_rules_with_none_contracts(self):
         """Test comprehensive validation with None contracts."""
         result = self.rules.validate_all_linking_rules(
-            odps_contract=None,  # type: ignore
-            odcs_contract=None,  # type: ignore
+            odps_contract=None,  # type: ignore[misc]  # test: edge-case type exercise
+            odcs_contract=None,  # type: ignore[misc]  # test: edge-case type exercise
         )
         # Should handle None contracts gracefully
         self.assertFalse(result.is_valid)
@@ -848,8 +865,12 @@ class ODPSLinkingRulesComprehensiveTest(ODPSLinkingRulesTestBase):
         self.odps_contract.save()
 
         result = self.rules.validate_odps_to_odcs_link(self.odps_contract)
-        # Should handle very long ID gracefully
         self.assertIsNotNone(result)
+        self.assertIsInstance(
+            result.is_valid,
+            bool,
+            "Very long link ID must return a ValidationResult with a boolean is_valid",
+        )
 
     def test_validate_circular_references_with_self_reference(self):
         """Test circular reference validation with self-reference."""
@@ -879,8 +900,12 @@ class ODPSLinkingRulesComprehensiveTest(ODPSLinkingRulesTestBase):
         )
 
         result = self.rules.validate_odps_to_odcs_link(contract)
-        # Should handle unicode characters
         self.assertIsNotNone(result)
+        self.assertIsInstance(
+            result.is_valid,
+            bool,
+            "Unicode contract must return ValidationResult with boolean is_valid",
+        )
 
     def test_linking_rules_handle_special_characters(self):
         """Test that linking rules handle special characters correctly."""
@@ -904,8 +929,12 @@ class ODPSLinkingRulesComprehensiveTest(ODPSLinkingRulesTestBase):
         )
 
         result = self.rules.validate_odps_to_odcs_link(contract)
-        # Should handle special characters
         self.assertIsNotNone(result)
+        self.assertIsInstance(
+            result.is_valid,
+            bool,
+            "Special-char contract must return ValidationResult with boolean is_valid",
+        )
 
     def test_linking_rules_handle_very_large_documents(self):
         """Test that linking rules handle very large documents correctly."""
@@ -929,13 +958,17 @@ class ODPSLinkingRulesComprehensiveTest(ODPSLinkingRulesTestBase):
         )
 
         result = self.rules.validate_odps_to_odcs_link(contract)
-        # Should handle very large documents
         self.assertIsNotNone(result)
+        self.assertIsInstance(
+            result.is_valid,
+            bool,
+            "Very large document must return ValidationResult with boolean is_valid",
+        )
 
     def test_linking_rules_handle_none_values(self):
         """Test that linking rules handle None values correctly."""
         # Test with None contract
-        result = self.rules.validate_odps_to_odcs_link(None)  # type: ignore
+        result = self.rules.validate_odps_to_odcs_link(None)  # type: ignore[misc]  # test: edge-case type exercise
         # Should handle None values gracefully
         self.assertIsNotNone(result)
         self.assertFalse(result.is_valid)
@@ -960,5 +993,9 @@ class ODPSLinkingRulesComprehensiveTest(ODPSLinkingRulesTestBase):
         )
 
         result = self.rules.validate_odps_to_odcs_link(contract)
-        # Should handle nested structures
         self.assertIsNotNone(result)
+        self.assertIsInstance(
+            result.is_valid,
+            bool,
+            "Nested-structure contract must return ValidationResult with boolean is_valid",
+        )

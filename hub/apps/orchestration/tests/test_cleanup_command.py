@@ -2,6 +2,7 @@
 Tests for workflow state cleanup management command.
 """
 
+import uuid
 from datetime import timedelta
 from io import StringIO
 
@@ -28,10 +29,12 @@ class CleanupWorkflowStateCommandTest(TestCase):
     def setUp(self):
         """Set up test data."""
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
+            kyc_status=KYCStatus.VERIFIED,
         )
         self.user = User.objects.create_user(
-            email="test@example.com", tenant=self.tenant, status="ACTIVE"
+            email=f"test-{uuid.uuid4().hex[:8]}@example.com", tenant=self.tenant, status="ACTIVE"
         )
         # Create workflow definition
         self.workflow_def = WorkflowDefinition.objects.create(
@@ -59,8 +62,10 @@ class CleanupWorkflowStateCommandTest(TestCase):
 
         # Verify workflow is archived
         workflow.refresh_from_db()
-        self.assertTrue(workflow.state_data.get("archived"))
-        self.assertIsNotNone(workflow.state_data.get("archived_at"))
+        self.assertTrue(workflow.state_data.get("archived"),
+            f"Expected archived=True, state_data={workflow.state_data}")
+        self.assertIsNotNone(workflow.state_data.get("archived_at"),
+            "archived_at should be set during archival")
 
     def test_dry_run_mode(self):
         """Test dry run mode doesn't make changes."""
@@ -156,8 +161,9 @@ class CleanupWorkflowStateCommandTest(TestCase):
             completed_at=timezone.now() - timedelta(days=100),
         )
 
+        _uid = uuid.uuid4().hex[:8]
         tenant2 = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", kyc_status=KYCStatus.VERIFIED
         )
         tenant2_workflow = WorkflowInstance.objects.create(
             workflow_definition=self.workflow_def,

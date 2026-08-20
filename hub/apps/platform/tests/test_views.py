@@ -5,6 +5,8 @@ Tests permission enforcement (IsPlatformAdmin) and that platform endpoints
 respond correctly. Uses real User, Tenant, APIClient; no mocks/stubs.
 """
 
+import uuid
+
 import pytest
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -28,14 +30,14 @@ class TestPlatformTenantViewSetPermissions(TestCase):
             slug="platform-test-tenant",
         )
         self.platform_admin = User.objects.create_user(
-            email="platform-admin@example.com",
+            email=f"platform-admin-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=None,
             is_platform_admin=True,
             status=UserStatus.ACTIVE,
         )
         self.regular_user = User.objects.create_user(
-            email="regular@example.com",
+            email=f"regular-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             is_platform_admin=False,
@@ -58,17 +60,13 @@ class TestPlatformTenantViewSetPermissions(TestCase):
     def test_platform_tenant_retrieve_requires_platform_admin(self):
         """GET /api/v1/platform/tenants/{id}/ returns 403 for non-platform-admin."""
         self.client.force_authenticate(user=self.regular_user)
-        response = self.client.get(
-            f"/api/v1/platform/tenants/{self.tenant.id}/"
-        )
+        response = self.client.get(f"/api/v1/platform/tenants/{self.tenant.id}/")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_platform_tenant_retrieve_200_for_platform_admin(self):
         """GET /api/v1/platform/tenants/{id}/ returns 200 for platform admin."""
         self.client.force_authenticate(user=self.platform_admin)
-        response = self.client.get(
-            f"/api/v1/platform/tenants/{self.tenant.id}/"
-        )
+        response = self.client.get(f"/api/v1/platform/tenants/{self.tenant.id}/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["slug"], "platform-test-tenant")
 
@@ -87,6 +85,25 @@ class TestPlatformTenantViewSetPermissions(TestCase):
         self.assertIn("count", response.data)
         self.assertIn("period_start", response.data)
         self.assertIn("period_end", response.data)
+
+    def test_platform_tenant_usage_filter_by_tenant_id(self):
+        """GET .../usage/?tenant_id=<uuid> returns only the requested tenant."""
+        self.client.force_authenticate(user=self.platform_admin)
+        response = self.client.get(
+            f"/api/v1/platform/tenants/usage/?tenant_id={self.tenant.id}"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        results = response.data.get("results", [])
+        tenant_ids = [r["tenant_id"] for r in results]
+        self.assertIn(str(self.tenant.id), tenant_ids)
+
+    def test_platform_tenant_usage_invalid_tenant_id_returns_400(self):
+        """GET .../usage/?tenant_id=not-a-uuid returns 400."""
+        self.client.force_authenticate(user=self.platform_admin)
+        response = self.client.get(
+            "/api/v1/platform/tenants/usage/?tenant_id=not-a-uuid"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_platform_tenant_suspend_returns_200_and_sets_suspended(self):
         """Phase 15: POST suspend sets tenant status to SUSPENDED."""
@@ -116,11 +133,12 @@ class TestPlatformTenantViewSetPermissions(TestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
-        event = AuditEvent.objects.filter(
-            resource_type="TENANT", action="TENANT_SUSPENDED"
-        ).order_by("-timestamp").first()
+        event = (
+            AuditEvent.objects.filter(resource_type="TENANT", action="TENANT_SUSPENDED")
+            .order_by("-timestamp")
+            .first()
+        )
         self.assertIsNotNone(event)
-        assert event is not None
         self.assertEqual(event.actor_user_id, self.platform_admin.id)
         self.assertEqual(str(event.resource_id), str(self.tenant.id))
         self.assertEqual(event.details_json.get("new_status"), TenantStatus.SUSPENDED)
@@ -132,9 +150,7 @@ class TestPlatformTenantViewSetPermissions(TestCase):
         self.tenant.status = TenantStatus.SUSPENDED
         self.tenant.save(update_fields=["status"])
         self.client.force_authenticate(user=self.platform_admin)
-        response = self.client.post(
-            f"/api/v1/platform/tenants/{self.tenant.id}/resume/"
-        )
+        response = self.client.post(f"/api/v1/platform/tenants/{self.tenant.id}/resume/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["status"], TenantStatus.ACTIVE)
         self.tenant.refresh_from_db()
@@ -148,16 +164,15 @@ class TestPlatformTenantViewSetPermissions(TestCase):
         self.tenant.status = TenantStatus.SUSPENDED
         self.tenant.save(update_fields=["status"])
         self.client.force_authenticate(user=self.platform_admin)
-        response = self.client.post(
-            f"/api/v1/platform/tenants/{self.tenant.id}/resume/"
-        )
+        response = self.client.post(f"/api/v1/platform/tenants/{self.tenant.id}/resume/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
-        event = AuditEvent.objects.filter(
-            resource_type="TENANT", action="TENANT_REACTIVATED"
-        ).order_by("-timestamp").first()
+        event = (
+            AuditEvent.objects.filter(resource_type="TENANT", action="TENANT_REACTIVATED")
+            .order_by("-timestamp")
+            .first()
+        )
         self.assertIsNotNone(event)
-        assert event is not None
         self.assertEqual(event.actor_user_id, self.platform_admin.id)
         self.assertEqual(str(event.resource_id), str(self.tenant.id))
         self.assertEqual(event.details_json.get("new_status"), TenantStatus.ACTIVE)
@@ -177,9 +192,7 @@ class TestPlatformTenantViewSetPermissions(TestCase):
         self.tenant.refresh_from_db()
         self.assertEqual(self.tenant.status, TenantStatus.SUSPENDED)
         # Resume
-        r2 = self.client.post(
-            f"/api/v1/platform/tenants/{self.tenant.id}/resume/"
-        )
+        r2 = self.client.post(f"/api/v1/platform/tenants/{self.tenant.id}/resume/")
         self.assertEqual(r2.status_code, status.HTTP_200_OK)
         self.tenant.refresh_from_db()
         self.assertEqual(self.tenant.status, TenantStatus.ACTIVE)
@@ -195,14 +208,14 @@ class TestPlatformUserViewSetPermissions(TestCase):
             slug="platform-user-test-tenant",
         )
         self.platform_admin = User.objects.create_user(
-            email="platform-admin2@example.com",
+            email=f"platform-admin2-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=None,
             is_platform_admin=True,
             status=UserStatus.ACTIVE,
         )
         self.regular_user = User.objects.create_user(
-            email="regular2@example.com",
+            email=f"regular2-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             is_platform_admin=False,
@@ -225,17 +238,13 @@ class TestPlatformUserViewSetPermissions(TestCase):
     def test_platform_user_retrieve_requires_platform_admin(self):
         """GET /api/v1/platform/users/{id}/ returns 403 for non-platform-admin."""
         self.client.force_authenticate(user=self.regular_user)
-        response = self.client.get(
-            f"/api/v1/platform/users/{self.regular_user.id}/"
-        )
+        response = self.client.get(f"/api/v1/platform/users/{self.regular_user.id}/")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_platform_user_retrieve_200_for_platform_admin(self):
         """GET /api/v1/platform/users/{id}/ returns 200 for platform admin."""
         self.client.force_authenticate(user=self.platform_admin)
-        response = self.client.get(
-            f"/api/v1/platform/users/{self.regular_user.id}/"
-        )
+        response = self.client.get(f"/api/v1/platform/users/{self.regular_user.id}/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIn("id", response.data)
 
@@ -249,16 +258,15 @@ class TestPlatformUserViewSetPermissions(TestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
-        event = AuditEvent.objects.filter(
-            resource_type="ERASURE_REQUEST", action="ERASURE_REQUESTED"
-        ).order_by("-timestamp").first()
+        event = (
+            AuditEvent.objects.filter(resource_type="ERASURE_REQUEST", action="ERASURE_REQUESTED")
+            .order_by("-timestamp")
+            .first()
+        )
         self.assertIsNotNone(event)
-        assert event is not None
         self.assertEqual(event.actor_user_id, self.platform_admin.id)
         self.assertEqual(event.details_json.get("source"), "platform_admin")
-        self.assertEqual(
-            event.details_json.get("initiated_by"), str(self.platform_admin.id)
-        )
+        self.assertEqual(event.details_json.get("initiated_by"), str(self.platform_admin.id))
 
     def test_platform_request_erasure_creates_erasure_completed_audit_event(self):
         """AUDIT_POLICY 1.10.1: Platform request_erasure → execute_erasure emits ERASURE_COMPLETED."""
@@ -270,9 +278,10 @@ class TestPlatformUserViewSetPermissions(TestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
-        event = AuditEvent.objects.filter(
-            resource_type="ERASURE_REQUEST", action="ERASURE_COMPLETED"
-        ).order_by("-timestamp").first()
+        event = (
+            AuditEvent.objects.filter(resource_type="ERASURE_REQUEST", action="ERASURE_COMPLETED")
+            .order_by("-timestamp")
+            .first()
+        )
         self.assertIsNotNone(event)
-        assert event is not None
         self.assertIsNone(event.actor_user_id, "ERASURE_COMPLETED is system action")

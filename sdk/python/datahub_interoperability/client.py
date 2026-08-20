@@ -11,10 +11,13 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 
 import httpx
 
+from ._mvp_detection import detect_mvp_gated_feature, extract_environment_url
 from .config import DataHubClientConfig
 from .errors import (
     DataHubError,
+    MVPGatedFeatureError,
     NetworkError,
+    RateLimitError,
     UnauthorizedError,
     parse_error,
 )
@@ -22,18 +25,61 @@ from .errors import (
 logger = logging.getLogger(__name__)
 
 
-def calculate_backoff_delay(attempt: int, base_delay: float = 1.0) -> float:
+def calculate_backoff_delay(
+    attempt: int,
+    base_delay: float = 1.0,
+    error: Optional[Exception] = None,
+) -> float:
     """
-    Calculate exponential backoff delay
+    Calculate exponential backoff delay.
+
+    When *error* is a :class:`RateLimitError` with a ``retry_after`` hint,
+    the delay is at least ``retry_after`` seconds — the server told us how
+    long to wait, and exponential backoff alone is often not enough.
 
     Args:
         attempt: Retry attempt number (0-indexed)
         base_delay: Base delay in seconds
+        error: The error that triggered the retry (optional)
 
     Returns:
         Delay in seconds
     """
-    return base_delay * (2**attempt)
+    base = base_delay * (2**attempt)
+    if error is not None and isinstance(error, RateLimitError):
+        retry_after = getattr(error, "retry_after", None)
+        if isinstance(retry_after, (int, float)) and retry_after > 0:
+            # Honour the server's Retry-After hint.
+            return max(base, retry_after)
+    return base
+
+
+def _maybe_raise_mvp_gated(response: httpx.Response) -> None:
+    """If ``response`` is a 404 against an MVP-gated /api/v1/ prefix, raise
+    :class:`MVPGatedFeatureError`. Otherwise return None and let the caller
+    fall through to its normal error-parsing path.
+
+    Factored as a single helper (D132) so both ``parse_error`` sites in
+    :meth:`DataHubClient.request` share one detection path with zero inline
+    duplication.
+    """
+    if response.status_code != 404:
+        return
+    request_url = str(response.request.url) if response.request is not None else ""
+    detected = detect_mvp_gated_feature(request_url)
+    if detected is None:
+        return
+    prefix, feature = detected
+    if "/api/v1/" in request_url:
+        endpoint = request_url.split("/api/v1/", 1)[1]
+    else:
+        endpoint = request_url
+    raise MVPGatedFeatureError(
+        feature=feature,
+        prefix=prefix,
+        endpoint=endpoint,
+        environment_url=extract_environment_url(request_url),
+    )
 
 
 def is_retryable_error(error: Exception) -> bool:
@@ -89,13 +135,23 @@ class DataHubClient:
         )
 
         # Initialize API modules
+        from .ai import AIAPI
+        from .assets import AssetsAPI
+        from .audit import AuditAPI
+        from .auth import AuthAPI
         from .baas import BaaSAPI
         from .billing import BillingAPI
+        from .compliance import ComplianceAPI
         from .contracts import ContractsAPI
+        from .datasets import DatasetsAPI
+        from .dq import DQAPI
+        from .files import FilesAPI
         from .gdpr import GDPRAPI
         from .governance import GovernanceAPI
+        from .jobs import JobsAPI
         from .lineage import LineageAPI
         from .marketplace import MarketplaceIntegrationAPI
+        from .marketplace_listings import MarketplaceListingsAPI
         from .mesh import MeshAPI
         from .ml import InferenceAPI, ODHIntegrationAPI, TrainingAPI
         from .model_serving import ModelServingAPI
@@ -103,10 +159,15 @@ class DataHubClient:
         from .scheduled_export import ScheduledExportAPI
         from .scheduled_ingestion import ScheduledIngestionAPI
         from .search import SearchAPI
+        from .semantic import SemanticAPI
+        from .social import SocialAPI
         from .tenants import TenantsAPI
+        from .transformation import TransformationAPI
+        from .users import UsersAPI
         from .versioning import VersioningAPI
         from .virtualization import VirtualizationAPI
         from .webhooks import WebhooksAPI
+        from .workflows import WorkflowsAPI
 
         self.contracts = ContractsAPI(self)
         self.lineage = LineageAPI(self)
@@ -128,6 +189,53 @@ class DataHubClient:
         self.training = TrainingAPI(self)
         self.inference = InferenceAPI(self)
         self.model_serving = ModelServingAPI(self)
+        self.ai = AIAPI(self)
+        self.assets = AssetsAPI(self)
+        self.audit = AuditAPI(self)
+        self.auth = AuthAPI(self)
+        self.compliance = ComplianceAPI(self)
+        self.datasets = DatasetsAPI(self)
+        self.dq = DQAPI(self)
+        self.files = FilesAPI(self)
+        self.jobs = JobsAPI(self)
+        self.marketplace_listings = MarketplaceListingsAPI(self)
+        self.semantic = SemanticAPI(self)
+        self.social = SocialAPI(self)
+        self.transformation = TransformationAPI(self)
+        self.users = UsersAPI(self)
+        self.workflows = WorkflowsAPI(self)
+
+        # Phase 5 / 279 API modules — initialised so they are reachable as
+        # client.<attr> (e.g. client.capabilities.list_capabilities()).
+        from .admin import AdminAPI
+        from .capabilities import CapabilitiesAPI
+        from .developer import DeveloperAPI
+        from .dpia import DpiaAPI
+        from .drafts import DraftsAPI
+        from .events import EventsAPI
+        from .integrations import IntegrationsAPI
+        from .lineage_subscriptions import LineageSubscriptionsAPI
+        from .notifications import NotificationAPI
+        from .openlineage import OpenLineageAPI
+        from .platform import PlatformAPI
+        from .public_dsar import PublicDsarAPI
+        from .ropa import RopaAPI
+        from .security import SecurityAPI
+
+        self.admin = AdminAPI(self)
+        self.capabilities = CapabilitiesAPI(self)
+        self.developer = DeveloperAPI(self)
+        self.dpia = DpiaAPI(self)
+        self.drafts = DraftsAPI(self)
+        self.events = EventsAPI(self)
+        self.integrations = IntegrationsAPI(self)
+        self.lineage_subscriptions = LineageSubscriptionsAPI(self)
+        self.notifications = NotificationAPI(self)
+        self.openlineage = OpenLineageAPI(self)
+        self.platform = PlatformAPI(self)
+        self.public_dsar = PublicDsarAPI(self)
+        self.ropa = RopaAPI(self)
+        self.security = SecurityAPI(self)
 
     def set_api_token(self, token: str) -> None:
         """
@@ -155,24 +263,57 @@ class DataHubClient:
         """
         self.token_refresh_callback = callback
 
+    @staticmethod
+    def _is_jwt_expired(token: str) -> bool:
+        """Return True if *token* is a JWT whose ``exp`` claim is in the past.
+
+        Does NOT verify the signature — this is a lightweight client-side
+        check to avoid sending requests with an obviously-expired token.
+        Non-JWT tokens (API keys) always return False.
+        """
+        if "." not in token:
+            return False
+        try:
+            import base64
+            import json
+
+            payload_b64 = token.split(".")[1]
+            # Add padding if needed
+            payload_b64 += "=" * (4 - len(payload_b64) % 4)
+            payload = json.loads(base64.urlsafe_b64decode(payload_b64))
+            exp = payload.get("exp", 0)
+            return time.time() > exp
+        except Exception:
+            return False
+
     async def _get_headers(self) -> Dict[str, str]:
         """
-        Get request headers with authentication
+        Get request headers with authentication.
 
-        Returns:
-            Request headers
+        If the configured token is an expired JWT and a refresh callback
+        is registered, the callback is invoked to obtain a fresh token
+        before returning headers.  This avoids a guaranteed 401 round-trip
+        on every request that follows token expiry.
         """
         headers = {}
         if self.config.api_token:
-            # Detect if token is an API key (no dots, unlike JWT tokens)
-            # API keys are typically base64url strings without dots
-            # JWT tokens have format: header.payload.signature (three parts separated by dots)
             token = self.config.api_token
+            # Proactive JWT refresh: if the token is expired and we have
+            # a callback, refresh it now rather than waiting for a 401.
+            if self._is_jwt_expired(token) and self.token_refresh_callback is not None:
+                try:
+                    new_token = await self.token_refresh_callback()
+                    if new_token:
+                        self.config.api_token = new_token
+                        token = new_token
+                except Exception:
+                    pass  # Fall through — the 401 handler will retry
+
             if "." not in token:
-                # API key - use X-API-Key header
-                headers["X-API-Key"] = token
+                # API key — use Authorization: ApiKey header.
+                headers["Authorization"] = f"ApiKey {token}"
             else:
-                # JWT token - use Bearer authorization
+                # JWT token — use standard Bearer authorization.
                 headers["Authorization"] = f"Bearer {token}"
         return headers
 
@@ -262,7 +403,7 @@ class DataHubClient:
                     # Try token refresh for 401 (before parsing error)
                     if response.status_code == 401 and not token_refresh_attempted:
                         error = httpx.HTTPStatusError(
-                            f"401 Unauthorized", request=response.request, response=response
+                            "401 Unauthorized", request=response.request, response=response
                         )
                         if await self._handle_token_refresh(error):
                             # Token was refreshed - retry with new token
@@ -311,7 +452,11 @@ class DataHubClient:
                                 raise parse_odcs_error(error_data)
                             except Exception:
                                 # If ODCS parsing fails, fall back to standard error parsing
-                                pass
+                                logger.debug(
+                                    "[DataHub SDK] ODCS error parsing failed, "
+                                    "falling back to generic parse_error",
+                                    exc_info=True,
+                                )
 
                         # Try ODPS error parsing (for ODPS endpoints)
                         if is_odps_endpoint:
@@ -321,11 +466,31 @@ class DataHubClient:
                                 raise parse_odps_error(error_data)
                             except Exception:
                                 # If ODPS parsing fails, fall back to standard error parsing
-                                pass
+                                logger.debug(
+                                    "[DataHub SDK] ODPS error parsing failed, "
+                                    "falling back to generic parse_error",
+                                    exc_info=True,
+                                )
 
-                        raise parse_error(error_data)
+                        # MVP-gated 404 detection runs BEFORE the generic
+                        # parse_error fall-through (Phase 215.2 D132).
+                        _maybe_raise_mvp_gated(response)
+                        parsed = parse_error(error_data, http_status=response.status_code)
+                        if attempt < max_retries and is_retryable_error(parsed):
+                            last_error = parsed
+                            delay = calculate_backoff_delay(attempt, error=parsed)
+                            if self.config.enable_logging:
+                                logger.info(
+                                    f"[DataHub SDK] Retrying retryable error "
+                                    f"(status={parsed.http_status}) after {delay}s..."
+                                )
+                            await asyncio.sleep(delay)
+                            continue
+                        raise parsed
                     except ValueError:
-                        # Not JSON, create generic error
+                        # Not JSON — still check for MVP-gated 404 before
+                        # falling back to a bare HTTP_ERROR.
+                        _maybe_raise_mvp_gated(response)
                         raise DataHubError(
                             f"HTTP {response.status_code}: {response.text}",
                             "HTTP_ERROR",
@@ -363,9 +528,27 @@ class DataHubClient:
                             raise parse_odps_error(error_data)
                         except Exception:
                             # If ODPS parsing fails, fall back to standard error parsing
-                            pass
-                    raise parse_error(error_data)
+                            logger.debug(
+                                "[DataHub SDK] ODPS error parsing failed in "
+                                "HTTPStatusError handler, falling back to generic parse_error",
+                                exc_info=True,
+                            )
+                    # MVP-gated 404 detection runs BEFORE parse_error here too.
+                    _maybe_raise_mvp_gated(e.response)
+                    parsed = parse_error(error_data, http_status=e.response.status_code)
+                    if attempt < max_retries and is_retryable_error(parsed):
+                        last_error = parsed
+                        delay = calculate_backoff_delay(attempt, error=last_error)
+                        if self.config.enable_logging:
+                            logger.info(
+                                f"[DataHub SDK] Retrying retryable error "
+                                f"(status={parsed.http_status}) after {delay}s..."
+                            )
+                        await asyncio.sleep(delay)
+                        continue
+                    raise parsed
                 except ValueError:
+                    _maybe_raise_mvp_gated(e.response)
                     raise DataHubError(
                         f"HTTP {e.response.status_code}: {e.response.text}",
                         "HTTP_ERROR",
@@ -373,14 +556,17 @@ class DataHubClient:
                     )
 
             except httpx.RequestError as e:
-                last_error = NetworkError(str(e))
+                # Preserve the underlying error info — str(e) can be empty
+                # for some httpcore exceptions (ConnectError, ReadError).
+                msg = str(e) or repr(e) or type(e).__name__
+                last_error = NetworkError(msg)
 
                 # Don't retry on last attempt or non-retryable errors
                 if attempt >= max_retries or not is_retryable_error(last_error):
                     raise last_error
 
                 # Calculate backoff delay
-                delay = calculate_backoff_delay(attempt)
+                delay = calculate_backoff_delay(attempt, error=last_error)
 
                 if self.config.enable_logging:
                     logger.info(f"[DataHub SDK] Retrying after {delay}s...")
@@ -401,7 +587,7 @@ class DataHubClient:
                         0,
                     )
 
-                delay = calculate_backoff_delay(attempt)
+                delay = calculate_backoff_delay(attempt, error=last_error)
                 await asyncio.sleep(delay)
 
         # If we get here, all retries failed
@@ -421,6 +607,29 @@ class DataHubClient:
             Response data as dictionary
         """
         response = await self.request("GET", url, **kwargs)
+        return response.json()
+
+    async def check_health(self) -> Dict[str, Any]:
+        """GET /health/ — check API health status.
+
+        The health endpoint lives at the server root (``/health/``), not
+        under ``/api/v1/``.  We construct an absolute URL from the
+        configured base_url so the path is correct regardless of whether
+        the base_url includes a prefix path.
+        """
+        from urllib.parse import urlparse
+
+        parsed = urlparse(self.config.base_url)
+        health_url = f"{parsed.scheme}://{parsed.netloc}/health/"
+        # Use self.client directly (not self.get) because self.get
+        # appends the URL to the configured base_url.
+        response = await self.client.get(health_url)
+        if response.is_error:
+            return (
+                response.json()
+                if response.headers.get("content-type", "").startswith("application/json")
+                else {"status": "error", "http_status": response.status_code}
+            )
         return response.json()
 
     async def post(

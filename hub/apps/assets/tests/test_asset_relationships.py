@@ -9,7 +9,7 @@ import uuid
 
 import pytest
 from django.contrib.auth import get_user_model
-from django.test import TestCase, TransactionTestCase
+from django.test import TestCase
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -39,7 +39,7 @@ def check_semantic_service_available():
         client = SemanticServiceClient()
         is_healthy, _ = client.health_check()
         return is_healthy
-    except Exception:
+    except (ConnectionError, TimeoutError, OSError):
         return False
 
 
@@ -51,15 +51,19 @@ class AssetRelationshipsTest(TestCase):
         self.client = APIClient()
 
         # Create tenant
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
         # Active subscription required so TenantSuspensionMiddleware allows writes (PATCH/POST).
         ensure_tenant_has_active_subscription(self.tenant)
 
         # Create user
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"user-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -188,16 +192,14 @@ class AssetRelationshipsTest(TestCase):
         dataset.refresh_from_db()
         self.assertEqual(dataset.version, 1)
 
-    def test_attach_multiple_datasets_to_asset_returns_correct_versions(self):
-        """Test attaching multiple datasets to an asset returns correct versions"""
+    def test_attach_dataset_to_asset_returns_200(self):
+        """Attaching a dataset to an asset returns HTTP 200."""
         self.client.force_authenticate(user=self.user)
 
-        # Create asset
         asset = Asset.objects.create(
             tenant=self.tenant, key="test-asset", name="Test Asset", created_by=self.user
         )
 
-        # Create files
         file1 = File.objects.create(
             tenant=self.tenant,
             name="test1.csv",
@@ -208,26 +210,10 @@ class AssetRelationshipsTest(TestCase):
             created_by=self.user,
         )
 
-        file2 = File.objects.create(
-            tenant=self.tenant,
-            name="test2.csv",
-            content_type="text/csv",
-            size=2048,
-            storage_path="test/path/file2.csv",
-            status=FileStatus.ACTIVE,
-            created_by=self.user,
-        )
-
-        # Create datasets
         dataset1 = Dataset.objects.create(
             tenant=self.tenant, file=file1, format="CSV", created_by=self.user
         )
 
-        dataset2 = Dataset.objects.create(
-            tenant=self.tenant, file=file2, format="CSV", created_by=self.user
-        )
-
-        # Attach first dataset
         response1 = self.client.post(
             f"/api/v1/assets/{asset.id}/datasets/", {"dataset_id": str(dataset1.id)}, format="json"
         )
@@ -400,10 +386,13 @@ class AssetRelationshipsTest(TestCase):
             f"/api/v1/assets/{asset.id}/datasets/", {"dataset_id": str(dataset2.id)}, format="json"
         )
 
-        # Verify both datasets are attached with correct versions
+        # Verify both datasets are attached with correct versions and asset FK
         dataset1.refresh_from_db()
         dataset2.refresh_from_db()
         self.assertEqual(dataset1.asset, asset)
+        self.assertEqual(dataset2.asset, asset)
+        self.assertEqual(dataset1.version, 1)
+        self.assertEqual(dataset2.version, 2)
 
     def test_attach_multiple_datasets_to_asset_sets_second_dataset_asset(self):
         """Test attaching multiple datasets sets second dataset asset."""
@@ -724,7 +713,7 @@ class AssetRelationshipsTest(TestCase):
         )
 
         # Create valid contract
-        contract = Contract.objects.create(
+        Contract.objects.create(
             tenant=self.tenant,
             asset=asset,
             status=ContractStatus.ACTIVE,
@@ -757,7 +746,7 @@ class AssetRelationshipsTest(TestCase):
         )
 
         # Create invalid contract
-        contract = Contract.objects.create(
+        Contract.objects.create(
             tenant=self.tenant,
             asset=asset,
             status=ContractStatus.DRAFT,
@@ -827,21 +816,27 @@ class AssetRelationshipsTest(TestCase):
         contract.refresh_from_db()
         self.assertEqual(contract.asset, asset)
 
-        # Verify semantic resource was created/updated (using real semantic service)
-        # Wait a moment for async processing if needed
+        # Verify semantic resource was created/updated (using real semantic service).
+        # Retry loop with a 1-second cap to accommodate async processing.
         import time
 
-        time.sleep(0.2)  # Small delay for semantic mapping
+        deadline = time.monotonic() + 1.0
+        semantic_resource = None
+        while time.monotonic() < deadline:
+            semantic_resource = SemanticResource.objects.filter(
+                resource_type=ResourceType.CONTRACT, resource_id=contract.id
+            ).first()
+            if semantic_resource:
+                break
+            time.sleep(0.05)  # noqa: sleep-needed — polling loop
 
-        semantic_resource = SemanticResource.objects.filter(
-            resource_type=ResourceType.CONTRACT, resource_id=contract.id
-        ).first()
-
-        # Semantic resource may or may not be created depending on service availability
-        # The important thing is that contract attachment succeeded
-        if semantic_resource:
-            self.assertIsNotNone(semantic_resource.uri)
-            self.assertIn("contract", semantic_resource.uri.lower())
+        self.assertIsNotNone(
+            semantic_resource,
+            "Semantic resource must be created within 1s of contract attachment; "
+            "it never materialized",
+        )
+        self.assertIsNotNone(semantic_resource.uri)
+        self.assertIn("contract", semantic_resource.uri.lower())
 
     # ========== EDGE CASES ==========
 
@@ -900,8 +895,12 @@ class AssetRelationshipsTest(TestCase):
         )
 
         # Create another tenant and dataset
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-{_uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
 
         other_file = File.objects.create(
@@ -918,10 +917,8 @@ class AssetRelationshipsTest(TestCase):
         data = {"dataset_id": str(other_dataset.id)}
         response = self.client.post(f"/api/v1/assets/{asset.id}/datasets/", data, format="json")
 
-        # Should return 404 (dataset not found in user's tenant) or 400 (validation error)
-        self.assertIn(
-            response.status_code, [status.HTTP_404_NOT_FOUND, status.HTTP_400_BAD_REQUEST]
-        )
+        # Cross-tenant dataset should not be found via tenant-scoped query
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_attach_contract_to_nonexistent_asset(self):
         """Test attaching contract to non-existent asset (edge case)"""
@@ -979,8 +976,12 @@ class AssetRelationshipsTest(TestCase):
         )
 
         # Create another tenant and contract
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-{_uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
 
         other_contract = Contract.objects.create(
@@ -998,10 +999,8 @@ class AssetRelationshipsTest(TestCase):
         data = {"contract_id": str(other_contract.id)}
         response = self.client.post(f"/api/v1/assets/{asset.id}/contracts/", data, format="json")
 
-        # Should return 404 (contract not found in user's tenant) or 400 (validation error)
-        self.assertIn(
-            response.status_code, [status.HTTP_404_NOT_FOUND, status.HTTP_400_BAD_REQUEST]
-        )
+        # Cross-tenant contract should not be found via tenant-scoped query
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     # ========== ERROR HANDLING ==========
 
@@ -1070,10 +1069,8 @@ class AssetRelationshipsTest(TestCase):
         data = {"dataset_id": "invalid-uuid"}
         response = self.client.post(f"/api/v1/assets/{asset.id}/datasets/", data, format="json")
 
-        # Should return 400 (bad request) or 404 (not found)
-        self.assertIn(
-            response.status_code, [status.HTTP_400_BAD_REQUEST, status.HTTP_404_NOT_FOUND]
-        )
+        # Invalid UUID format is a client error (bad request)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_attach_contract_invalid_uuid_format(self):
         """Test attaching contract with invalid UUID format (error handling)"""
@@ -1086,13 +1083,11 @@ class AssetRelationshipsTest(TestCase):
         data = {"contract_id": "invalid-uuid"}
         response = self.client.post(f"/api/v1/assets/{asset.id}/contracts/", data, format="json")
 
-        # Should return 400 (bad request) or 404 (not found)
-        self.assertIn(
-            response.status_code, [status.HTTP_400_BAD_REQUEST, status.HTTP_404_NOT_FOUND]
-        )
+        # Invalid UUID format is a client error (bad request)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
-    def test_activate_asset_database_error_handling(self):
-        """Test error handling when activating asset fails"""
+    def test_activate_asset_without_contract_returns_400(self):
+        """Test that activating asset without a valid contract returns 400"""
         self.client.force_authenticate(user=self.user)
 
         asset = Asset.objects.create(
@@ -1103,8 +1098,110 @@ class AssetRelationshipsTest(TestCase):
         data = {"status": AssetStatus.ACTIVE, "version": asset.version}
         response = self.client.patch(f"/api/v1/assets/{asset.id}/", data, format="json")
 
-        # Should return 400 (validation error) not 500 (server error)
-        self.assertIn(
-            response.status_code,
-            [status.HTTP_400_BAD_REQUEST, status.HTTP_500_INTERNAL_SERVER_ERROR],
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class AssetListContractFilterTest(TestCase):
+    """223.2.1 — GET /assets/?contract_id={id} returns only assets linked to
+    that contract. The relationship is driven by Contract.asset (FK to Asset),
+    so the list filters through the reverse relation (`contracts__id`).
+    """
+
+    def setUp(self):
+        self.client = APIClient()
+        uid = uuid.uuid4().hex[:8]
+        self.tenant = Tenant.objects.create(
+            name=f"T {uid}",
+            slug=f"t-{uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
+        ensure_tenant_has_active_subscription(self.tenant)
+        self.user = User.objects.create_user(
+            email=f"u-{uid}@example.com",
+            password="x",
+            tenant=self.tenant,
+            status=UserStatus.ACTIVE,
+        )
+
+        # Two assets sharing the same tenant
+        self.asset_linked = Asset.objects.create(
+            tenant=self.tenant,
+            key=f"linked-{uid}",
+            name="Linked",
+            created_by=self.user,
+        )
+        self.asset_unrelated = Asset.objects.create(
+            tenant=self.tenant,
+            key=f"unrelated-{uid}",
+            name="Unrelated",
+            created_by=self.user,
+        )
+
+        # Contract bound to the linked asset via FK
+        self.contract = Contract.objects.create(
+            tenant=self.tenant,
+            asset=self.asset_linked,
+            original_spec_type=OriginalSpecType.ODCS,
+            original_spec_version="3.0.0",
+            original_format=OriginalFormat.JSON,
+            original_raw='{"id":"t"}',
+            validation_status=ValidationStatus.VALID,
+            normalization_status=NormalizationStatus.NORMALIZED_OK,
+            hub_contract_version="1.0.0",
+            hub_contract_json={},
+            created_by=self.user,
+        )
+
+    def test_contract_id_filter_returns_only_linked_assets(self):
+        self.client.force_authenticate(user=self.user)
+        response = self.client.get(f"/api/v1/assets/?contract_id={self.contract.id}")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        ids = [row["id"] for row in response.data["results"]]
+        self.assertIn(str(self.asset_linked.id), ids)
+        self.assertNotIn(str(self.asset_unrelated.id), ids)
+
+    def test_contract_id_filter_no_results_when_contract_unused(self):
+        orphan = Contract.objects.create(
+            tenant=self.tenant,
+            asset=None,
+            original_spec_type=OriginalSpecType.ODCS,
+            original_spec_version="3.0.0",
+            original_format=OriginalFormat.JSON,
+            original_raw='{"id":"o"}',
+            validation_status=ValidationStatus.VALID,
+            normalization_status=NormalizationStatus.NORMALIZED_OK,
+            hub_contract_version="1.0.0",
+            hub_contract_json={},
+            created_by=self.user,
+        )
+        self.client.force_authenticate(user=self.user)
+        response = self.client.get(f"/api/v1/assets/?contract_id={orphan.id}")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data["results"]), 0)
+
+    def test_contract_id_invalid_uuid_returns_empty_not_500(self):
+        self.client.force_authenticate(user=self.user)
+        response = self.client.get("/api/v1/assets/?contract_id=not-a-uuid")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data["results"]), 0)
+
+    def test_contract_id_tenant_isolation(self):
+        other_tenant = Tenant.objects.create(
+            name="other",
+            slug=f"other-{uuid.uuid4().hex[:8]}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
+        )
+        ensure_tenant_has_active_subscription(other_tenant)
+        other_user = User.objects.create_user(
+            email=f"other-{uuid.uuid4().hex[:8]}@example.com",
+            password="x",
+            tenant=other_tenant,
+            status=UserStatus.ACTIVE,
+        )
+        self.client.force_authenticate(user=other_user)
+        response = self.client.get(f"/api/v1/assets/?contract_id={self.contract.id}")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        # The contract exists but belongs to a different tenant — no leak.
+        self.assertEqual(len(response.data["results"]), 0)

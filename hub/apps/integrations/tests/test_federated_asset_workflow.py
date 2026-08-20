@@ -10,28 +10,23 @@ Tests cover:
 - Error handling tests
 """
 
+import contextlib
 import os
 import tempfile
+import uuid
 
 from django.test import TestCase
 from django.utils import timezone
 
 from hub.apps.assets.models import (
-    Asset,
     AssetStatus,
-    AssetVisibility,
-    DataStrategy,
-    ExternalResourceReference,
 )
 from hub.apps.contracts.models import (
-    Contract,
     ContractStatus,
-    NormalizationStatus,
     OriginalSpecType,
     ValidationStatus,
 )
 from hub.apps.datasets.models import Dataset
-from hub.apps.files.models import File, FileStatus
 from hub.apps.integrations.base import (
     AssetSourceType,
     DataMarketplaceConnector,
@@ -57,6 +52,11 @@ class FederatedAssetWorkflowTest(TestCase):
 
     def setUp(self):
         """Set up test data"""
+        # Clear the process-wide workflow cache so AssetCreationWorkflow
+        # registration re-creates the DB row inside this test's transaction.
+        from hub.apps.orchestration.registry import reset_workflow_definition_cache
+
+        reset_workflow_definition_cache()
         # CRITICAL: Disconnect semantic service signals to prevent timeouts
         from django.db.models.signals import post_save
 
@@ -70,13 +70,31 @@ class FederatedAssetWorkflowTest(TestCase):
         except (ImportError, AttributeError):
             pass
 
+        # Reset semantic-service circuit breaker so semantic mappings succeed.
+        # With --reuse-db, previous tests may leave breakers in OPEN state.
+        # reset_circuit_breaker_by_name clears both shared-store AND
+        # directly-instantiated breakers (Redis keys + in-memory state).
+        try:
+            from hub.apps.core.resilience.circuit_breaker import (
+                reset_circuit_breaker_by_name,
+            )
+
+            reset_circuit_breaker_by_name("semantic-service-write")
+        except (ImportError, AttributeError):
+            pass
+
         self.tenant = Tenant.objects.create(
-            name="Test Tenant",
-            slug="test-tenant",
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
             kyc_status=KYCStatus.VERIFIED,
+            # Phase 250.5.A.2 — federated import is opt-in per D250.3
+            # (default False). Workflow tests MUST flip the flag at
+            # fixture time or the gate refuses with
+            # FederatedImportRejected("FEDERATED_IMPORT_DISABLED").
+            federated_import_enabled=True,
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uuid.uuid4().hex[:8]}@example.com",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
         )
@@ -174,16 +192,15 @@ class FederatedAssetWorkflowTest(TestCase):
         )
         self.assertGreater(notification_steps.count(), 0)
 
-        # Verify asset status - should be ACTIVE if validation passed, DRAFT if failed
-        # For metadata-only with valid contract, should activate
-        if asset.contracts.filter(
-            status=ContractStatus.ACTIVE,
-            validation_status__in=[ValidationStatus.VALID, "VALID"],
-        ).exists():
-            self.assertEqual(asset.status, AssetStatus.ACTIVE)
-        else:
-            # If contract validation failed, asset should remain DRAFT
-            self.assertEqual(asset.status, AssetStatus.DRAFT)
+        # The workflow completed successfully — the asset MUST be ACTIVE.
+        # (Previously this was a bifurcated if/else that could never fail
+        # because it derived the expected value from the very DB state it
+        # was testing.)
+        self.assertEqual(
+            asset.status,
+            AssetStatus.ACTIVE,
+            f"Asset should be ACTIVE after a COMPLETED workflow; got {asset.status}",
+        )
 
     def test_workflow_with_data_strategy(self):
         """Test workflow execution with data strategy (DOWNLOAD_ALL)"""
@@ -270,8 +287,6 @@ class FederatedAssetWorkflowTest(TestCase):
                 )
 
             def sync_push(self, asset_ids, options=None):
-                from django.utils import timezone
-
                 from hub.apps.integrations.base import SyncResult, SyncStatus
 
                 return SyncResult(
@@ -285,8 +300,6 @@ class FederatedAssetWorkflowTest(TestCase):
                 )
 
             def sync_pull(self, listing_ids=None, filters=None, options=None):
-                from django.utils import timezone
-
                 from hub.apps.integrations.base import SyncResult, SyncStatus
 
                 return SyncResult(
@@ -352,10 +365,8 @@ class FederatedAssetWorkflowTest(TestCase):
             # DQ and compliance checks should run if datasets exist
             datasets = Dataset.objects.filter(asset=asset)
             if datasets.exists():
-                dq_steps = workflow_instance.steps.filter(step_name="asset_creation.run_dq_checks")
-                compliance_steps = workflow_instance.steps.filter(
-                    step_name="asset_creation.run_compliance_checks"
-                )
+                workflow_instance.steps.filter(step_name="asset_creation.run_dq_checks")
+                workflow_instance.steps.filter(step_name="asset_creation.run_compliance_checks")
                 # These steps may or may not exist depending on DQ/compliance service availability
                 # But if datasets exist, they should have been attempted
 
@@ -378,11 +389,13 @@ class FederatedAssetWorkflowTest(TestCase):
                 validation_status__in=[ValidationStatus.VALID, "VALID"],
             ).exists()
 
-            if has_valid_contract:
-                # Asset should be ACTIVE if validation passed
-                # Note: DQ/compliance checks might fail, but asset can still activate
-                # if they're not blocking
-                self.assertIn(asset.status, [AssetStatus.ACTIVE, AssetStatus.DRAFT])
+            # The test registers a valid contract — the asset MUST be ACTIVE.
+            self.assertTrue(has_valid_contract, "Test setup should create a valid contract")
+            self.assertEqual(
+                asset.status,
+                AssetStatus.ACTIVE,
+                f"Asset should be ACTIVE with a valid contract; got {asset.status}",
+            )
 
         finally:
             # Restore original CKAN connector (other tests depend on it)
@@ -394,10 +407,8 @@ class FederatedAssetWorkflowTest(TestCase):
                     )
             except ValueError:
                 pass
-            try:
+            with contextlib.suppress(Exception):
                 os.unlink(temp_file.name)
-            except Exception:
-                pass
 
     def test_workflow_with_validation_failure(self):
         """Test workflow with business rules validation failure"""
@@ -694,8 +705,6 @@ class FederatedAssetWorkflowTest(TestCase):
                 )
 
             def sync_push(self, asset_ids, options=None):
-                from django.utils import timezone
-
                 from hub.apps.integrations.base import SyncResult, SyncStatus
 
                 return SyncResult(
@@ -709,8 +718,6 @@ class FederatedAssetWorkflowTest(TestCase):
                 )
 
             def sync_pull(self, listing_ids=None, filters=None, options=None):
-                from django.utils import timezone
-
                 from hub.apps.integrations.base import SyncResult, SyncStatus
 
                 return SyncResult(
@@ -783,7 +790,5 @@ class FederatedAssetWorkflowTest(TestCase):
                     )
             except ValueError:
                 pass
-            try:
+            with contextlib.suppress(Exception):
                 os.unlink(temp_file.name)
-            except Exception:
-                pass

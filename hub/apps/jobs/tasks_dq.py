@@ -7,6 +7,7 @@ SAVING CHECKPOINT: This module contains DQ job handlers (< 700 lines per project
 """
 
 from .models import Job
+from .tasks_base import JobExecutionError
 
 
 def _execute_dq_run_job(job_obj: Job) -> dict:
@@ -24,9 +25,12 @@ def _execute_dq_run_job(job_obj: Job) -> dict:
         ConnectionError: If DQ service is unavailable
         Exception: For other errors
     """
-    # Get dq_run_id from job details or resource_id
-    # Handle None values explicitly (details_json can have None, resource_id can be None if model allows)
-    dq_run_id = job_obj.details_json.get("dq_run_id")
+    # Get dq_run_id from job details or resource_id.
+    # details_json is a JSONField that defaults to None — guard against
+    # jobs created without populating it (e.g. test fixtures, fast-fail).
+    dq_run_id = None
+    if isinstance(job_obj.details_json, dict):
+        dq_run_id = job_obj.details_json.get("dq_run_id")
     if not dq_run_id:  # None or empty string
         dq_run_id = job_obj.resource_id
 
@@ -54,6 +58,9 @@ def _execute_dq_run_job(job_obj: Job) -> dict:
         dq_client = DQServiceClient()
         is_healthy, _ = dq_client.health_check()
         if not is_healthy:
+            # Mark DQRun as FAILED before raising so it doesn't stay PENDING forever
+            dq_run.status = DQRunStatus.FAILED
+            dq_run.save(update_fields=["status"])
             raise ConnectionError("DQ service is unavailable")
 
         # Execute DQ run (this handles its own errors and updates DQRun status)
@@ -69,14 +76,14 @@ def _execute_dq_run_job(job_obj: Job) -> dict:
                 if dq_run.details_json
                 else "DQ run failed"
             )
-            raise Exception(f"DQ run failed: {error_msg}")
+            raise JobExecutionError(f"DQ run failed: {error_msg}")
 
         return {
             "status": dq_run.status.lower(),
             "overall_status": dq_run.overall_status,
             "quality_score": dq_run.quality_score,
             "dq_run_id": str(dq_run.id),
-            "engine": dq_run.engine if hasattr(dq_run, "engine") else None,
+            "engine": getattr(dq_run, "engine", None) or "",
         }
 
     except ConnectionError:
@@ -85,4 +92,4 @@ def _execute_dq_run_job(job_obj: Job) -> dict:
         raise  # Re-raise validation errors
     except Exception as e:
         # Wrap other exceptions
-        raise Exception(f"DQ run execution failed: {str(e)}") from e
+        raise JobExecutionError(f"DQ run execution failed: {e!s}") from e

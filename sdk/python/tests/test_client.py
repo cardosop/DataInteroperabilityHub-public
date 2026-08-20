@@ -1,15 +1,16 @@
 """
 Client Tests
 """
-import pytest
+
 from unittest.mock import AsyncMock, MagicMock, patch
+
 import httpx
+import pytest
+
 from datahub_interoperability import DataHubClient, DataHubClientConfig
 from datahub_interoperability.errors import (
-    ValidationError,
     NotFoundError,
-    UnauthorizedError,
-    NetworkError,
+    ValidationError,
 )
 
 
@@ -52,14 +53,17 @@ async def test_get_request(client):
     mock_response = MagicMock()
     mock_response.json.return_value = {"id": "123", "name": "Test Asset"}
     mock_response.is_error = False
-    
+
     with patch.object(client.client, "request", new_callable=AsyncMock) as mock_request:
         mock_request.return_value = mock_response
-        
+
         result = await client.get("/assets/123/")
-        
+
         assert result == {"id": "123", "name": "Test Asset"}
         mock_request.assert_called_once()
+        call_method, call_url = mock_request.call_args[0]
+        assert call_method == "GET"
+        assert call_url == "/assets/123/"
 
 
 @pytest.mark.asyncio
@@ -68,14 +72,19 @@ async def test_post_request(client):
     mock_response = MagicMock()
     mock_response.json.return_value = {"id": "123", "name": "New Asset"}
     mock_response.is_error = False
-    
+
     with patch.object(client.client, "request", new_callable=AsyncMock) as mock_request:
         mock_request.return_value = mock_response
-        
-        result = await client.post("/assets/", {"name": "New Asset"})
-        
+
+        result = await client.post("/assets/", data={"name": "New Asset"})
+
         assert result == {"id": "123", "name": "New Asset"}
         mock_request.assert_called_once()
+        call_method, call_url = mock_request.call_args[0]
+        assert call_method == "POST"
+        assert call_url == "/assets/"
+        # Payload is sent as json; verify it reaches the request
+        assert mock_request.call_args[1]["json"] == {"name": "New Asset"}
 
 
 @pytest.mark.asyncio
@@ -92,19 +101,19 @@ async def test_error_handling_404(client):
         }
     }
     mock_response.is_error = True
-    
+
     error = httpx.HTTPStatusError(
         "404 Not Found",
         request=MagicMock(),
         response=mock_response,
     )
-    
+
     with patch.object(client.client, "request", new_callable=AsyncMock) as mock_request:
         mock_request.side_effect = error
-        
+
         with pytest.raises(NotFoundError) as exc_info:
             await client.get("/assets/123/")
-        
+
         assert exc_info.value.http_status == 404
         assert exc_info.value.request_id == "req-123"
 
@@ -124,19 +133,19 @@ async def test_error_handling_400(client):
         }
     }
     mock_response.is_error = True
-    
+
     error = httpx.HTTPStatusError(
         "400 Bad Request",
         request=MagicMock(),
         response=mock_response,
     )
-    
+
     with patch.object(client.client, "request", new_callable=AsyncMock) as mock_request:
         mock_request.side_effect = error
-        
+
         with pytest.raises(ValidationError) as exc_info:
             await client.post("/assets/", {})
-        
+
         assert exc_info.value.http_status == 400
         assert exc_info.value.details == {"field_errors": []}
 
@@ -144,35 +153,41 @@ async def test_error_handling_400(client):
 @pytest.mark.asyncio
 async def test_token_refresh(client):
     """Test token refresh on 401"""
+
     async def refresh_token():
         return "new-token"
-    
+
     client.set_token_refresh_callback(refresh_token)
-    
+
     # First request fails with 401
     mock_response_401 = MagicMock()
     mock_response_401.status_code = 401
     mock_response_401.is_error = True
-    
+
     # Second request succeeds
     mock_response_200 = MagicMock()
     mock_response_200.json.return_value = {"id": "123"}
     mock_response_200.is_error = False
-    
+
     error_401 = httpx.HTTPStatusError(
         "401 Unauthorized",
         request=MagicMock(),
         response=mock_response_401,
     )
-    
+
     with patch.object(client.client, "request", new_callable=AsyncMock) as mock_request:
         mock_request.side_effect = [error_401, mock_response_200]
-        
+
         result = await client.get("/assets/123/")
-        
+
         assert result == {"id": "123"}
         assert client.config.api_token == "new-token"
         assert mock_request.call_count == 2
+        # Both calls target the same URL; second succeeds after token refresh
+        assert mock_request.call_args_list[0][0][0] == "GET"
+        assert mock_request.call_args_list[0][0][1] == "/assets/123/"
+        assert mock_request.call_args_list[1][0][0] == "GET"
+        assert mock_request.call_args_list[1][0][1] == "/assets/123/"
 
 
 @pytest.mark.asyncio
@@ -180,4 +195,3 @@ async def test_set_api_token(client):
     """Test setting API token"""
     client.set_api_token("new-token")
     assert client.config.api_token == "new-token"
-

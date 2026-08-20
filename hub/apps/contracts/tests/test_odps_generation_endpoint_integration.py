@@ -12,6 +12,7 @@ Tests use real implementations (no mocks/stubs) and follow TDD principles.
 """
 
 import json
+import uuid
 
 from rest_framework import status
 
@@ -24,7 +25,7 @@ from hub.apps.contracts.models import (
 )
 from hub.apps.contracts.tests.factories import ContractFactoryEnhanced
 from hub.apps.contracts.tests.test_base import ContractsAPITestBase
-from hub.apps.tenants.models import KYCStatus, Tenant, TenantStatus
+from hub.apps.tenants.models import KYCStatus, TenantStatus
 from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
 from hub.apps.users.models import UserStatus
 from tests.fixtures.test_data_factories import TenantFactory, UserFactory
@@ -355,15 +356,17 @@ class ODPSGenerationEndpointIntegrationTest(ContractsAPITestBase):
     def test_generate_odps_tenant_isolation(self):
         """Test that users can only generate ODPS for contracts in their tenant"""
         # Create another tenant and user
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = TenantFactory.create_tenant(
-            name="Other Tenant",
-            slug=f"other-tenant-{id(self)}",
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-{_uid}",
             status=TenantStatus.ACTIVE.value,
             kyc_status=KYCStatus.VERIFIED.value,
         )
         ensure_tenant_has_active_subscription(other_tenant)
+        _uid = uuid.uuid4().hex[:8]
         other_user = UserFactory.create_user(
-            email="other@example.com",
+            email=f"other-{_uid}@example.com",
             tenant=other_tenant,
             status=UserStatus.ACTIVE.value,
         )

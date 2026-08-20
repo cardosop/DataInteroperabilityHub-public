@@ -13,14 +13,15 @@ Tests verify proper error types, error codes, error messages, and error recovery
 """
 
 import json
+
+import pytest
+from django.conf import settings as _settings
 import uuid
 
 from rest_framework import status
 
 from hub.apps.contracts.linking_validation import (
     LinkingValidationError,
-    validate_contract_compatibility,
-    validate_contract_exists,
 )
 from hub.apps.contracts.models import (
     Contract,
@@ -30,16 +31,10 @@ from hub.apps.contracts.models import (
     OriginalSpecType,
 )
 from hub.apps.contracts.odps_errors import (
-    ODPSError,
     ODPSLinkingError,
-    ODPSNormalizationError,
-    ODPSRefResolutionError,
-    ODPSValidationError,
 )
-from hub.apps.contracts.odps_parser import ODPSParser
-from hub.apps.contracts.services import ContractService, ODPSService
+from hub.apps.contracts.services import ContractService
 from hub.apps.contracts.tests.test_base import ContractsAPITestBase
-from hub.apps.orchestration.workflows.product_creation import ProductCreationWorkflow
 from hub.apps.tenants.models import KYCStatus, Tenant, TenantStatus
 from hub.apps.users.models import UserStatus
 
@@ -92,6 +87,24 @@ def create_valid_odcs_3_0_2(contract_id: str = None) -> dict:
     }
 
 
+# The suite exercises the paid Product-First flow error surface
+# (malformed ODPS documents, ref-resolution failures, linking validation) —
+# in core-only mode the product endpoint returns FEATURE_NOT_AVAILABLE
+# (404) before any of these downstream validations, so the module is
+# skipped there.
+pytestmark = [
+    pytest.mark.django_db(transaction=True),
+    pytest.mark.skipif(
+        _settings.HUB_CORE_ONLY,
+        reason=(
+            "Error-handling suite exercises the paid marketplace "
+            "Product-First flow — core-only returns "
+            "FEATURE_NOT_AVAILABLE (404) by design."
+        ),
+    ),
+]
+
+
 class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
     """
     Comprehensive E2E tests for error handling (Task 10.1.8).
@@ -130,13 +143,14 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
 
         # Should return 400 Bad Request
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("error", response.data or {})
+        self.assertIsNotNone(response.data, "Response data should not be None")
+        self.assertIn("error", response.data)
 
         # Verify error details
-        error_data = response.data.get("error") or response.data
-        if isinstance(error_data, dict):
-            self.assertIn("code", error_data or {})
-            self.assertIn("message", error_data or {})
+        error_data = response.data.get("error") or {}
+        self.assertIsInstance(error_data, dict, "Error data should be a dict")
+        self.assertIn("code", error_data)
+        self.assertIn("message", error_data)
 
     def test_invalid_odps_malformed_yaml(self):
         """Test error handling for malformed YAML ODPS documents"""
@@ -164,7 +178,8 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
 
         # Should return 400 Bad Request
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("error", response.data or {})
+        self.assertIsNotNone(response.data, "Response data should not be None")
+        self.assertIn("error", response.data)
 
     def test_invalid_odps_not_a_dict(self):
         """Test error handling when ODPS document is not a dictionary"""
@@ -224,9 +239,8 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
             format="json",
         )
 
-        # May succeed with warnings or fail - depends on implementation
-        # But should handle gracefully
-        self.assertIn(response.status_code, [status.HTTP_201_CREATED, status.HTTP_400_BAD_REQUEST])
+        # Unsupported schema version should be rejected
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     # ========== MISSING REQUIRED FIELDS TESTS ==========
 
@@ -248,14 +262,15 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
 
         # Should return 400 Bad Request
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        error_data = response.data.get("error") or response.data
-        if isinstance(error_data, dict):
-            # Should mention missing product field
-            error_message = str(error_data.get("message", "")).lower()
-            self.assertTrue(
-                "product" in error_message or "required" in error_message,
-                f"Error message should mention missing product field: {error_message}",
-            )
+        self.assertIsNotNone(response.data, "Response data should not be None")
+        error_data = response.data.get("error") or {}
+        self.assertIsInstance(error_data, dict, "Error data should be a dict")
+        # Should mention missing product field
+        error_message = str(error_data.get("message", "")).lower()
+        self.assertTrue(
+            "product" in error_message or "required" in error_message,
+            f"Error message should mention missing product field: {error_message}",
+        )
 
     def test_missing_required_field_product_details(self):
         """Test error handling when 'product.details' field is missing"""
@@ -304,14 +319,15 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
 
         # Should return 400 Bad Request (contract is required for Product-First flow)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        error_data = response.data.get("error") or response.data
-        if isinstance(error_data, dict):
-            error_message = str(error_data.get("message", "")).lower()
-            # Should mention missing contract
-            self.assertTrue(
-                "contract" in error_message or "required" in error_message,
-                f"Error message should mention missing contract: {error_message}",
-            )
+        self.assertIsNotNone(response.data, "Response data should not be None")
+        error_data = response.data.get("error") or {}
+        self.assertIsInstance(error_data, dict, "Error data should be a dict")
+        error_message = str(error_data.get("message", "")).lower()
+        # Should mention missing contract
+        self.assertTrue(
+            "contract" in error_message or "required" in error_message,
+            f"Error message should mention missing contract: {error_message}",
+        )
 
     def test_missing_required_field_product_contract_spec(self):
         """Test error handling when 'product.contract.spec' field is missing"""
@@ -369,8 +385,8 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
             format="json",
         )
 
-        # Should return 400 Bad Request or succeed with warnings
-        self.assertIn(response.status_code, [status.HTTP_201_CREATED, status.HTTP_400_BAD_REQUEST])
+        # Missing product.details.en should be rejected as invalid
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     # ========== $REF RESOLUTION FAILURES TESTS ==========
 
@@ -399,16 +415,15 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
 
         # Should return 400 Bad Request
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        error_data = response.data.get("error") or response.data
-        if isinstance(error_data, dict):
-            error_message = str(error_data.get("message", "")).lower()
-            # Should mention ref resolution failure
-            self.assertTrue(
-                "ref" in error_message
-                or "reference" in error_message
-                or "resolve" in error_message,
-                f"Error message should mention ref resolution: {error_message}",
-            )
+        self.assertIsNotNone(response.data, "Response data should not be None")
+        error_data = response.data.get("error") or {}
+        self.assertIsInstance(error_data, dict, "Error data should be a dict")
+        error_message = str(error_data.get("message", "")).lower()
+        # Should mention ref resolution failure
+        self.assertTrue(
+            "ref" in error_message or "reference" in error_message or "resolve" in error_message,
+            f"Error message should mention ref resolution: {error_message}",
+        )
 
     def test_ref_resolution_failure_local_ref_not_found(self):
         """Test error handling for local $ref to non-existent file"""
@@ -557,14 +572,15 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
 
         # Should return 400 Bad Request
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        error_data = response.data.get("error") or response.data
-        if isinstance(error_data, dict):
-            error_message = str(error_data.get("message", "")).lower()
-            # Should mention missing contract
-            self.assertTrue(
-                "contract" in error_message or "extract" in error_message,
-                f"Error message should mention contract extraction: {error_message}",
-            )
+        self.assertIsNotNone(response.data, "Response data should not be None")
+        error_data = response.data.get("error") or {}
+        self.assertIsInstance(error_data, dict, "Error data should be a dict")
+        error_message = str(error_data.get("message", "")).lower()
+        # Should mention missing contract
+        self.assertTrue(
+            "contract" in error_message or "extract" in error_message,
+            f"Error message should mention contract extraction: {error_message}",
+        )
 
     def test_contract_extraction_failure_invalid_contract_spec(self):
         """Test error handling when contract.spec is invalid"""
@@ -803,7 +819,6 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
             odcs_response_1.status_code == status.HTTP_201_CREATED
             and odcs_response_2.status_code == status.HTTP_201_CREATED
         ):
-
             odcs_contract_id_1 = odcs_response_1.data.get("id")
             odcs_contract_id_2 = odcs_response_2.data.get("id")
 
@@ -900,7 +915,7 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
                 # This depends on implementation - some may allow bidirectional links
                 # The test verifies that the system handles it gracefully
                 try:
-                    result = service.link_odps_to_odcs(
+                    service.link_odps_to_odcs(
                         odcs_contract_id=odcs_contract_id,
                         odps_contract_id=odps_contract_id,
                         tenant_id=str(self.tenant.id),
@@ -963,15 +978,14 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
 
                 # Verify error response structure
                 if response.status_code == status.HTTP_400_BAD_REQUEST:
-                    error_data = response.data.get("error") or response.data
-                    if isinstance(error_data, dict):
-                        # Should have error information
-                        self.assertTrue(
-                            "message" in error_data
-                            or "code" in error_data
-                            or "error" in error_data,
-                            f"Error response should have message/code: {error_data}",
-                        )
+                    self.assertIsNotNone(response.data)
+                    error_data = response.data.get("error") or {}
+                    self.assertIsInstance(error_data, dict, "Error data should be a dict")
+                    # Should have error information
+                    self.assertTrue(
+                        "message" in error_data or "code" in error_data or "error" in error_data,
+                        f"Error response should have message/code: {error_data}",
+                    )
 
     def test_comprehensive_error_recovery_strategies(self):
         """Comprehensive test: Verify error recovery strategies are appropriate"""
@@ -1029,12 +1043,11 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
         # Error should include context
-        error_data = response.data.get("error") or response.data
-        if isinstance(error_data, dict):
-            # Should have some context information
-            self.assertTrue(
-                len(error_data) > 0, "Error response should include context information"
-            )
+        self.assertIsNotNone(response.data)
+        error_data = response.data.get("error") or {}
+        self.assertIsInstance(error_data, dict, "Error data should be a dict")
+        # Should have some context information
+        self.assertGreater(len(error_data), 0, "Error response should include context information")
 
     def test_comprehensive_error_api_consistency(self):
         """Comprehensive test: Verify error handling is consistent across API endpoints"""
@@ -1109,7 +1122,7 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
         # Should return 400 Bad Request
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         # Error should handle unicode characters gracefully
-        error_data = response.data.get("error") or response.data
+        error_data = response.data.get("error") or {}
         self.assertIsNotNone(error_data)
 
     def test_error_handling_special_characters(self):
@@ -1140,7 +1153,7 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
         # Should return 400 Bad Request
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         # Error should handle special characters gracefully
-        error_data = response.data.get("error") or response.data
+        error_data = response.data.get("error") or {}
         self.assertIsNotNone(error_data)
 
     def test_error_handling_very_large_error_messages(self):
@@ -1173,7 +1186,7 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
         # Should return 400 Bad Request
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         # Error should handle large messages gracefully
-        error_data = response.data.get("error") or response.data
+        error_data = response.data.get("error") or {}
         self.assertIsNotNone(error_data)
 
     def test_error_handling_none_values(self):
@@ -1204,7 +1217,7 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
         # Should return 400 Bad Request
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         # Error should handle None values gracefully
-        error_data = response.data.get("error") or response.data
+        error_data = response.data.get("error") or {}
         self.assertIsNotNone(error_data)
 
     def test_error_handling_nested_error_structures(self):
@@ -1241,7 +1254,7 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
         # Should return 400 Bad Request
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         # Error should handle nested errors gracefully
-        error_data = response.data.get("error") or response.data
+        error_data = response.data.get("error") or {}
         self.assertIsNotNone(error_data)
 
     def test_error_handling_cross_tenant_isolation(self):
@@ -1250,15 +1263,18 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
         from django.contrib.auth import get_user_model
 
         User = get_user_model()
+        from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
+
         tenant2 = Tenant.objects.create(
             name="Error Handling Test Tenant 2",
             slug="error-handling-test-2",
             status=TenantStatus.ACTIVE.value,
             kyc_status=KYCStatus.VERIFIED.value,
         )
+        ensure_tenant_has_active_subscription(tenant2)
 
         user2 = User.objects.create_user(
-            email="error-handling-test-2@example.com",
+            email=f"error-handling-test-2-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=tenant2,
             status=UserStatus.ACTIVE.value,
@@ -1291,7 +1307,7 @@ class ErrorHandlingE2EComprehensiveTest(ContractsAPITestBase):
         # Should return 400 Bad Request
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         # Error should be tenant-scoped
-        error_data = response.data.get("error") or response.data
+        error_data = response.data.get("error") or {}
         self.assertIsNotNone(error_data)
 
         # Verify tenant isolation (error should not expose tenant1 data)

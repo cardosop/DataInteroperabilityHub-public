@@ -4,9 +4,11 @@ Unit tests for DataMeshService.
 Comprehensive tests without mocks/stubs, following engineering best practices.
 """
 
+import uuid
+
 import pytest
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 
 from hub.apps.core.events.models import Event
@@ -19,7 +21,6 @@ from hub.apps.mesh.services import DataMeshService
 from hub.apps.orchestration.models import WorkflowStatus
 from hub.apps.tenants.models import KYCStatus, Tenant
 from hub.apps.users.models import Role, UserRole
-from django.core.cache import cache
 
 pytestmark = pytest.mark.django_db(transaction=True)
 User = get_user_model()
@@ -40,11 +41,12 @@ class DataMeshServiceInitializationTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
 
     def test_service_initialization_with_tenant_and_user(self):
@@ -80,11 +82,12 @@ class DataMeshServiceEventPublishingTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         _ensure_tenant_admin(self.user, self.tenant)
         self.service = DataMeshService(tenant_id=str(self.tenant.id), user_id=str(self.user.id))
@@ -192,7 +195,7 @@ class DataMeshServiceEventPublishingTest(TestCase):
         events = Event.objects.filter(
             event_type="domain.created", tenant_id=self.tenant.id
         ).order_by("-created_at")
-        self.assertGreaterEqual(events.count(), initial_count + 1)
+        self.assertEqual(events.count(), initial_count + 1)
 
         # Verify event details
         event = events.first()
@@ -213,11 +216,14 @@ class DataMeshServiceEventPublishingTest(TestCase):
     def test_event_publisher_allows_override_tenant_and_user(self):
         """Test that event publisher allows overriding tenant_id and user_id per event"""
         # Create another tenant and user
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", kyc_status=KYCStatus.VERIFIED
         )
         other_user = User.objects.create_user(
-            email="other@example.com", password="testpass123", tenant=other_tenant
+            email=f"other-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=other_tenant,
         )
 
         service = DataMeshService(tenant_id=str(self.tenant.id), user_id=str(self.user.id))
@@ -242,7 +248,7 @@ class DataMeshServiceEventPublishingTest(TestCase):
         events = Event.objects.filter(
             event_type="domain.created", tenant_id=other_tenant.id
         ).order_by("-created_at")
-        self.assertGreaterEqual(events.count(), initial_count + 1)
+        self.assertEqual(events.count(), initial_count + 1)
 
         # Verify event details
         event = events.first()
@@ -275,11 +281,12 @@ class DataMeshServiceDomainOperationsTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         _ensure_tenant_admin(self.user, self.tenant)
         _ensure_abac_allow_domain_creation(self.tenant, self.user)
@@ -552,7 +559,7 @@ class DataMeshServiceDomainOperationsTest(TestCase):
         events = Event.objects.filter(
             event_type="domain.created", tenant_id=self.tenant.id
         ).order_by("-created_at")
-        self.assertGreaterEqual(events.count(), initial_count + 1)
+        self.assertEqual(events.count(), initial_count + 1)
 
         # Verify event details
         event = events.first()
@@ -574,7 +581,9 @@ class DataMeshServiceDomainOperationsTest(TestCase):
 
         # Create another user for owner update
         other_user = User.objects.create_user(
-            email="other@example.com", password="testpass123", tenant=self.tenant
+            email=f"other-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=self.tenant,
         )
 
         updated_domain = self.service.update_domain(
@@ -595,7 +604,7 @@ class DataMeshServiceDomainOperationsTest(TestCase):
     def test_update_domain_duplicate_name(self):
         """Test updating domain with duplicate name raises ConflictError"""
         domain1 = DataMeshDomain.objects.create(tenant=self.tenant, name="Domain 1")
-        domain2 = DataMeshDomain.objects.create(tenant=self.tenant, name="Domain 2")
+        DataMeshDomain.objects.create(tenant=self.tenant, name="Domain 2")
 
         with self.assertRaises(ConflictError) as cm:
             self.service.update_domain(domain_id=str(domain1.id), name="Domain 2")
@@ -624,7 +633,7 @@ class DataMeshServiceDomainOperationsTest(TestCase):
         events = Event.objects.filter(
             event_type="domain.updated", tenant_id=self.tenant.id
         ).order_by("-created_at")
-        self.assertGreaterEqual(events.count(), initial_count + 1)
+        self.assertEqual(events.count(), initial_count + 1)
 
         # Verify event details
         event = events.first()
@@ -653,8 +662,11 @@ class DataMeshServiceDomainOperationsTest(TestCase):
 
         # Verify no event was published if no actual changes
         events = Event.objects.filter(event_type="domain.updated", tenant_id=self.tenant.id)
-        # The service layer may or may not publish events when there are no changes
-        # This depends on implementation - we verify the domain was not changed
+        self.assertEqual(
+            events.count(),
+            initial_count,
+            "No domain.updated event should be published for a no-op update",
+        )
         domain.refresh_from_db()
         self.assertEqual(domain.name, "Test Domain")
 
@@ -689,7 +701,7 @@ class DataMeshServiceDomainOperationsTest(TestCase):
         events = Event.objects.filter(
             event_type="domain.deleted", tenant_id=self.tenant.id
         ).order_by("-created_at")
-        self.assertGreaterEqual(events.count(), initial_count + 1)
+        self.assertEqual(events.count(), initial_count + 1)
 
         # Verify event details
         event = events.first()
@@ -704,11 +716,12 @@ class DataMeshServicePolicyOperationsTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         _ensure_tenant_admin(self.user, self.tenant)
         self.service = DataMeshService(tenant_id=str(self.tenant.id), user_id=str(self.user.id))
@@ -730,7 +743,7 @@ class DataMeshServicePolicyOperationsTest(TestCase):
 
     def test_apply_policy_success(self):
         """Test applying policy successfully"""
-        from hub.apps.mesh.models import PolicyApplication, PolicyApplicationStatus
+        from hub.apps.mesh.models import PolicyApplicationStatus
 
         application = self.service.apply_policy(
             domain_id=str(self.domain.id), policy_id=str(self.policy.id), overrides={}
@@ -746,7 +759,7 @@ class DataMeshServicePolicyOperationsTest(TestCase):
 
     def test_apply_policy_with_overrides(self):
         """Test applying policy with overrides"""
-        from hub.apps.mesh.models import PolicyApplication, PolicyApplicationStatus
+        from hub.apps.mesh.models import PolicyApplicationStatus
 
         overrides = {"effect": "DENY", "priority": 50, "conditions": {"user.role": "GUEST"}}
 
@@ -801,8 +814,9 @@ class DataMeshServicePolicyOperationsTest(TestCase):
         from hub.apps.tenants.models import Tenant
 
         # Create another tenant and policy
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", kyc_status=KYCStatus.VERIFIED
         )
         other_policy = AccessPolicy.objects.create(
             tenant=other_tenant,
@@ -816,9 +830,7 @@ class DataMeshServicePolicyOperationsTest(TestCase):
         # Service fetches policy by ID (no tenant filter), then validates tenant match.
         # Policy belongs to other_tenant, domain belongs to self.tenant -> ValidationError
         with self.assertRaises(ValidationError) as cm:
-            self.service.apply_policy(
-                domain_id=str(self.domain.id), policy_id=str(other_policy.id)
-            )
+            self.service.apply_policy(domain_id=str(self.domain.id), policy_id=str(other_policy.id))
 
         self.assertIn("same tenant", str(cm.exception).lower())
 
@@ -838,29 +850,35 @@ class DataMeshServicePolicyOperationsTest(TestCase):
         self.assertIn("active", str(cm.exception).lower())
 
     def test_apply_policy_validates_overrides_structure(self):
-        """Test that apply_policy validates overrides structure"""
-        # Test with valid overrides (dict)
+        """Test that apply_policy validates overrides is a dict."""
+        # Test with valid overrides (dict) — should succeed
         application = self.service.apply_policy(
             domain_id=str(self.domain.id), policy_id=str(self.policy.id), overrides={"priority": 50}
         )
         self.assertIsNotNone(application)
 
-        # The validation for invalid overrides happens at the model level
-        # when PolicyApplication.clean() is called, which validates overrides is a dict
-        # This is tested in test_policy_compliance_models.py
+        # Test with invalid overrides (non-dict) — should raise ValidationError
+        with self.assertRaises(ValidationError):
+            self.service.apply_policy(
+                domain_id=str(self.domain.id), policy_id=str(self.policy.id),
+                overrides="not-a-dict",
+            )
 
     def test_apply_policy_creates_compliance_check(self):
-        """Test that apply_policy creates compliance check"""
-        from hub.apps.mesh.models import ComplianceReport, MeshComplianceStatus
+        """Test that apply_policy creates a compliance report for the domain."""
+        from hub.apps.mesh.models import ComplianceReport
+
+        # Count compliance reports before
+        count_before = ComplianceReport.objects.filter(domain=self.domain).count()
 
         application = self.service.apply_policy(
             domain_id=str(self.domain.id), policy_id=str(self.policy.id)
         )
 
-        # Check that compliance report was created or updated
-        compliance_reports = ComplianceReport.objects.filter(domain=self.domain)
-        # Compliance checking may create or update reports
-        # The exact behavior depends on implementation
+        # Verify a compliance report was created
+        count_after = ComplianceReport.objects.filter(domain=self.domain).count()
+        self.assertGreater(count_after, count_before,
+                           "apply_policy should create at least one compliance report")
         self.assertIsNotNone(application)
 
     @override_settings(
@@ -883,7 +901,7 @@ class DataMeshServicePolicyOperationsTest(TestCase):
         events = Event.objects.filter(
             event_type="policy.applied", tenant_id=self.tenant.id
         ).order_by("-created_at")
-        self.assertGreaterEqual(events.count(), initial_count + 1)
+        self.assertEqual(events.count(), initial_count + 1)
 
         # Verify event details
         event = events.first()
@@ -896,9 +914,7 @@ class DataMeshServicePolicyOperationsTest(TestCase):
 
     def test_apply_policy_integration_workflow(self):
         """Integration test for complete policy application workflow"""
-        from hub.apps.audit.models import AuditEvent
         from hub.apps.mesh.models import (
-            ComplianceReport,
             PolicyApplication,
             PolicyApplicationStatus,
         )
@@ -934,11 +950,12 @@ class DataMeshServicePolicyAuditLoggingTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         _ensure_tenant_admin(self.user, self.tenant)
         self.service = DataMeshService(tenant_id=str(self.tenant.id), user_id=str(self.user.id))
@@ -1002,7 +1019,7 @@ class DataMeshServicePolicyAuditLoggingTest(TestCase):
         )
 
         # Now revoke it
-        revoked_application = self.service.revoke_policy(
+        self.service.revoke_policy(
             policy_application_id=str(application.id), reason="Test revocation"
         )
 
@@ -1054,7 +1071,7 @@ class DataMeshServicePolicyAuditLoggingTest(TestCase):
         self.assertIn("policy_id", applied_event.details_json)
 
         # Revoke policy
-        revoked_application = self.service.revoke_policy(
+        self.service.revoke_policy(
             policy_application_id=str(application.id), reason="Integration test revocation"
         )
 
@@ -1153,10 +1170,14 @@ class DataMeshServiceWorkflowIntegrationTest(TestCase):
     def setUp(self):
         """Set up test fixtures"""
         self.tenant = Tenant.objects.create(
-            name="Test Tenant Workflow", slug="test-tenant-workflow", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
+            kyc_status=KYCStatus.VERIFIED,
         )
         self.user = User.objects.create_user(
-            email="test-workflow@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-workflow-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=self.tenant,
         )
         _ensure_tenant_admin(self.user, self.tenant)
         _ensure_abac_allow_domain_creation(self.tenant, self.user)
@@ -1165,10 +1186,10 @@ class DataMeshServiceWorkflowIntegrationTest(TestCase):
     def test_create_domain_uses_workflow(self):
         """Test that create_domain uses workflow orchestration"""
         from hub.apps.governance.models import AccessPolicy
-        from hub.apps.orchestration.models import WorkflowInstance, WorkflowStatus
+        from hub.apps.orchestration.models import WorkflowStatus
 
         # Create default policies
-        policy1 = AccessPolicy.objects.create(
+        AccessPolicy.objects.create(
             tenant=self.tenant,
             name="Default Policy 1",
             conditions={"effect": "ALLOW"},
@@ -1216,7 +1237,6 @@ class DataMeshServiceWorkflowIntegrationTest(TestCase):
 
     def test_get_domain_workflow_instance(self):
         """Test getting workflow instance for a domain"""
-        from hub.apps.governance.models import AccessPolicy
 
         # Create domain via service
         domain = self.service.create_domain(

@@ -2,7 +2,8 @@
  * Semantic React Query Hooks
  */
 
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
+import { useMutationWithNotification } from '../../../shared/hooks/useMutationWithNotification';
 import type {
   SPARQLQueryRequest,
   SemanticResourceListFilters,
@@ -10,8 +11,10 @@ import type {
 import { semanticService } from '../services/semanticService';
 
 export function useSPARQLQuery() {
-  return useMutation({
+  return useMutationWithNotification({
     mutationFn: (data: SPARQLQueryRequest) => semanticService.querySPARQL(data),
+    successMessage: 'SPARQL query executed',
+    errorMessage: 'Failed to execute SPARQL query',
   });
 }
 
@@ -44,6 +47,22 @@ export function useJSONLDContext() {
     queryKey: ['semantic', 'context'],
     queryFn: () => semanticService.getJSONLDContext(),
     staleTime: 300000, // Cache for 5 minutes
+  });
+}
+
+/**
+ * Phase 230.5.5 (REQ-SEM-RELATIONSHIPS-001) — fetch RDF
+ * relationships for a contract via the Django route.
+ *
+ * The Django route is tenant-scoped; cross-tenant contract ids
+ * surface as 404 from the underlying ``apiClient``.
+ */
+export function useContractRelationships(contractId: string | null) {
+  return useQuery({
+    queryKey: ['semantic', 'contract-relationships', contractId],
+    queryFn: () => semanticService.getContractRelationships(contractId!),
+    enabled: !!contractId,
+    staleTime: 60_000, // Mirror the server's 60s Redis cache.
   });
 }
 

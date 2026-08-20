@@ -4,14 +4,14 @@ Unit tests for AssetsBusinessRules dataset attachment validation.
 Comprehensive tests without mocks/stubs, following engineering best practices.
 """
 
+import uuid
+
 import pytest
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
 from hub.apps.assets.business_rules import AssetsBusinessRules
-from hub.apps.assets.models import Asset, AssetStatus
 from hub.apps.assets.tests.factories import AssetFactory
-from hub.apps.core.business_rules.base import ValidationResult
 from hub.apps.tenants.models import KYCStatus, Tenant
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -23,11 +23,13 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        super().setUp()
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.rules = AssetsBusinessRules(tenant_id=str(self.tenant.id), user_id=str(self.user.id))
 
@@ -45,7 +47,6 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
 
     def test_validate_dataset_attachment_tenant_ownership_valid(self):
         """Test dataset attachment validation with matching tenant"""
-        from hub.apps.datasets.models import Dataset
         from hub.apps.datasets.tests.factories import DatasetFactory
 
         asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
@@ -61,15 +62,15 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
 
     def test_validate_dataset_attachment_tenant_ownership_mismatch(self):
         """Test dataset attachment validation with tenant mismatch"""
-        from hub.apps.datasets.models import Dataset
         from hub.apps.datasets.tests.factories import DatasetFactory
         from hub.apps.files.models import File, FileStatus
 
         asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
 
         # Create dataset with different tenant
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", kyc_status=KYCStatus.VERIFIED
         )
         other_file = File.objects.create(
             tenant=other_tenant,
@@ -92,15 +93,11 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
     def test_validate_dataset_attachment_schema_compatibility_valid(self):
         """Test schema compatibility validation with matching schemas"""
         from hub.apps.contracts.models import (
-            Contract,
             ContractStatus,
             NormalizationStatus,
-            OriginalFormat,
-            OriginalSpecType,
             ValidationStatus,
         )
         from hub.apps.contracts.tests.factories import ContractFactoryEnhanced
-        from hub.apps.datasets.models import Dataset
         from hub.apps.datasets.tests.factories import DatasetFactory
 
         asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
@@ -114,7 +111,7 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
             schema_fields=contract_schema_fields
         )
 
-        contract = ContractFactoryEnhanced.create_contract(
+        ContractFactoryEnhanced.create_contract(
             tenant=self.tenant,
             created_by=self.user,
             asset=asset,
@@ -148,15 +145,11 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
     def test_validate_dataset_attachment_schema_compatibility_missing_fields(self):
         """Test schema compatibility validation with missing fields"""
         from hub.apps.contracts.models import (
-            Contract,
             ContractStatus,
             NormalizationStatus,
-            OriginalFormat,
-            OriginalSpecType,
             ValidationStatus,
         )
         from hub.apps.contracts.tests.factories import ContractFactoryEnhanced
-        from hub.apps.datasets.models import Dataset
         from hub.apps.datasets.tests.factories import DatasetFactory
 
         asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
@@ -171,7 +164,7 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
             schema_fields=contract_schema_fields
         )
 
-        contract = ContractFactoryEnhanced.create_contract(
+        ContractFactoryEnhanced.create_contract(
             tenant=self.tenant,
             created_by=self.user,
             asset=asset,
@@ -208,15 +201,11 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
     def test_validate_dataset_attachment_schema_compatibility_type_mismatch(self):
         """Test schema compatibility validation with type mismatch"""
         from hub.apps.contracts.models import (
-            Contract,
             ContractStatus,
             NormalizationStatus,
-            OriginalFormat,
-            OriginalSpecType,
             ValidationStatus,
         )
         from hub.apps.contracts.tests.factories import ContractFactoryEnhanced
-        from hub.apps.datasets.models import Dataset
         from hub.apps.datasets.tests.factories import DatasetFactory
 
         asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
@@ -230,7 +219,7 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
             schema_fields=contract_schema_fields
         )
 
-        contract = ContractFactoryEnhanced.create_contract(
+        ContractFactoryEnhanced.create_contract(
             tenant=self.tenant,
             created_by=self.user,
             asset=asset,
@@ -262,7 +251,6 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
 
     def test_validate_dataset_attachment_schema_compatibility_no_contract(self):
         """Test schema compatibility validation when asset has no contract"""
-        from hub.apps.datasets.models import Dataset
         from hub.apps.datasets.tests.factories import DatasetFactory
 
         asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
@@ -281,15 +269,12 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
 
     def test_validate_dataset_attachment_version_compatibility_valid(self):
         """Test version compatibility validation with valid version"""
-        from hub.apps.datasets.models import Dataset
         from hub.apps.datasets.tests.factories import DatasetFactory
 
         asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
 
         # Create first dataset version
-        dataset_v1 = DatasetFactory.create_dataset(
-            tenant=self.tenant, file=self.file, asset=asset, version=1
-        )
+        DatasetFactory.create_dataset(tenant=self.tenant, file=self.file, asset=asset, version=1)
 
         # Create second dataset
         dataset_v2 = DatasetFactory.create_dataset(tenant=self.tenant, file=self.file, version=2)
@@ -305,19 +290,18 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
 
     def test_validate_dataset_attachment_version_compatibility_invalid(self):
         """Test version compatibility validation with invalid version"""
-        from hub.apps.datasets.models import Dataset
         from hub.apps.datasets.tests.factories import DatasetFactory
 
         asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
 
         # Create first dataset version
-        dataset_v1 = DatasetFactory.create_dataset(
-            tenant=self.tenant, file=self.file, asset=asset, version=1
-        )
+        DatasetFactory.create_dataset(tenant=self.tenant, file=self.file, asset=asset, version=1)
 
         # Try to attach with version <= latest
         dataset_v2 = DatasetFactory.create_dataset(
-            tenant=self.tenant, file=self.file, version=1  # Same version
+            tenant=self.tenant,
+            file=self.file,
+            version=1,  # Same version
         )
 
         result = self.rules.validate_dataset_attachment(
@@ -332,7 +316,6 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
 
     def test_validate_dataset_attachment_version_compatibility_auto_increment(self):
         """Test version compatibility validation with auto-increment"""
-        from hub.apps.datasets.models import Dataset
         from hub.apps.datasets.tests.factories import DatasetFactory
 
         asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
@@ -340,7 +323,10 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
         dataset = DatasetFactory.create_dataset(tenant=self.tenant, file=self.file)
 
         result = self.rules.validate_dataset_attachment(
-            asset=asset, dataset=dataset, user=self.user, proposed_version=None  # Auto-increment
+            asset=asset,
+            dataset=dataset,
+            user=self.user,
+            proposed_version=None,  # Auto-increment
         )
 
         self.assertTrue(result.is_valid)
@@ -350,7 +336,6 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
 
     def test_validate_dataset_attachment_access_same_tenant(self):
         """Test dataset access validation with same tenant"""
-        from hub.apps.datasets.models import Dataset
         from hub.apps.datasets.tests.factories import DatasetFactory
 
         asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
@@ -367,7 +352,6 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
 
     def test_validate_dataset_attachment_access_no_user(self):
         """Test dataset access validation without user"""
-        from hub.apps.datasets.models import Dataset
         from hub.apps.datasets.tests.factories import DatasetFactory
 
         asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
@@ -383,71 +367,38 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
     # ========== EDGE CASES ==========
 
     def test_validate_dataset_attachment_edge_case_none_dataset(self):
-        """Test dataset attachment validation with None dataset (edge case)"""
+        """Test dataset attachment validation with None dataset raises an error"""
         asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
 
-        # Should handle None dataset gracefully
-        try:
-            result = self.rules.validate_dataset_attachment(
-                asset=asset, dataset=None, user=self.user
-            )
-            # If succeeds, verify result structure
-            self.assertIsNotNone(result)
-        except (AttributeError, TypeError):
-            # If fails, that's acceptable for None dataset
-            pass
+        # None dataset must raise AttributeError or TypeError
+        with self.assertRaises((AttributeError, TypeError)):
+            self.rules.validate_dataset_attachment(asset=asset, dataset=None, user=self.user)
 
     def test_validate_dataset_attachment_edge_case_none_asset(self):
-        """Test dataset attachment validation with None asset (edge case)"""
+        """Test dataset attachment validation with None asset raises an error"""
         from hub.apps.datasets.tests.factories import DatasetFactory
 
         dataset = DatasetFactory.create_dataset(tenant=self.tenant, file=self.file)
 
-        # Should handle None asset gracefully
-        try:
-            result = self.rules.validate_dataset_attachment(
-                asset=None, dataset=dataset, user=self.user
-            )
-            # If succeeds, verify result structure
-            self.assertIsNotNone(result)
-        except (AttributeError, TypeError):
-            # If fails, that's acceptable for None asset
-            pass
+        # None asset must raise AttributeError or TypeError
+        with self.assertRaises((AttributeError, TypeError)):
+            self.rules.validate_dataset_attachment(asset=None, dataset=dataset, user=self.user)
 
     def test_validate_dataset_attachment_edge_case_none_user(self):
-        """Test dataset attachment validation with None user (edge case)"""
+        """Test dataset attachment validation with None user succeeds (access check skipped)"""
         from hub.apps.datasets.tests.factories import DatasetFactory
 
         asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
 
         dataset = DatasetFactory.create_dataset(tenant=self.tenant, file=self.file)
 
-        # Should handle None user gracefully
-        try:
-            result = self.rules.validate_dataset_attachment(asset=asset, dataset=dataset, user=None)
-            # If succeeds, verify result structure
-            self.assertIsNotNone(result)
-        except (AttributeError, TypeError):
-            # If fails, that's acceptable for None user
-            pass
-
-    def test_validate_dataset_attachment_edge_case_same_asset_and_dataset_tenant(self):
-        """Test dataset attachment with same tenant for asset and dataset (edge case)"""
-        from hub.apps.datasets.tests.factories import DatasetFactory
-
-        asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
-
-        dataset = DatasetFactory.create_dataset(tenant=self.tenant, file=self.file)
-
-        result = self.rules.validate_dataset_attachment(
-            asset=asset, dataset=dataset, user=self.user
-        )
-
-        # Should be valid
+        # None user is explicitly supported (see test_validate_dataset_attachment_access_no_user)
+        result = self.rules.validate_dataset_attachment(asset=asset, dataset=dataset, user=None)
+        self.assertIsNotNone(result)
         self.assertTrue(result.is_valid)
 
-    def test_validate_dataset_attachment_edge_case_same_tenant_tenants_match(self):
-        """Test dataset attachment with same tenant has tenants_match True."""
+    def test_validate_dataset_attachment_same_tenant_valid(self):
+        """Dataset attachment with same tenant is valid and tenants_match."""
         from hub.apps.datasets.tests.factories import DatasetFactory
 
         asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
@@ -457,7 +408,10 @@ class AssetsBusinessRulesDatasetAttachmentTest(TestCase):
             asset=asset, dataset=dataset, user=self.user
         )
 
-        self.assertTrue(result.details["validation_checks"]["tenant_ownership"]["tenants_match"])
+        self.assertTrue(result.is_valid)
+        self.assertTrue(
+            result.details["validation_checks"]["tenant_ownership"]["tenants_match"]
+        )
 
 
 class AssetsBusinessRulesDatasetAttachmentIntegrationTest(TestCase):
@@ -465,11 +419,13 @@ class AssetsBusinessRulesDatasetAttachmentIntegrationTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        super().setUp()
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.rules = AssetsBusinessRules(tenant_id=str(self.tenant.id), user_id=str(self.user.id))
 
@@ -488,15 +444,11 @@ class AssetsBusinessRulesDatasetAttachmentIntegrationTest(TestCase):
     def test_dataset_attachment_integration_with_real_dataset(self):
         """Integration test with real dataset model"""
         from hub.apps.contracts.models import (
-            Contract,
             ContractStatus,
             NormalizationStatus,
-            OriginalFormat,
-            OriginalSpecType,
             ValidationStatus,
         )
         from hub.apps.contracts.tests.factories import ContractFactoryEnhanced
-        from hub.apps.datasets.models import Dataset
         from hub.apps.datasets.tests.factories import DatasetFactory
 
         asset = AssetFactory.create_asset(tenant=self.tenant, created_by=self.user)
@@ -510,7 +462,7 @@ class AssetsBusinessRulesDatasetAttachmentIntegrationTest(TestCase):
             schema_fields=contract_schema_fields
         )
 
-        contract = ContractFactoryEnhanced.create_contract(
+        ContractFactoryEnhanced.create_contract(
             tenant=self.tenant,
             created_by=self.user,
             asset=asset,

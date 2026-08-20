@@ -4,6 +4,7 @@
  */
 
 import { useState, useMemo } from 'react';
+import { DQ_CATEGORIES } from '../../../shared/types/dq';
 import type { DQRunResults } from '../../../shared/types/dq';
 import './DQRunResultsViewer.css';
 
@@ -16,13 +17,25 @@ export function DQRunResultsViewer({ results }: DQRunResultsViewerProps) {
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PASS' | 'FAIL' | 'WARN'>('ALL');
 
-  // Get unique categories
+  // Phase 240.3.C — surface the six canonical DQ dimensions
+  // (COMPLETENESS / VALIDITY / UNIQUENESS / CONSISTENCY / ACCURACY /
+  // TIMELINESS) in the dropdown so users see all dimensions even
+  // before encountering a check that emits one.  Union with any
+  // categories actually in the results so historical runs that emit
+  // non-canonical types (e.g. custom-profile categories) still
+  // appear.
   const categories = useMemo(() => {
-    const cats = new Set<string>();
+    const cats = new Set<string>(DQ_CATEGORIES);
     results.check_details.forEach((check) => {
       if (check.type) cats.add(check.type);
     });
-    return Array.from(cats).sort();
+    // Stable display order: canonical six first (in their
+    // declaration order), then anything else alphabetically.
+    const canonical = DQ_CATEGORIES.filter((c) => cats.has(c));
+    const extras = Array.from(cats)
+      .filter((c) => !DQ_CATEGORIES.includes(c as (typeof DQ_CATEGORIES)[number]))
+      .sort();
+    return [...canonical, ...extras];
   }, [results.check_details]);
 
   // Filter check details
@@ -64,7 +77,7 @@ export function DQRunResultsViewer({ results }: DQRunResultsViewerProps) {
           <div className="summary-label">Quality Score</div>
           <div className="summary-value quality-score">
             {results.quality_score !== null && results.quality_score !== undefined
-              ? Math.round(results.quality_score * 100)
+              ? Math.round(results.quality_score)
               : 0}
             %
           </div>
@@ -91,7 +104,7 @@ export function DQRunResultsViewer({ results }: DQRunResultsViewerProps) {
       <div className="dq-results-filters">
         <div className="filter-group">
           <label>Severity</label>
-          <select value={severityFilter} onChange={(e) => setSeverityFilter(e.target.value as any)}>
+          <select value={severityFilter} onChange={(e) => setSeverityFilter(e.target.value as 'ALL' | 'HIGH' | 'MEDIUM' | 'LOW')}>
             <option value="ALL">All Severities</option>
             <option value="HIGH">High</option>
             <option value="MEDIUM">Medium</option>
@@ -111,7 +124,7 @@ export function DQRunResultsViewer({ results }: DQRunResultsViewerProps) {
         </div>
         <div className="filter-group">
           <label>Status</label>
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as any)}>
+          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as 'ALL' | 'PASS' | 'FAIL' | 'WARN')}>
             <option value="ALL">All Statuses</option>
             <option value="PASS">Pass</option>
             <option value="FAIL">Fail</option>

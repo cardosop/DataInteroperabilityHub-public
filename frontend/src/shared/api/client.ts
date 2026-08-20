@@ -1,15 +1,20 @@
 /**
- * API Client
- * Axios instance with interceptors for auth, error handling, and correlation IDs
+ * API Client — Phase 209: native fetch replacement for axios
+ *
+ * Uses browser-native fetch() wrapped in a compatibility layer that returns
+ * { data: T, status, headers } — matching the AxiosResponse<T> shape so all
+ * 38+ service files calling `response.data` need zero changes.
+ *
+ * Supply chain context: axios npm maintainer account was compromised (DPRK-linked
+ * UNC1069/WAVESHAPER published axios@1.14.1 with RAT). This client eliminates
+ * the axios dependency entirely — zero npm packages for HTTP.
  */
 
-import type { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
-import axios from 'axios';
 import { errorReportingService } from '../services/errorReporting';
 import { performanceMetricsService } from '../services/performanceMetrics';
-import type { ApiError } from '../types/api';
+import type { ApiError, ApiResponse, HttpClient, RequestConfig } from '../types/api';
 
-/** Raw API error response - backend may return nested { error: {...} } or flat { error, code, ... } */
+/** Raw API error response — backend may return nested { error: {...} } or flat { error, code, ... } */
 type RawErrorResponse = ApiError | Record<string, unknown>;
 
 /** Extract first error message from DRF serializer validation format: { "field": ["message"] } */
@@ -24,286 +29,612 @@ function extractFirstDrfFieldError(obj: Record<string, unknown>): string | undef
   return undefined;
 }
 
+/** Read CSRF token from Django's csrftoken cookie */
+function readCsrfToken(): string | undefined {
+  if (typeof document === 'undefined') return undefined;
+  return document.cookie
+    .split('; ')
+    .find((row) => row.startsWith('csrftoken='))
+    ?.split('=')[1];
+}
+
 // Use relative URL in browser to leverage Vite proxy, or full URL if explicitly set
-const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL ||
-  (typeof window !== 'undefined' ? '/api/v1' : 'http://localhost:8000/api/v1');
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api/v1';
+
+/** Parse response body based on responseType config */
+async function parseResponseBody<T>(response: Response, responseType?: string): Promise<T> {
+  if (responseType === 'blob') {
+    return (await response.blob()) as T;
+  }
+  if (responseType === 'text') {
+    return (await response.text()) as T;
+  }
+  // Default: JSON. Handle empty responses (204 No Content)
+  const text = await response.text();
+  if (!text) return undefined as T;
+  return JSON.parse(text) as T;
+}
+
+/** Convert Headers to plain Record for ApiResponse compatibility */
+function headersToRecord(headers: Headers): Record<string, string> {
+  const result: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    result[key] = value;
+  });
+  return result;
+}
+
+/**
+ * Normalize backend error response to ApiError shape.
+ * Handles both nested { error: { code, message } } and flat DRF { detail } formats.
+ */
+function normalizeApiError(
+  responseData: RawErrorResponse | null,
+  httpStatus: number,
+  correlationId: string,
+): ApiError['error'] {
+  const errObj = responseData?.error;
+  const hasNested =
+    errObj && typeof errObj === 'object' && !Array.isArray(errObj) && 'code' in errObj;
+
+  if (hasNested) {
+    const e = errObj as ApiError['error'];
+    return {
+      code: e.code || 'UNKNOWN_ERROR',
+      message: e.message || 'An error occurred',
+      http_status: httpStatus,
+      request_id: correlationId || e.request_id || 'unknown',
+      timestamp: e.timestamp || new Date().toISOString(),
+      details: e.details,
+      field_errors: e.field_errors,
+    };
+  }
+
+  if (responseData && typeof responseData === 'object') {
+    const r = responseData as Record<string, unknown>;
+    const detailMsg = typeof r.detail === 'string' ? r.detail : undefined;
+    const errorMsg = typeof r.error === 'string' ? r.error : undefined;
+    const drfFieldMsg = extractFirstDrfFieldError(r);
+    return {
+      code: (r.code as string) || 'UNKNOWN_ERROR',
+      message: detailMsg ?? errorMsg ?? drfFieldMsg ?? 'An error occurred',
+      http_status: httpStatus,
+      request_id: correlationId || 'unknown',
+      timestamp: (r.timestamp as string) || new Date().toISOString(),
+      // Preserve full response body in details so callers can access non-standard
+      // fields (e.g., 402 Payment Required returns requires_action, client_secret
+      // at the top level which don't fit the nested ApiError shape).
+      details:
+        (r.details as Record<string, unknown>) ||
+        (typeof r.error === 'object' && r.error !== null && !Array.isArray(r.error)
+          ? (r.error as Record<string, unknown>)
+          : r as Record<string, unknown>),
+      field_errors: r.field_errors as ApiError['error']['field_errors'],
+    };
+  }
+
+  // Fall back to HTTP status-based error code so that 404/403/500 responses
+  // with non-JSON bodies (e.g. HTML from reverse proxy) still produce a
+  // meaningful code instead of the opaque UNKNOWN_ERROR.
+  const HTTP_STATUS_CODE_MAP: Record<number, string> = {
+    400: 'VALIDATION_ERROR',
+    401: 'AUTH_UNAUTHORIZED',
+    403: 'AUTH_FORBIDDEN',
+    404: 'NOT_FOUND',
+    409: 'CONFLICT_ERROR',
+    429: 'RATE_LIMIT_EXCEEDED',
+    500: 'INTERNAL_ERROR',
+    502: 'SERVICE_UNAVAILABLE',
+    503: 'SERVICE_UNAVAILABLE',
+    504: 'SERVICE_UNAVAILABLE',
+  };
+
+  const HTTP_STATUS_MESSAGE_MAP: Record<number, string> = {
+    400: 'Bad request',
+    401: 'Unauthorized',
+    403: 'Forbidden',
+    404: 'The requested resource was not found',
+    409: 'Resource conflict',
+    429: 'Too many requests',
+    500: 'Internal server error',
+    502: 'Service temporarily unavailable',
+    503: 'Service temporarily unavailable',
+    504: 'Request timed out (gateway)',
+  };
+
+  return {
+    code: HTTP_STATUS_CODE_MAP[httpStatus] || 'UNKNOWN_ERROR',
+    message: HTTP_STATUS_MESSAGE_MAP[httpStatus] || 'An error occurred',
+    http_status: httpStatus,
+    request_id: correlationId || 'unknown',
+    timestamp: new Date().toISOString(),
+    details: responseData ? { raw: responseData } : undefined,
+  };
+}
+
+/**
+ * Endpoints that must be reached WITHOUT an `Authorization: Bearer` header,
+ * even when the client happens to have a token in memory from a prior
+ * session.
+ *
+ * Why this exists: the backend's auth middleware validates the Authorization
+ * header BEFORE reading the request body. If a stale/revoked/invalid bearer
+ * is attached to `/auth/login/`, the backend returns 401 without ever
+ * looking at the email+password in the body — the login request fails even
+ * though the credentials are valid. The user then retries, localStorage
+ * gets cleared on the 401, and the second attempt succeeds (no stale
+ * header). This produces the classic "first login always fails, second
+ * works" UX regression.
+ *
+ * These endpoints are anonymous by definition — a user hits them BEFORE
+ * having a session — so the Authorization header is never appropriate.
+ *
+ * Verified via curl against staging on 2026-04-24:
+ *   POST /auth/login/ with valid creds + no Authorization       → 200
+ *   POST /auth/login/ with valid creds + bogus Authorization    → 401
+ */
+export const ANONYMOUS_ENDPOINTS: readonly string[] = [
+  '/auth/login/',
+  '/auth/register/',
+  '/auth/password-reset/',
+  '/auth/password-reset/confirm/',
+  '/auth/verify-email/',
+  '/auth/resend-verification/',
+  '/auth/accept-invitation/',
+] as const;
+
+/**
+ * True when `url` targets an endpoint in ANONYMOUS_ENDPOINTS.
+ *
+ * Matches by suffix because callers pass paths relative to baseURL
+ * (e.g. `/auth/login/`) but absolute URLs are also possible
+ * (e.g. `https://api.stagingmeshant-internal.example.com/api/v1/auth/login/`).
+ * Query strings are tolerated (`?next=/foo`) by checking for the
+ * substring plus a `?` sentinel.
+ */
+export function isAnonymousEndpoint(url: string): boolean {
+  return ANONYMOUS_ENDPOINTS.some(
+    (ep) => url === ep || url.endsWith(ep) || url.includes(`${ep}?`),
+  );
+}
+
+/**
+ * Endpoints that must NOT receive an X-Tenant-ID header — they are
+ * tenant-agnostic by definition.  /auth/me/ returns the authenticated
+ * user's own profile (including tenant_id); /auth/me/tenants/ returns
+ * all tenants the user belongs to.  Sending X-Tenant-ID to these
+ * creates a circular dependency: a stale stored tenant_id can cause
+ * the TenantScopingMiddleware to 401 before DRF auth runs, even when
+ * the JWT is valid.
+ */
+export const TENANT_AGNOSTIC_ENDPOINTS: readonly string[] = [
+  '/auth/me/',
+  '/auth/me/tenants/',
+] as const;
+
+export function isTenantAgnosticEndpoint(url: string): boolean {
+  return TENANT_AGNOSTIC_ENDPOINTS.some(
+    (ep) => url === ep || url.endsWith(ep) || url.includes(`${ep}?`),
+  );
+}
 
 export class ApiClient {
-  private client: AxiosInstance;
-  private accessToken: string | null = null;
-  private refreshToken: string | null = null;
-  private refreshPromise: Promise<string> | null = null;
-  private getTenantId: (() => string | null | undefined) | null = null;
+  _accessToken: string | null = null;
+  _refreshToken: string | null = null;
+  _refreshPromise: Promise<string> | null = null;
+  _getTenantId: (() => string | null | undefined) | null = null;
+  /** When true, _handleRefreshAndRetry throws instead of redirecting to /login.
+   *  Default true: redirects are suppressed until auth is confirmed stable.
+   *  Set false only after explicit login or successful initialize() → /auth/me/. */
+  _suppressAuthRedirect = true;
+  /**
+   * When true, auth tokens are delivered via httpOnly cookies — the client
+   * must NOT send ``Authorization: Bearer`` and must NOT store tokens in
+   * memory/localStorage.  Detected automatically when the login response
+   * does not contain ``access_token`` in the body (Phase 220.4).
+   */
+  _cookieAuthMode = false;
+  readonly _baseURL: string;
+  readonly _httpClient: InternalHttpClient;
 
   constructor() {
-    this.client = axios.create({
-      baseURL: API_BASE_URL,
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      timeout: 30000,
-    });
-
-    this.setupInterceptors();
+    this._baseURL = API_BASE_URL;
+    this._httpClient = new InternalHttpClient(this);
+    // Phase 226.F2 — pre-seed _cookieAuthMode from VITE_COOKIE_AUTH so the
+    // chromium-cookie-auth Playwright project exercises the cookie path
+    // before the first login response arrives. Hint only; the runtime
+    // detector at authService.ts:47-51 still updates this flag based on
+    // what login actually returns.
+    try {
+      const flag =
+        typeof import.meta !== 'undefined' && import.meta.env
+          ? (import.meta.env.VITE_COOKIE_AUTH as string | undefined)
+          : undefined;
+      if (flag === 'true' || flag === '1') {
+        this._cookieAuthMode = true;
+      }
+    } catch {
+      // intentional: import.meta may not be available in Jest/SSR; this constructor must NOT throw on legacy entry points. Cookie mode stays default-false in that case, runtime detector still updates it post-login.
+    }
   }
 
   /**
-   * Set a callback function to retrieve tenant ID
-   * This avoids circular dependencies with auth store
+   * Set a callback function to retrieve tenant ID.
+   * This avoids circular dependencies with auth store.
    */
   setTenantIdGetter(getter: (() => string | null | undefined) | null): void {
-    this.getTenantId = getter || null;
+    this._getTenantId = getter || null;
   }
 
-  private setupInterceptors(): void {
-    // Request interceptor - add auth token, tenant ID, and correlation ID
-    this.client.interceptors.request.use(
-      (config) => {
-        const startTime = performance.now();
+  /**
+   * Build headers for a specific HTTP method + URL.
+   *
+   * The URL is needed so we can skip the Authorization header for anonymous
+   * endpoints (login, register, password reset, etc.). Attaching a stale
+   * bearer to those endpoints causes the backend's auth middleware to
+   * return 401 without reading the request body — see ANONYMOUS_ENDPOINTS.
+   *
+   * `url` is optional so existing callers that haven't been updated keep
+   * working (the ApiClient still attaches the bearer, matching prior
+   * behaviour when we can't check the URL). All InternalHttpClient code
+   * paths pass the URL.
+   */
+  _buildHeaders(method: string, url?: string): Record<string, string> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
 
-        // Add auth token
-        if (this.accessToken) {
-          config.headers.Authorization = `Bearer ${this.accessToken}`;
-        }
-
-        // Add tenant ID header if authenticated
-        if (this.getTenantId) {
-          const tenantId = this.getTenantId();
-          if (tenantId) {
-            config.headers['X-Tenant-ID'] = tenantId;
-          }
-        }
-
-        // Prevent caching for GET requests (ensures fresh data after mutations like activate)
-        if (config.method?.toLowerCase() === 'get') {
-          config.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
-          config.headers['Pragma'] = 'no-cache';
-        }
-
-        // Add correlation ID (request ID for tracing)
-        const correlationId = crypto.randomUUID();
-        config.headers['X-Correlation-ID'] = correlationId;
-        // Store correlation ID in a custom property
-        (
-          config as InternalAxiosRequestConfig & { _correlationId?: string; _startTime?: number }
-        )._correlationId = correlationId;
-        (config as InternalAxiosRequestConfig & { _startTime?: number })._startTime = startTime;
-
-        return config;
-      },
-      (error) => {
-        errorReportingService.reportError(error);
-        return Promise.reject(error);
-      }
-    );
-
-    // Response interceptor - handle errors and extract correlation ID
-    this.client.interceptors.response.use(
-      (response) => {
-        // Extract correlation ID from response headers
-        const correlationId =
-          response.headers['x-correlation-id'] || response.headers['x-request-id'];
-        if (correlationId) {
-          (
-            response.config as InternalAxiosRequestConfig & { _correlationId?: string }
-          )._correlationId = correlationId;
-        }
-
-        // Measure API call duration
-        const startTime = (response.config as InternalAxiosRequestConfig & { _startTime?: number })
-          ._startTime;
-        if (startTime) {
-          const duration = performance.now() - startTime;
-          const endpoint =
-            response.config.url?.replace(response.config.baseURL || '', '') || 'unknown';
-          performanceMetricsService.measureAPICall(endpoint, duration, correlationId);
-        }
-
-        return response;
-      },
-      async (error: AxiosError<RawErrorResponse>) => {
-        const originalRequest = error.config as InternalAxiosRequestConfig & {
-          _retry?: boolean;
-          _networkRetryCount?: number;
-          _correlationId?: string;
-        };
-
-        // Retry on transient network errors (ECONNRESET, ERR_NETWORK, socket hang up) - common under E2E parallel load
-        // Explicitly exclude ECONNABORTED: Axios uses it for request timeouts, which are not transient
-        // network blips and must not be retried (especially for non-idempotent methods like POST).
-        const isNetworkError =
-          !error.response &&
-          (error.code === 'ECONNRESET' ||
-            error.code === 'ERR_NETWORK' ||
-            error.code === 'ETIMEDOUT' ||
-            /socket hang up|other side closed|network error/i.test(error.message || ''));
-        const isSafeMethod = ['get', 'head', 'options'].includes(
-          originalRequest.method?.toLowerCase() ?? ''
-        );
-        const retryCount = originalRequest._networkRetryCount ?? 0;
-        const maxNetworkRetries = 2;
-        if (isNetworkError && isSafeMethod && retryCount < maxNetworkRetries && originalRequest) {
-          originalRequest._networkRetryCount = retryCount + 1;
-          await new Promise((r) => setTimeout(r, 1000 * (retryCount + 1)));
-          return this.client(originalRequest);
-        }
-
-        // Handle 401 Unauthorized - try refresh token
-        if (error.response?.status === 401 && !originalRequest._retry && this.refreshToken) {
-          originalRequest._retry = true;
-
-          try {
-            const newAccessToken = await this.refreshAccessToken();
-            this.setAccessToken(newAccessToken);
-            originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
-            return this.client(originalRequest);
-          } catch (refreshError) {
-            // Refresh failed - clear tokens and redirect to login
-            this.clearTokens();
-            window.location.href = '/login';
-            return Promise.reject(refreshError);
-          }
-        }
-
-        // Extract correlation ID from error response
-        const errData = error.response?.data as { error?: { request_id?: string } } | undefined;
-        const correlationId =
-          error.response?.headers['x-correlation-id'] ||
-          error.response?.headers['x-request-id'] ||
-          errData?.error?.request_id ||
-          originalRequest._correlationId;
-
-        if (correlationId) {
-          originalRequest._correlationId = correlationId;
-        }
-
-        // Measure API call duration even on error
-        const startTime = (originalRequest as InternalAxiosRequestConfig & { _startTime?: number })
-          ._startTime;
-        if (startTime) {
-          const duration = performance.now() - startTime;
-          const endpoint =
-            originalRequest.url?.replace(originalRequest.baseURL || '', '') || 'unknown';
-          performanceMetricsService.measureAPICall(endpoint, duration, correlationId);
-        }
-
-        // Normalize error shape
-        // Handle both flat ({ error: string, code: string, details: object })
-        // and nested ({ error: { code: string, message: string, ... } }) shapes
-        const responseData = error.response?.data as RawErrorResponse | undefined;
-        let normalizedError: ApiError['error'];
-
-        const errObj = responseData?.error;
-        const hasNested =
-          errObj &&
-          typeof errObj === 'object' &&
-          !Array.isArray(errObj) &&
-          'code' in errObj;
-
-        if (hasNested) {
-          // Nested shape: { error: { code: string, message: string, ... } }
-          const e = errObj as ApiError['error'];
-          normalizedError = {
-            code: e.code || 'UNKNOWN_ERROR',
-            message: e.message || error.message || 'An error occurred',
-            http_status: error.response?.status || 500,
-            request_id: correlationId || e.request_id || 'unknown',
-            timestamp: e.timestamp || new Date().toISOString(),
-            details: e.details,
-            field_errors: e.field_errors,
-          };
-        } else if (responseData && typeof responseData === 'object') {
-          // Flat shape: { error: string, code: string, details: object }
-          // DRF 404 returns { detail: "Not found." } - use detail when error/code absent
-          // DRF serializer validation returns { "field": ["message"] } - extract first message
-          const r = responseData as Record<string, unknown>;
-          const detailMsg = typeof r.detail === 'string' ? r.detail : undefined;
-          const errorMsg = typeof r.error === 'string' ? r.error : undefined;
-          const drfFieldMsg = extractFirstDrfFieldError(r);
-          normalizedError = {
-            code: (r.code as string) || 'UNKNOWN_ERROR',
-            message:
-              errorMsg ?? detailMsg ?? drfFieldMsg ?? error.message ?? 'An error occurred',
-            http_status: error.response?.status || 500,
-            request_id: correlationId || 'unknown',
-            timestamp: (r.timestamp as string) || new Date().toISOString(),
-            details:
-              (r.details as Record<string, unknown>) ||
-              (typeof r.error === 'object' &&
-              r.error !== null &&
-              !Array.isArray(r.error)
-                ? (r.error as Record<string, unknown>)
-                : undefined),
-            field_errors: r.field_errors as ApiError['error']['field_errors'],
-          };
-        } else {
-          // Fallback: no structured error data
-          normalizedError = {
-            code: 'UNKNOWN_ERROR',
-            message: error.message || 'An error occurred',
-            http_status: error.response?.status || 500,
-            request_id: correlationId || 'unknown',
-            timestamp: new Date().toISOString(),
-            details: responseData ? { raw: responseData } : undefined,
-          };
-        }
-
-        const apiError: ApiError = {
-          error: normalizedError,
-        };
-
-        // Report error with correlation ID
-        errorReportingService.reportError(apiError, {
-          correlationId,
-        });
-
-        return Promise.reject(apiError);
-      }
-    );
-  }
-
-  private async refreshAccessToken(): Promise<string> {
-    if (this.refreshPromise) {
-      return this.refreshPromise;
+    // Auth token — skip for three reasons:
+    //   1. Cookie mode (httpOnly cookies are sent automatically via
+    //      credentials: 'include'; a Bearer header would be redundant and
+    //      the token isn't available in JS anyway).
+    //   2. No token in memory.
+    //   3. URL targets an anonymous endpoint (login/register/...) where
+    //      attaching a stale bearer would trigger a spurious 401.
+    const skipAuthForAnonymous = url !== undefined && isAnonymousEndpoint(url);
+    if (this._accessToken && !this._cookieAuthMode && !skipAuthForAnonymous) {
+      headers['Authorization'] = `Bearer ${this._accessToken}`;
     }
 
-    this.refreshPromise = (async () => {
-      try {
-        const response = await axios.post<{ access_token: string; refresh_token: string }>(
-          `${API_BASE_URL}/auth/refresh/`,
-          { refresh_token: this.refreshToken }
-        );
+    // Tenant ID — skip for tenant-agnostic endpoints (/auth/me/,
+    // /auth/me/tenants/) that return the user's own profile/tenants.
+    // Sending X-Tenant-ID to these creates a circular dependency where
+    // a stale stored tenant_id can cause the TenantScopingMiddleware
+    // to 401 before DRF auth runs, even with a valid JWT.
+    if (this._getTenantId) {
+      const skipTenantForAgnostic = url !== undefined && isTenantAgnosticEndpoint(url);
+      if (!skipTenantForAgnostic) {
+        const tenantId = this._getTenantId();
+        if (tenantId) {
+          headers['X-Tenant-ID'] = tenantId;
+        }
+      }
+    }
 
-        this.setAccessToken(response.data.access_token);
-        if (response.data.refresh_token) {
-          this.setRefreshToken(response.data.refresh_token);
+    // CSRF token for state-changing requests (Phase 50.7)
+    const upperMethod = method.toUpperCase();
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(upperMethod)) {
+      const csrfToken = readCsrfToken();
+      if (csrfToken) {
+        headers['X-CSRFToken'] = csrfToken;
+      }
+    }
+
+    // Prevent caching for GET requests
+    if (upperMethod === 'GET') {
+      headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
+      headers['Pragma'] = 'no-cache';
+    }
+
+    return headers;
+  }
+
+  get baseURL(): string {
+    return this._baseURL;
+  }
+
+  async _handleRefreshAndRetry<T>(
+    url: string,
+    method: string,
+    data: unknown | undefined,
+    config: RequestConfig | undefined,
+  ): Promise<ApiResponse<T> | null> {
+    // Phase 260.B.3.5: refresh-token persistence in localStorage is removed.
+    // Always attempt one cookie-based refresh before forcing re-login.
+
+    try {
+      const newAccessToken = await this._refreshAccessToken();
+      if (newAccessToken) {
+        this.setAccessToken(newAccessToken);
+      }
+      // Retry original request with new token
+      return this._httpClient._request<T>(url, method, data, config, true);
+    } catch {
+      // Refresh failed (400/401/network error) — session is unrecoverable.
+      // Force re-login instead of leaving user stuck with UNKNOWN_ERROR.
+      this.clearTokens();
+      // During auth-store initialization (suppressAuthRedirect=true), throw
+      // instead of redirecting.  The auth store's tryFetchUser handles 401
+      // gracefully via clearAuthState() → LandingPage.  A hard redirect here
+      // would race ahead and destroy the page context before the store can
+      // recover, causing opaque "element not found" E2E failures.
+      if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
+        if (this._suppressAuthRedirect) {
+          throw new Error('Auth redirect suppressed during initialization');
+        }
+        window.location.href = '/login';
+      }
+      return null;
+    }
+  }
+
+  async _refreshAccessToken(): Promise<string> {
+    if (this._refreshPromise) {
+      return this._refreshPromise;
+    }
+
+    this._refreshPromise = (async () => {
+      try {
+        const response = await fetch(`${this._baseURL}/auth/refresh/`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+        });
+
+        if (!response.ok) {
+          throw new Error(`Refresh failed with status ${response.status}`);
         }
 
-        return response.data.access_token;
+        const responseData = (await response.json()) as {
+          access_token?: string;
+          refresh_token?: string;
+        };
+
+        // In cookie mode, tokens are in httpOnly cookies — not in body.
+        // The browser handles cookie storage automatically.
+        if (responseData.access_token) {
+          this.setAccessToken(responseData.access_token);
+        }
+        if (responseData.refresh_token) {
+          this.setRefreshToken(responseData.refresh_token);
+        }
+
+        // In cookie mode, return empty string (token is in cookie, not JS).
+        return responseData.access_token || '';
       } finally {
-        this.refreshPromise = null;
+        this._refreshPromise = null;
       }
     })();
 
-    return this.refreshPromise;
+    return this._refreshPromise;
+  }
+
+  getAccessToken(): string | null {
+    return this._accessToken;
   }
 
   setAccessToken(token: string | null): void {
-    this.accessToken = token;
+    // Phase 11.1: access_token lives in JS module memory only (never in localStorage).
+    this._accessToken = token;
   }
 
   setRefreshToken(token: string | null): void {
-    this.refreshToken = token;
+    this._refreshToken = token;
   }
 
   clearTokens(): void {
-    this.accessToken = null;
-    this.refreshToken = null;
+    this._accessToken = null;
+    this._refreshToken = null;
+    this._cookieAuthMode = false;
   }
 
-  getClient(): AxiosInstance {
-    return this.client;
+  setImpersonationToken(token: string | null): void {
+    if (token === null) {
+      this._impersonationToken = null;
+    } else {
+      this._impersonationToken = token;
+    }
+  }
+
+  getClient(): HttpClient {
+    return this._httpClient;
+  }
+
+  private _impersonationToken: string | null = null;
+
+  getImpersonationToken(): string | null {
+    return this._impersonationToken;
+  }
+}
+
+/**
+ * Internal HTTP client that implements HttpClient using fetch.
+ * Keeps a reference to ApiClient for auth state and header building.
+ */
+class InternalHttpClient implements HttpClient {
+  defaults: { baseURL: string };
+  _apiClient: ApiClient;
+
+  constructor(apiClient: ApiClient) {
+    this._apiClient = apiClient;
+    this.defaults = { baseURL: apiClient.baseURL };
+  }
+
+  async get<T = unknown>(url: string, config?: RequestConfig): Promise<ApiResponse<T>> {
+    return this._request<T>(url, 'GET', undefined, config);
+  }
+
+  async head<T = unknown>(url: string, config?: RequestConfig): Promise<ApiResponse<T>> {
+    return this._request<T>(url, 'HEAD', undefined, config);
+  }
+
+  async post<T = unknown>(url: string, data?: unknown, config?: RequestConfig): Promise<ApiResponse<T>> {
+    return this._request<T>(url, 'POST', data, config);
+  }
+
+  async put<T = unknown>(url: string, data?: unknown, config?: RequestConfig): Promise<ApiResponse<T>> {
+    return this._request<T>(url, 'PUT', data, config);
+  }
+
+  async patch<T = unknown>(url: string, data?: unknown, config?: RequestConfig): Promise<ApiResponse<T>> {
+    return this._request<T>(url, 'PATCH', data, config);
+  }
+
+  async delete<T = unknown>(url: string, config?: RequestConfig): Promise<ApiResponse<T>> {
+    return this._request<T>(url, 'DELETE', undefined, config);
+  }
+
+  async _request<T>(
+    url: string,
+    method: string,
+    data?: unknown,
+    config?: RequestConfig,
+    isRetryAfterRefresh = false,
+    networkRetryCount = 0,
+  ): Promise<ApiResponse<T>> {
+    const correlationId = crypto.randomUUID();
+    const startTime = performance.now();
+
+    // Build full URL
+    let fullUrl = url.startsWith('http')
+      ? url
+      : `${this._apiClient.baseURL}/${url}`.replace(/([^:])\/+/g, '$1/');
+
+    // Append query params
+    if (config?.params) {
+      const searchParams = new URLSearchParams();
+      for (const [k, v] of Object.entries(config.params)) {
+        if (v !== undefined && v !== null) {
+          searchParams.append(k, String(v));
+        }
+      }
+      const qs = searchParams.toString();
+      if (qs) {
+        fullUrl += (fullUrl.includes('?') ? '&' : '?') + qs;
+      }
+    }
+
+    // Build headers (method-aware: CSRF for POST, Cache-Control for GET;
+    // URL-aware: skip Authorization for anonymous endpoints like /auth/login/).
+    const baseHeaders = this._apiClient._buildHeaders(method, url);
+    const headers = new Headers({
+      ...baseHeaders,
+      'X-Correlation-ID': correlationId,
+      ...(config?.headers || {}),
+    });
+
+    // Don't set Content-Type for FormData (browser sets multipart boundary automatically)
+    if (data instanceof FormData) {
+      headers.delete('Content-Type');
+    }
+
+    // Timeout via AbortController
+    const timeout = config?.timeout ?? 30000;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeout);
+
+    const fetchInit: globalThis.RequestInit = {
+      method,
+      headers,
+      credentials: 'include',
+      signal: config?.signal ?? controller.signal,
+    };
+
+    // Body
+    if (data !== undefined && data !== null) {
+      fetchInit.body = data instanceof FormData ? data : JSON.stringify(data);
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(fullUrl, fetchInit);
+    } catch (err) {
+      clearTimeout(timeoutId);
+
+      // Timeout
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        const apiError: ApiError = {
+          error: {
+            code: 'TIMEOUT',
+            message: `Request timed out after ${timeout}ms`,
+            http_status: 0,
+            request_id: correlationId,
+            timestamp: new Date().toISOString(),
+          },
+        };
+        errorReportingService.reportError(apiError, { correlationId });
+        throw apiError;
+      }
+
+      // Network error — retry for safe methods (max 2 retries with backoff)
+      const isSafeMethod = ['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
+      if (isSafeMethod && networkRetryCount < 2) {
+        const delay = 1000 * (networkRetryCount + 1);
+        await new Promise((r) => setTimeout(r, delay));
+        return this._request<T>(url, method, data, config, isRetryAfterRefresh, networkRetryCount + 1);
+      }
+
+      // Non-retryable network error
+      const apiError: ApiError = {
+        error: {
+          code: 'NETWORK_ERROR',
+          message: err instanceof Error ? err.message : 'Network error',
+          http_status: 0,
+          request_id: correlationId,
+          timestamp: new Date().toISOString(),
+        },
+      };
+      errorReportingService.reportError(apiError, { correlationId });
+      throw apiError;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    // Measure API call duration
+    const duration = performance.now() - startTime;
+    const responseCorrelationId =
+      response.headers.get('x-correlation-id') ||
+      response.headers.get('x-request-id') ||
+      correlationId;
+    performanceMetricsService.measureAPICall(url, duration, responseCorrelationId);
+
+    // Phase 250.3.B.6 — RFC-8594 deprecation header interceptor.
+    // Inspect EVERY response (success AND error) so a 4xx on a
+    // deprecated endpoint still surfaces the admin toast. The
+    // interceptor early-returns when not configured, so this is
+    // zero-cost when unused.
+    try {
+      const { inspectResponse } = await import('./deprecationInterceptor');
+      inspectResponse(url, response.headers);
+    } catch {
+      // Interceptor is best-effort: a transient import failure must
+      // never break the underlying request.
+    }
+
+    // Success
+    if (response.ok) {
+      const responseData = await parseResponseBody<T>(response, config?.responseType);
+      return {
+        data: responseData,
+        status: response.status,
+        headers: headersToRecord(response.headers),
+      };
+    }
+
+    // Error: parse body
+    const errorBody = await response.json().catch(() => null);
+
+    // 401 — try refresh token (once)
+    if (response.status === 401 && !isRetryAfterRefresh) {
+      const retryResult = await this._apiClient._handleRefreshAndRetry<T>(url, method, data, config);
+      if (retryResult) return retryResult;
+    }
+
+    // Normalize and throw
+    const normalizedError = normalizeApiError(errorBody, response.status, responseCorrelationId);
+    const apiError: ApiError = { error: normalizedError };
+    errorReportingService.reportError(apiError, { correlationId: responseCorrelationId });
+    throw apiError;
   }
 }
 

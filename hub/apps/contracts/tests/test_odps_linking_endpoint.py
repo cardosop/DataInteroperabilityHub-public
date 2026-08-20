@@ -106,7 +106,6 @@ class ODPSLinkingEndpointIntegrationTest(ContractsAPITestBase):
         """Test linking with existing ODPS contract ID"""
         # Create ODPS contract manually with normalized hub_contract_json
         # This ensures it's normalized but not already linked
-        from hub.apps.contracts.models import ContractStatus, NormalizationStatus
 
         odps_contract = Contract.objects.create(
             tenant=self.tenant,
@@ -505,8 +504,8 @@ product:
             url, {"original_raw": odps_json, "original_format": "JSON"}, format="json"
         )
 
-        # Should handle unicode characters
-        self.assertIn(response.status_code, [status.HTTP_200_OK, status.HTTP_400_BAD_REQUEST])
+        # Unicode characters in product details are valid; linking should succeed
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
 
     def test_linking_endpoint_handles_special_characters(self):
         """Test that linking endpoint handles special characters correctly."""
@@ -533,8 +532,8 @@ product:
             url, {"original_raw": odps_json, "original_format": "JSON"}, format="json"
         )
 
-        # Should handle special characters
-        self.assertIn(response.status_code, [status.HTTP_200_OK, status.HTTP_400_BAD_REQUEST])
+        # Special characters in product details are valid; linking should succeed
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
 
     def test_linking_endpoint_handles_very_large_documents(self):
         """Test that linking endpoint handles very large documents correctly."""
@@ -562,16 +561,13 @@ product:
             url, {"original_raw": odps_json, "original_format": "JSON"}, format="json"
         )
 
-        # Should handle very large documents
-        # 500 can occur when document exceeds database index size limits
+        # Well-formed large documents must be accepted (200).  A 413
+        # (payload too large) is an acceptable server-side limit; a 400
+        # would indicate the payload is malformed, which it is not.
         self.assertIn(
             response.status_code,
-            [
-                status.HTTP_200_OK,
-                status.HTTP_400_BAD_REQUEST,
-                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-            ],
+            [status.HTTP_200_OK, status.HTTP_413_REQUEST_ENTITY_TOO_LARGE],
+            f"Large well-formed document must return 200 or 413, got {response.status_code}",
         )
 
     def test_linking_endpoint_handles_none_values(self):
@@ -599,8 +595,8 @@ product:
             url, {"original_raw": odps_json, "original_format": "JSON"}, format="json"
         )
 
-        # Should handle None values gracefully
-        self.assertIn(response.status_code, [status.HTTP_200_OK, status.HTTP_400_BAD_REQUEST])
+        # None description is valid (optional field); linking should succeed
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
 
     def test_linking_endpoint_handles_nested_structures(self):
         """Test that linking endpoint handles nested structures correctly."""
@@ -627,5 +623,5 @@ product:
             url, {"original_raw": odps_json, "original_format": "JSON"}, format="json"
         )
 
-        # Should handle nested structures
-        self.assertIn(response.status_code, [status.HTTP_200_OK, status.HTTP_400_BAD_REQUEST])
+        # Extra nested fields in product details are ignored; linking should succeed
+        self.assertEqual(response.status_code, status.HTTP_200_OK)

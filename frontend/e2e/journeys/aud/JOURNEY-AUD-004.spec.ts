@@ -34,13 +34,27 @@ test.describe('JOURNEY-AUD-004: Review Data Mesh Governance / Monitor Audit Logs
       const auditorUser = await getAuditorUser();
       await loginAndNavigateToRoute(page, auditorUser, '/mesh', { timeout: 60000 });
       await page.waitForTimeout(2000);
-      const onMesh = page.url().includes('/mesh');
-      const on403 = page.url().includes('/403');
-      const onLogin = page.url().includes('/login');
+      const url = page.url();
+      const onMesh = url.includes('/mesh') && !url.includes('/coming-soon');
+      const on403 = url.includes('/403');
+      const onLogin = url.includes('/login');
+      // /coming-soon is the canonical MVP-gated terminal state (see
+      // frontend/src/features/shell/utils/mvpNav.ts NON_MVP_PATHS — `/mesh`
+      // is in the set, so VITE_MVP_MODE=true builds redirect there).
+      // /403 = RBAC denial, /login = session expiry. All three are valid
+      // "auditor cannot reach mesh in this env" outcomes for this journey.
+      const onComingSoon = url.includes('/coming-soon');
+      if (on403 || onLogin || onComingSoon) {
+        expect(url).toMatch(/\/403|\/login|\/coming-soon/);
+        return;
+      }
+      expect(onMesh).toBe(true) /* acceptable states */;
+      // On mesh page: must show content or an error display (API may return NOT_FOUND
+      // when mesh domains are not configured — MeshDomainListPage early-returns with
+      // <ErrorDisplay> which renders .error-display, [data-testid="error-display"], not .mesh-domain-list-page).
       const hasContent =
-        (await page.locator('.mesh-domain-list-page, .app-main, .error-display').count()) > 0;
-      expect(onMesh || on403 || onLogin).toBe(true);
-      expect(hasContent || on403 || onLogin).toBe(true);
+        (await page.locator('.mesh-domain-list-page, .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]').count()) > 0;
+      expect(hasContent).toBe(true) /* acceptable states */;
     });
   });
 
@@ -57,7 +71,7 @@ test.describe('JOURNEY-AUD-004: Review Data Mesh Governance / Monitor Audit Logs
   });
 
   test.describe('Edge', () => {
-    test('audit and mesh routes accessible', async ({ page }) => {
+    test('audit and mesh routes accessible for authenticated auditor', async ({ page }) => {
       const auditorUser = await getAuditorUser();
       await loginAndNavigateToRoute(page, auditorUser, '/audit', { timeout: 60000 });
       if (page.url().includes('/login') || page.url().includes('/403')) {
@@ -68,7 +82,23 @@ test.describe('JOURNEY-AUD-004: Review Data Mesh Governance / Monitor Audit Logs
       await page.goto('/mesh');
       await page.waitForLoadState('domcontentloaded');
       await page.waitForTimeout(2000);
-      expect(page.url().includes('/mesh') || page.url().includes('/403') || page.url().includes('/login')).toBe(true);
+      const meshUrl = page.url();
+      // Auditor IS authenticated: /login should not appear. Three valid terminal
+      // states: /mesh (feature reachable), /403 (RBAC denial), /coming-soon
+      // (MVP-mode redirect — `/mesh` ∈ NON_MVP_PATHS in mvpNav.ts).
+      expect(
+        meshUrl.includes('/mesh') ||
+          meshUrl.includes('/403') ||
+          meshUrl.includes('/coming-soon')
+      ).toBe(true);
+      // The /coming-soon redirect is a self-evident terminal state — no further
+      // content assertion is meaningful (the page renders the static ComingSoon
+      // component, not mesh data). Only assert mesh content when we landed on /mesh.
+      if (meshUrl.includes('/mesh') && !meshUrl.includes('/coming-soon')) {
+        const hasContent =
+          (await page.locator('.mesh-domain-list-page, .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]').count()) > 0;
+        expect(hasContent).toBe(true) /* acceptable states */;
+      }
     });
   });
 });

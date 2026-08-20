@@ -3,29 +3,40 @@ Webhook Service
 
 Service for webhook delivery with retry logic and authentication.
 """
+
 from __future__ import annotations
 
 import json
-import hmac
-import hashlib
-from typing import Any, Dict, Optional
-from django.utils import timezone
+import random
 from datetime import timedelta
-from django.db import transaction
+from typing import Any
+
 import structlog
-
 from django.conf import settings as django_settings
+from django.db import transaction
+from django.utils import timezone
 
-from .models import Webhook, WebhookDelivery, WebhookStatus, DeliveryStatus, WebhookEventType
-from .service_client import WebhookDeliveryClient
+from hub.apps.contracts.odps_errors import RecoveryStrategy
+
+from .models import (
+    DeliveryStatus,
+    Webhook,
+    WebhookDelivery,
+    WebhookEventType,
+    WebhookSigningKey,
+    WebhookStatus,
+)
 from .odps_webhook_errors import (
-    ODPSWebhookError,
     ODPSWebhookDeliveryError,
-    ODPSWebhookValidationError,
+    ODPSWebhookError,
     ODPSWebhookPayloadError,
+    ODPSWebhookValidationError,
 )
 from .odps_webhook_validators import validate_odps_webhook_payload
-from hub.apps.contracts.odps_errors import RecoveryStrategy
+from .metrics import emit_outbound_attempt, observe_signature_duration
+from .rate_limit import check_outbound_rate_limit, emit_rate_limit_block_metric
+from .service_client import WebhookDeliveryClient
+from .ssrf_guard import SSRFViolationError, is_safe_url, validate_webhook_url
 
 logger = structlog.get_logger(__name__)
 
@@ -35,15 +46,22 @@ class WebhookDeliveryService:
     Service for delivering webhooks with retry logic.
     """
 
-    DEFAULT_RETRY_INTERVALS = [1, 5, 30, 300, 1800]  # 1s, 5s, 30s, 5m, 30m
-    REQUEST_TIMEOUT = 30  # seconds (default when WEBHOOK_DELIVERY_TIMEOUT not set)
-
     @staticmethod
     def _get_request_timeout() -> int:
-        """Return configured webhook delivery timeout (for tests and production)."""
-        return getattr(
-            django_settings, "WEBHOOK_DELIVERY_TIMEOUT", WebhookDeliveryService.REQUEST_TIMEOUT
-        )
+        """Return configured webhook delivery timeout.
+
+        Checks WEBHOOK_REQUEST_TIMEOUT first, falls back to legacy
+        WEBHOOK_DELIVERY_TIMEOUT for backward compatibility.
+        """
+        timeout = getattr(django_settings, "WEBHOOK_REQUEST_TIMEOUT", None)
+        if timeout is not None:
+            return timeout
+        return getattr(django_settings, "WEBHOOK_DELIVERY_TIMEOUT", 30)
+
+    @staticmethod
+    def _get_retry_intervals() -> list[int]:
+        """Return configured webhook retry intervals."""
+        return getattr(django_settings, "WEBHOOK_RETRY_INTERVALS", [1, 5, 30, 300, 1800])
 
     @staticmethod
     def trigger_webhook(
@@ -51,7 +69,7 @@ class WebhookDeliveryService:
         event_type: str,
         resource_type: str,
         resource_id: str,
-        event_data: Dict[str, Any]
+        event_data: dict[str, Any],
     ) -> int:
         """
         Trigger webhook delivery for matching subscriptions.
@@ -67,11 +85,9 @@ class WebhookDeliveryService:
             Number of webhooks triggered
         """
         # Find active webhooks for this event type
-        # For JSONField arrays, __contains checks if the array contains the value (not a list)
-        webhooks = Webhook.objects.filter(
-            tenant_id=tenant_id,
-            status=WebhookStatus.ACTIVE,
-            event_types__contains=event_type
+        # select_related("tenant") avoids N+1 queries when accessing webhook.tenant
+        webhooks = Webhook.objects.select_related("tenant").filter(
+            tenant_id=tenant_id, status=WebhookStatus.ACTIVE, event_types__contains=event_type
         )
 
         count = 0
@@ -81,16 +97,11 @@ class WebhookDeliveryService:
                 event_type,
                 resource_type,
                 resource_id,
-                event_data
+                event_data,
             )
             count += 1
 
-        logger.info(
-            "webhooks_triggered",
-            tenant_id=tenant_id,
-            event_type=event_type,
-            count=count
-        )
+        logger.info("webhooks_triggered", tenant_id=tenant_id, event_type=event_type, count=count)
 
         return count
 
@@ -100,7 +111,7 @@ class WebhookDeliveryService:
         event_type: str,
         resource_type: str,
         resource_id: str,
-        event_data: Dict[str, Any]
+        event_data: dict[str, Any],
     ):
         """
         Create and deliver a webhook with validation and error handling.
@@ -144,8 +155,16 @@ class WebhookDeliveryService:
             "resource_type": resource_type,
             "resource_id": resource_id,
             "timestamp": timezone.now().isoformat(),
-            "data": event_data
+            "data": event_data,
         }
+
+        # Promote event_id / id from event_data to top-level
+        # ``event_id`` so the idempotency guard
+        # (payload__event_id lookup) can match them.  Always
+        # normalise to ``event_id`` for query consistency.
+        _eid = event_data.get("event_id") or event_data.get("id")
+        if _eid:
+            payload["event_id"] = _eid
 
         # Validate payload for ODPS events
         if WebhookEventType.is_odps_event_type(event_type):
@@ -167,7 +186,6 @@ class WebhookDeliveryService:
                 )
                 raise
 
-
         # Validate payload for virtualization events
         # Note: Virtualization events use the same payload structure as other events
         # No special validation needed beyond standard webhook payload validation
@@ -180,7 +198,7 @@ class WebhookDeliveryService:
             payload_json = json.dumps(payload, sort_keys=True)
         except (TypeError, ValueError) as e:
             raise ODPSWebhookPayloadError(
-                message=f"Failed to serialize webhook payload: {str(e)}",
+                message=f"Failed to serialize webhook payload: {e!s}",
                 error_code=ODPSWebhookPayloadError.ERROR_CODE_INVALID_PAYLOAD_STRUCTURE,
                 user_message="Webhook payload cannot be serialized to JSON",
                 tenant_id=str(webhook.tenant_id),
@@ -189,12 +207,93 @@ class WebhookDeliveryService:
                 cause=e,
             )
 
+        # ── Outbound rate limiting (REQ-WH-RL-002) ──────────────────
+        # Check tenant's per-minute budget BEFORE creating the delivery row.
+        allowed, observed_count, minute_bucket = check_outbound_rate_limit(webhook.tenant)
+
+        if not allowed:
+            # Persist the blocked delivery with RATE_LIMITED status so
+            # the tenant can see it in their delivery log.  Do NOT
+            # dispatch the HTTP request.
+            delivery = WebhookDelivery.objects.create(
+                webhook=webhook,
+                event_type=event_type,
+                payload=payload,
+                signature="",
+                status=DeliveryStatus.RATE_LIMITED,
+                attempt_number=0,
+                error_message=(
+                    f"Rate limit exceeded: {observed_count} requests in "
+                    f"minute bucket {minute_bucket} "
+                    f"(limit: {webhook.tenant.webhook_outbound_rate_limit_per_minute})"
+                )[:500],
+            )
+
+            # Emit audit event (REQ-WH-RL-004)
+            try:
+                from hub.apps.audit.utils import create_audit_event
+
+                create_audit_event(
+                    resource_type="WEBHOOK",
+                    action="WEBHOOK_RATE_LIMIT_EXCEEDED",
+                    tenant=webhook.tenant,
+                    resource_id=str(webhook.id),
+                    details={
+                        "tenant_id": str(webhook.tenant_id),
+                        "webhook_id": str(webhook.id),
+                        "delivery_id": str(delivery.id),
+                        "event_type": event_type,
+                        "observed_count": observed_count,
+                        "minute_bucket": minute_bucket,
+                        "limit": webhook.tenant.webhook_outbound_rate_limit_per_minute,
+                    },
+                )
+            except Exception:
+                logger.warning(
+                    "webhook_rate_limit_audit_failed",
+                    delivery_id=str(delivery.id),
+                    exc_info=True,
+                )
+
+            # Increment Prometheus counter (REQ-WH-RL-005)
+            emit_rate_limit_block_metric(
+                tenant_id=str(webhook.tenant_id),
+                webhook_id=str(webhook.id),
+                event_type=event_type,
+            )
+            # Emit outbound attempt metric (Phase 233.6)
+            emit_outbound_attempt(
+                tenant_id=str(webhook.tenant_id),
+                webhook_id=str(webhook.id),
+                event_type=event_type,
+                outcome="rate_limited",
+            )
+
+            logger.warning(
+                "webhook_rate_limited",
+                tenant_id=str(webhook.tenant_id),
+                webhook_id=str(webhook.id),
+                event_type=event_type,
+                observed_count=observed_count,
+                minute_bucket=minute_bucket,
+            )
+            return
+
+        # ── Signing key selection ────────────────────────────────────
+        # Prefer the v2 signing key (WebhookSigningKey). Fall back to
+        # the legacy webhook.secret column when no active key exists
+        # (pre-backfill tenants).
+        signing_key = WebhookSigningKey.active_for(webhook)
+
         # Generate signature
         try:
-            signature = webhook.generate_signature(payload_json)
+            if signing_key is not None:
+                signature = signing_key.generate_signature(payload_json)
+            else:
+                signature = webhook.generate_signature(payload_json)
         except Exception as e:
             raise ODPSWebhookError(
-                message=f"Failed to generate webhook signature: {str(e)}",
+                message=f"Failed to generate webhook signature: {e!s}",
                 error_code=ODPSWebhookError.ERROR_CODE_WEBHOOK_UNKNOWN,
                 user_message="Failed to generate webhook signature",
                 tenant_id=str(webhook.tenant_id),
@@ -203,19 +302,44 @@ class WebhookDeliveryService:
                 cause=e,
             )
 
-        # Create delivery record
+        # ── Idempotency check ────────────────────────────────────────
+        # Phase 93.7: skip if this exact event was already successfully
+        # delivered to this webhook.
+        event_id = payload.get("event_id") or payload.get("id")
+        if event_id:
+            already_delivered = WebhookDelivery.objects.filter(
+                webhook=webhook,
+                status=DeliveryStatus.SUCCESS,
+                payload__event_id=event_id,
+            ).exists()
+            if already_delivered:
+                logger.info(
+                    "webhook_delivery_skipped_duplicate",
+                    webhook_id=str(webhook.id),
+                    event_id=event_id,
+                )
+                emit_outbound_attempt(
+                    tenant_id=str(webhook.tenant_id),
+                    webhook_id=str(webhook.id),
+                    event_type=event_type,
+                    outcome="duplicate_skipped",
+                )
+                return
+
+        # ── Create delivery record ───────────────────────────────────
         try:
             delivery = WebhookDelivery.objects.create(
                 webhook=webhook,
                 event_type=event_type,
                 payload=payload,
                 signature=signature,
+                signing_key_uuid=signing_key.key_id if signing_key else None,
                 status=DeliveryStatus.PENDING,
-                attempt_number=0
+                attempt_number=0,
             )
         except Exception as e:
             raise ODPSWebhookError(
-                message=f"Failed to create webhook delivery record: {str(e)}",
+                message=f"Failed to create webhook delivery record: {e!s}",
                 error_code=ODPSWebhookError.ERROR_CODE_WEBHOOK_UNKNOWN,
                 user_message="Failed to create webhook delivery record",
                 tenant_id=str(webhook.tenant_id),
@@ -224,8 +348,29 @@ class WebhookDeliveryService:
                 cause=e,
             )
 
-        # Schedule delivery (async via job queue in production)
-        WebhookDeliveryService._attempt_delivery(delivery)
+        # Enqueue async delivery via RQ (13.6): decouples HTTP fan-out from
+        # the request thread.  In tests WEBHOOK_ASYNC_DELIVERY=False falls
+        # back to synchronous _attempt_delivery so existing test fixtures
+        # don't need Redis.
+        # Wrapped in on_commit so the delivery record is visible to the
+        # worker — prevents the task racing a still-uncommitted row.
+        from django.conf import settings as _s
+
+        # Emit outbound attempt metric — triggered (Phase 233.6)
+        emit_outbound_attempt(
+            tenant_id=str(webhook.tenant_id),
+            webhook_id=str(webhook.id),
+            event_type=event_type,
+            outcome="triggered",
+        )
+
+        if getattr(_s, "WEBHOOK_ASYNC_DELIVERY", True):
+            from hub.apps.webhooks import tasks as _wh_tasks
+
+            _did = str(delivery.id)
+            transaction.on_commit(lambda: _wh_tasks.deliver_webhook.delay(_did))
+        else:
+            WebhookDeliveryService._attempt_delivery(delivery)
 
     @staticmethod
     def _attempt_delivery(delivery: WebhookDelivery):
@@ -263,7 +408,7 @@ class WebhookDeliveryService:
             payload_json = json.dumps(delivery.payload, sort_keys=True)
         except (TypeError, ValueError) as e:
             error = ODPSWebhookPayloadError(
-                message=f"Failed to serialize delivery payload: {str(e)}",
+                message=f"Failed to serialize delivery payload: {e!s}",
                 error_code=ODPSWebhookPayloadError.ERROR_CODE_INVALID_PAYLOAD_STRUCTURE,
                 user_message="Failed to serialize webhook payload for delivery",
                 tenant_id=str(webhook.tenant_id),
@@ -280,7 +425,7 @@ class WebhookDeliveryService:
             "Content-Type": "application/json",
             "X-Webhook-Signature": delivery.signature,
             "X-Webhook-Event-Type": delivery.event_type,
-            "User-Agent": f"{getattr(django_settings, 'APP_NAME', 'Meshant').replace(' ', '')}/1.0"
+            "User-Agent": f"{getattr(django_settings, 'APP_NAME', 'Meshant').replace(' ', '')}/1.0",
         }
 
         # Use WebhookDeliveryClient for circuit breaker and retry logic
@@ -288,15 +433,83 @@ class WebhookDeliveryService:
             timeout=WebhookDeliveryService._get_request_timeout()
         )
 
+        # DNS-rebinding re-validation: check URL immediately before delivery so
+        # that a hostname that resolved to a public IP at registration time but
+        # has since been rebound to a private IP is caught before the request.
+        # Runs outside the httpx exception handler so the error is NOT
+        # double-wrapped as a generic network error.
+        if getattr(django_settings, "WEBHOOK_SSRF_ENABLED", True):
+            try:
+                validate_webhook_url(webhook.url, raise_as_validation_error=False)
+            except SSRFViolationError as ssrf_exc:
+                ssrf_error = ODPSWebhookDeliveryError(
+                    message=f"SSRF protection blocked delivery: {ssrf_exc}",
+                    error_code=ODPSWebhookDeliveryError.ERROR_CODE_NETWORK_ERROR,
+                    user_message=(
+                        "SSRF protection: webhook URL targets a "
+                        "private/reserved address and delivery was blocked."
+                    ),
+                    tenant_id=str(webhook.tenant_id),
+                    webhook_id=str(webhook.id),
+                    delivery_id=str(delivery.id),
+                    event_type=delivery.event_type,
+                    cause=ssrf_exc,
+                )
+                WebhookDeliveryService._handle_delivery_error(delivery, ssrf_error)
+                return
+
         try:
-            # Make HTTP request using service client
-            status_code, response_text = webhook_client.deliver_webhook(
+            # ── Phase 1: initial request without redirect following ──────
+            # Use deliver_webhook_with_response to get the full httpx
+            # Response (including headers) so we can inspect the Location
+            # header on a redirect for SSRF validation.
+            initial_response = webhook_client.deliver_webhook_with_response(
                 url=webhook.url,
                 data=payload_json,
-                headers=headers
+                headers=headers,
             )
+            status_code = initial_response.status_code
+            response_text = initial_response.text[:1000] if initial_response.text else ""
 
-            # Update delivery record
+            # ── Redirect SSRF guard ──────────────────────────────────────
+            # An attacker can register a public URL that returns 301/302 to
+            # a private address (AWS IMDS, RFC-1918, localhost).  Validate
+            # the Location header before following.
+            if status_code in (301, 302, 307, 308):
+                location = initial_response.headers.get("Location", "")
+
+                if getattr(django_settings, "WEBHOOK_SSRF_ENABLED", True):
+                    if location and not is_safe_url(location):
+                        ssrf_redirect_error = ODPSWebhookDeliveryError(
+                            message=(
+                                f"SSRF protection blocked redirect: "
+                                f"Location '{location}' targets a "
+                                f"private/reserved address."
+                            ),
+                            error_code=ODPSWebhookDeliveryError.ERROR_CODE_NETWORK_ERROR,
+                            user_message=(
+                                "SSRF protection: webhook redirect target "
+                                "is a private/reserved address and delivery "
+                                "was blocked."
+                            ),
+                            tenant_id=str(webhook.tenant_id),
+                            webhook_id=str(webhook.id),
+                            delivery_id=str(delivery.id),
+                            event_type=delivery.event_type,
+                        )
+                        WebhookDeliveryService._handle_delivery_error(delivery, ssrf_redirect_error)
+                        return
+
+                if location:
+                    # Follow the redirect to the validated public URL.
+                    status_code, response_text = webhook_client.deliver_webhook(
+                        url=location,
+                        data=payload_json,
+                        headers=headers,
+                    )
+                # else: no Location header — treat body as final response
+
+            # ── Standard response handling ───────────────────────────────
             delivery.http_status_code = status_code
             delivery.response_body = response_text
 
@@ -313,7 +526,13 @@ class WebhookDeliveryService:
                     delivery_id=str(delivery.id),
                     webhook_id=str(webhook.id),
                     event_type=delivery.event_type,
-                    status_code=status_code
+                    status_code=status_code,
+                )
+                emit_outbound_attempt(
+                    tenant_id=str(webhook.tenant_id),
+                    webhook_id=str(webhook.id),
+                    event_type=delivery.event_type,
+                    outcome="delivered_success",
                 )
             else:
                 # HTTP error - create structured error
@@ -330,7 +549,7 @@ class WebhookDeliveryService:
 
             if isinstance(e, httpx.TimeoutException):
                 error = ODPSWebhookDeliveryError(
-                    message=f"Webhook delivery timeout: {str(e)}",
+                    message=f"Webhook delivery timeout: {e!s}",
                     error_code=ODPSWebhookDeliveryError.ERROR_CODE_TIMEOUT,
                     user_message=f"Webhook delivery to '{webhook.url}' timed out after {WebhookDeliveryService._get_request_timeout()} seconds",
                     tenant_id=str(webhook.tenant_id),
@@ -342,9 +561,9 @@ class WebhookDeliveryService:
                 )
             elif isinstance(e, httpx.ConnectError):
                 error = ODPSWebhookDeliveryError(
-                    message=f"Webhook delivery connection error: {str(e)}",
+                    message=f"Webhook delivery connection error: {e!s}",
                     error_code=ODPSWebhookDeliveryError.ERROR_CODE_CONNECTION_ERROR,
-                    user_message=f"Failed to connect to webhook URL '{webhook.url}': {str(e)}",
+                    user_message=f"Failed to connect to webhook URL '{webhook.url}': {e!s}",
                     tenant_id=str(webhook.tenant_id),
                     webhook_id=str(webhook.id),
                     delivery_id=str(delivery.id),
@@ -362,9 +581,9 @@ class WebhookDeliveryService:
             else:
                 # Generic network error or unexpected error
                 error = ODPSWebhookDeliveryError(
-                    message=f"Webhook delivery error: {str(e)}",
+                    message=f"Webhook delivery error: {e!s}",
                     error_code=ODPSWebhookDeliveryError.ERROR_CODE_NETWORK_ERROR,
-                    user_message=f"Error when delivering webhook to '{webhook.url}': {str(e)}",
+                    user_message=f"Error when delivering webhook to '{webhook.url}': {e!s}",
                     tenant_id=str(webhook.tenant_id),
                     webhook_id=str(webhook.id),
                     delivery_id=str(delivery.id),
@@ -487,6 +706,12 @@ class WebhookDeliveryService:
             # Non-recoverable error - mark as failed
             delivery.status = DeliveryStatus.FAILED
             delivery.save()
+            emit_outbound_attempt(
+                tenant_id=str(delivery.webhook.tenant_id),
+                webhook_id=str(delivery.webhook.id),
+                event_type=delivery.event_type,
+                outcome="delivered_failed",
+            )
 
     @staticmethod
     def _schedule_retry(delivery: WebhookDelivery):
@@ -503,16 +728,25 @@ class WebhookDeliveryService:
                 "webhook_dead_letter",
                 delivery_id=str(delivery.id),
                 webhook_id=str(webhook.id),
-                attempts=delivery.attempt_number
+                attempts=delivery.attempt_number,
+            )
+            emit_outbound_attempt(
+                tenant_id=str(webhook.tenant_id),
+                webhook_id=str(webhook.id),
+                event_type=delivery.event_type,
+                outcome="delivered_dead_letter",
             )
             return
 
         # Calculate next retry time using current attempt_number (before incrementing)
-        retry_intervals = webhook.retry_intervals or WebhookDeliveryService.DEFAULT_RETRY_INTERVALS
+        retry_intervals = webhook.retry_intervals or WebhookDeliveryService._get_retry_intervals()
         attempt_index = min(delivery.attempt_number, len(retry_intervals) - 1)
-        retry_interval = retry_intervals[attempt_index]
+        base_interval = retry_intervals[attempt_index]
 
-        next_retry_at = timezone.now() + timedelta(seconds=retry_interval)
+        # Add ±25% jitter to prevent thundering herd
+        jittered_interval = base_interval * (0.75 + random.random() * 0.5)
+
+        next_retry_at = timezone.now() + timedelta(seconds=jittered_interval)
 
         # Update delivery (increment attempt_number after calculating interval)
         delivery.status = DeliveryStatus.FAILED
@@ -539,6 +773,9 @@ class WebhookDeliveryService:
         if delivery.status == DeliveryStatus.SUCCESS:
             return False  # Already succeeded
 
+        if delivery.status == DeliveryStatus.RATE_LIMITED:
+            return False  # Rate-limited deliveries are terminal — do not retry
+
         if delivery.status == DeliveryStatus.DEAD_LETTER:
             # Reset for retry
             delivery.status = DeliveryStatus.PENDING
@@ -562,10 +799,11 @@ class WebhookDeliveryService:
         """
         now = timezone.now()
 
-        # Get pending deliveries ready for retry
+        # Get pending deliveries ready for retry (RATE_LIMITED is terminal)
         pending_deliveries = WebhookDelivery.objects.filter(
-            status__in=[DeliveryStatus.PENDING, DeliveryStatus.FAILED],
-            next_retry_at__lte=now
+            status__in=[DeliveryStatus.PENDING, DeliveryStatus.FAILED], next_retry_at__lte=now
+        ).exclude(
+            status=DeliveryStatus.RATE_LIMITED,
         )[:limit]
 
         count = 0
@@ -581,7 +819,7 @@ class WebhookDeliveryService:
         event_type: str,
         resource_type: str,
         resource_id: str,
-        event_data: Dict[str, Any]
+        event_data: dict[str, Any],
     ) -> int:
         """
         Trigger webhook delivery for ODPS events with validation and error handling.
@@ -622,7 +860,7 @@ class WebhookDeliveryService:
             "resource_type": resource_type,
             "resource_id": resource_id,
             "timestamp": timezone.now().isoformat(),
-            "data": event_data
+            "data": event_data,
         }
 
         try:
@@ -646,7 +884,7 @@ class WebhookDeliveryService:
             event_type=event_type,
             resource_type=resource_type,
             resource_id=resource_id,
-            event_data=event_data
+            event_data=event_data,
         )
 
     @staticmethod
@@ -662,10 +900,7 @@ class WebhookDeliveryService:
         """
         return list(
             Webhook.filter_by_odps_events(
-                Webhook.objects.filter(
-                    tenant_id=tenant_id,
-                    status=WebhookStatus.ACTIVE
-                )
+                Webhook.objects.filter(tenant_id=tenant_id, status=WebhookStatus.ACTIVE)
             )
         )
 
@@ -683,11 +918,45 @@ class WebhookDeliveryService:
         """
         return list(
             Webhook.filter_by_event_type(
-                event_type,
-                Webhook.objects.filter(
-                    tenant_id=tenant_id,
-                    status=WebhookStatus.ACTIVE
-                )
+                event_type, Webhook.objects.filter(tenant_id=tenant_id, status=WebhookStatus.ACTIVE)
             )
         )
 
+    @staticmethod
+    def deliver_test_event(webhook: Webhook) -> WebhookDelivery | None:
+        """Deliver a synthetic test event to *webhook* (Phase 233.4).
+
+        The test event uses ``event_type="webhook.test"`` and a spec-shaped
+        payload so subscribers can verify their endpoint configuration
+        without waiting for a real business event.
+
+        Returns the created ``WebhookDelivery``, or ``None`` when the
+        webhook is inactive or rate-limited.
+        """
+        import uuid as _uuid
+
+        test_payload = {
+            "event_id": str(_uuid.uuid4()),
+            "event": "webhook.test",
+            "tenant_id": str(webhook.tenant_id),
+            "timestamp": timezone.now().isoformat(),
+            "message": "Test webhook delivery",
+        }
+
+        WebhookDeliveryService._deliver_webhook(
+            webhook=webhook,
+            event_type="webhook.test",
+            resource_type="WEBHOOK",
+            resource_id=str(webhook.id),
+            event_data=test_payload,
+        )
+
+        # Return the most recent delivery for this webhook + event_type.
+        return (
+            WebhookDelivery.objects.filter(
+                webhook=webhook,
+                event_type="webhook.test",
+            )
+            .order_by("-created_at")
+            .first()
+        )

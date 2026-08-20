@@ -4,12 +4,17 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../auth/store/authStore';
 import { getMyTenants, switchTenant } from '../../auth/services/tenantSwitchService';
 import type { TenantSummary } from '../../auth/types/tenantSwitch';
 import { normalizeError } from '../../../shared/utils/errorUtils';
 import { APP_NAME } from '../../../shared/constants/brand';
+import { NotificationBell } from '../../notifications/components/NotificationBell';
+import { useTheme } from '../../../shared/hooks/useTheme';
+import { isMvpModeEnabledFromEnv } from '../utils/mvpNav';
+import { useCapabilities } from '../../../shared/hooks/useCapabilities';
+import { useMobileSidebar } from './useMobileSidebar';
 import './Header.css';
 
 function getErrorMessage(err: unknown, fallback: string): string {
@@ -17,17 +22,22 @@ function getErrorMessage(err: unknown, fallback: string): string {
 }
 
 export function Header() {
+  const navigate = useNavigate();
   const { user, active_tenant_id, setActiveTenant, refreshUser, logout } = useAuthStore();
+  const { resolvedTheme, toggleTheme } = useTheme();
+  // 313.H.4 — the Subscription user-menu link is the paid billing app;
+  // hide it once capabilities resolve and billing is absent (core-only).
+  const { isCapabilityAvailable, isLoading: capabilitiesLoading } = useCapabilities();
+  const billingMenuVisible = capabilitiesLoading || isCapabilityAvailable('billing');
+  const { isOpen: sidebarOpen, toggle: toggleSidebar } = useMobileSidebar();
   const [showTenantSwitcher, setShowTenantSwitcher] = useState(false);
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
   const [tenantLoading, setTenantLoading] = useState(false);
   const [tenantSwitching, setTenantSwitching] = useState(false);
   const [tenantError, setTenantError] = useState<string | null>(null);
-  const [showNotifications, setShowNotifications] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const tenantSwitcherRef = useRef<HTMLDivElement>(null);
-  const notificationsRef = useRef<HTMLDivElement>(null);
 
   const effectiveTenantId = active_tenant_id || user?.tenant_id;
   const currentTenant = tenants.find((t) => t.id === effectiveTenantId);
@@ -47,11 +57,14 @@ export function Header() {
     }
   }, []);
 
+  // Load tenants eagerly on mount (not lazily on dropdown open) so the
+  // tenant name is available for the header display immediately — avoids
+  // showing the UUID on first render before the user opens the dropdown.
   useEffect(() => {
-    if (showTenantSwitcher && user) {
+    if (user && tenants.length === 0) {
       loadTenants();
     }
-  }, [showTenantSwitcher, user, loadTenants]);
+  }, [user, tenants.length, loadTenants]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -61,13 +74,9 @@ export function Header() {
       if (tenantSwitcherRef.current && !tenantSwitcherRef.current.contains(e.target as Node)) {
         setShowTenantSwitcher(false);
       }
-      if (notificationsRef.current && !notificationsRef.current.contains(e.target as Node)) {
-        setShowNotifications(false);
-      }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setShowNotifications(false);
         setShowUserMenu(false);
         setShowTenantSwitcher(false);
       }
@@ -105,22 +114,60 @@ export function Header() {
   };
 
   return (
-    <header className="app-header" role="banner">
+    // Phase 226.F1.b — data-testid added so specs use a stable hook
+    // (`getByTestId('app-header')`) rather than the fragile
+    // `.locator('.app-header')` lookup.
+    <header className="app-header" role="banner" data-testid="app-header">
       <div className="header-content">
         <div className="header-left">
+          {/* Phase 224.5 — mobile-only hamburger toggle for the sidebar overlay.
+              CSS hides it at ≥ tablet breakpoint. */}
+          <button
+            type="button"
+            className="sidebar-toggle"
+            onClick={toggleSidebar}
+            aria-label={sidebarOpen ? 'Close navigation' : 'Open navigation'}
+            aria-controls="app-sidebar"
+            aria-expanded={sidebarOpen}
+            data-testid="sidebar-toggle"
+          >
+            <span aria-hidden="true" className="sidebar-toggle__icon">
+              {sidebarOpen ? '✕' : '☰'}
+            </span>
+          </button>
           <Link to="/" className="app-title-link" aria-label={`${APP_NAME} — go to home`}>
+            <img src="/meshant-logo.png" alt="" className="header-logo" aria-hidden="true" />
             <h1 className="app-title">{APP_NAME}</h1>
           </Link>
         </div>
 
-        <div className="header-center">
-          <input
-            type="search"
-            placeholder="Search assets, contracts, datasets..."
-            className="global-search"
-            aria-label="Global search"
-          />
-        </div>
+        {/* Track A PR 3: hide the global search form entirely when MVP mode
+            is on. The /search page is gated, so a visible-but-non-functional
+            input would be more confusing than no input at all. The flag is
+            evaluated at build time (Vite inlines import.meta.env), so this
+            condition resolves to a constant for any given deploy. */}
+        {!isMvpModeEnabledFromEnv() && (
+          <div className="header-center">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const input = e.currentTarget.querySelector('input');
+                const q = input?.value.trim();
+                if (q) {
+                  navigate(`/search?q=${encodeURIComponent(q)}`);
+                  if (input) input.value = '';
+                }
+              }}
+            >
+              <input
+                type="search"
+                placeholder="Search assets, contracts, datasets..."
+                className="global-search"
+                aria-label="Global search"
+              />
+            </form>
+          </div>
+        )}
 
         <div className="header-right">
           {user && (
@@ -175,35 +222,19 @@ export function Header() {
               <span className="tenant-static" title={displayName}>{displayName}</span>
               )}
 
-              {/* Notifications — minimal placeholder until backend support */}
-              <div className="notifications-wrapper" ref={notificationsRef}>
-                <button
-                  type="button"
-                  className="notifications-button"
-                  onClick={() => setShowNotifications(!showNotifications)}
-                  aria-label="Notifications"
-                  aria-expanded={showNotifications}
-                  aria-haspopup="true"
-                >
-                  🔔
-                  <span className="notification-badge" aria-hidden="true">0</span>
-                </button>
-                {showNotifications && (
-                  <div
-                    className="notifications-dropdown"
-                    role="region"
-                    aria-label="Notifications"
-                    data-testid="notifications-dropdown"
-                  >
-                    <div className="notifications-empty">
-                      <p className="notifications-empty-title">No notifications yet</p>
-                      <p className="notifications-empty-message">
-                        Notifications will appear here when you have updates (e.g. access requests, DQ results).
-                      </p>
-                    </div>
-                  </div>
-                )}
-              </div>
+              {/* Phase 224.4 — theme toggle (sun / moon) */}
+              <button
+                type="button"
+                className="theme-toggle"
+                onClick={toggleTheme}
+                aria-label={resolvedTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+                title={resolvedTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              >
+                <span aria-hidden="true">{resolvedTheme === 'dark' ? '☀' : '🌙'}</span>
+              </button>
+
+              {/* Phase 223.1 — in-app notification bell */}
+              <NotificationBell />
 
               {/* User Menu */}
               <div className="user-menu" ref={userMenuRef}>
@@ -252,6 +283,20 @@ export function Header() {
                     >
                       Privacy & data
                     </Link>
+                    {/* Phase 224.4 — theme toggle mirrored into the user menu
+                        (acceptance criteria: "Toggle in user menu"). The
+                        header-bar toggle stays as a quick-access affordance. */}
+                    <button
+                      type="button"
+                      className="user-menu-item"
+                      onClick={() => {
+                        toggleTheme();
+                      }}
+                      role="menuitem"
+                      data-testid="user-menu-theme-toggle"
+                    >
+                      {resolvedTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+                    </button>
                     {(user.roles?.includes('TENANT_ADMIN') || user.roles?.includes('PLATFORM_ADMIN')) && (
                       <>
                         <Link
@@ -262,14 +307,16 @@ export function Header() {
                         >
                           Tenant settings
                         </Link>
-                        <Link
-                          to="/settings/subscription"
-                          className="user-menu-item"
-                          onClick={() => setShowUserMenu(false)}
-                          role="menuitem"
-                        >
-                          Subscription
-                        </Link>
+                        {billingMenuVisible && (
+                          <Link
+                            to="/settings/subscription"
+                            className="user-menu-item"
+                            onClick={() => setShowUserMenu(false)}
+                            role="menuitem"
+                          >
+                            Subscription
+                          </Link>
+                        )}
                         <Link
                           to="/settings/cost"
                           className="user-menu-item"

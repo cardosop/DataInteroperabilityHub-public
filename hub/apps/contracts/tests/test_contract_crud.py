@@ -5,20 +5,16 @@ Unit tests for contract CRUD operations.
 import json
 import uuid
 
-import pytest
 from rest_framework import status
 
 from hub.apps.contracts.models import (
     Contract,
     ContractStatus,
-    NormalizationStatus,
     OriginalFormat,
     OriginalSpecType,
 )
 from hub.apps.contracts.tests.test_base import ContractsAPITestBase
 from hub.apps.tenants.models import Tenant
-
-pytestmark = pytest.mark.django_db(transaction=True)
 
 
 class ContractCRUDTest(ContractsAPITestBase):
@@ -77,7 +73,6 @@ schema:
 
     def test_retrieve_contract(self):
         """Test retrieving a contract"""
-        self.client.force_authenticate(user=self.user)
 
         contract = Contract.objects.create(
             tenant=self.tenant,
@@ -99,17 +94,37 @@ schema:
         """Test updating a contract"""
         # Arrange
         # (client already authenticated in ContractsAPITestBase.setUp)
+        valid_odcs = json.dumps(
+            {
+                "apiVersion": "odcs.io/v3.0.2",
+                "kind": "DataContract",
+                "id": "test",
+                "name": "Test",
+                "version": "1.0.0",
+                "schema": {"fields": [{"name": "id", "type": "string"}]},
+            }
+        )
         contract = Contract.objects.create(
             tenant=self.tenant,
             status=ContractStatus.DRAFT,
             original_spec_type=OriginalSpecType.ODCS,
-            original_spec_version="3.0.0",
+            original_spec_version="3.0.2",
             original_format=OriginalFormat.JSON,
-            original_raw='{"id": "test", "name": "Test"}',
+            original_raw=valid_odcs,
             created_by=self.user,
         )
+        updated_odcs = json.dumps(
+            {
+                "apiVersion": "odcs.io/v3.0.2",
+                "kind": "DataContract",
+                "id": "test",
+                "name": "Updated Test",
+                "version": "1.0.0",
+                "schema": {"fields": [{"name": "id", "type": "string"}]},
+            }
+        )
         updated_data = {
-            "original_raw": '{"id": "test", "name": "Updated Test"}',
+            "original_raw": updated_odcs,
             "original_format": OriginalFormat.JSON,
         }
 
@@ -126,7 +141,14 @@ schema:
 
     def test_delete_contract(self):
         """Test deleting a contract (soft delete)"""
-        self.client.force_authenticate(user=self.user)
+        from hub.apps.users.models import Role, UserRole
+
+        admin_role, _ = Role.objects.get_or_create(
+            tenant=self.tenant,
+            name="TENANT_ADMIN",
+            defaults={"description": "Tenant administrator"},
+        )
+        UserRole.objects.get_or_create(user=self.user, role=admin_role)
 
         contract = Contract.objects.create(
             tenant=self.tenant,
@@ -140,18 +162,25 @@ schema:
 
         response = self.client.delete(f"/api/v1/contracts/{contract.id}/")
 
-        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_204_NO_CONTENT,
+            f"Expected 204, got {response.status_code}: {getattr(response, 'data', getattr(response, 'content', ''))}",
+        )
 
         contract.refresh_from_db()
         self.assertEqual(contract.status, ContractStatus.RETIRED)
 
     def test_list_contracts_tenant_scoped(self):
         """Test that users can only see contracts in their tenant"""
-        self.client.force_authenticate(user=self.user)
 
         # Create another tenant and contract
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-{_uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
         other_contract = Contract.objects.create(
             tenant=other_tenant,
@@ -196,14 +225,14 @@ schema:
 
         data = {"original_raw": json.dumps(contract_data), "original_format": OriginalFormat.JSON}
 
-        # Don't authenticate
+        # Clear authentication
+        self.client.force_authenticate(user=None)
         response = self.client.post("/api/v1/contracts/", data, format="json")
 
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_create_contract_missing_required_fields(self):
         """Test creating contract with missing required fields"""
-        self.client.force_authenticate(user=self.user)
 
         data = {
             "original_format": OriginalFormat.JSON
@@ -217,7 +246,6 @@ schema:
 
     def test_create_contract_invalid_format(self):
         """Test creating contract with invalid format"""
-        self.client.force_authenticate(user=self.user)
 
         contract_data = {"id": "test", "name": "Test"}
         import json
@@ -230,7 +258,6 @@ schema:
 
     def test_create_contract_invalid_json(self):
         """Test creating contract with invalid JSON"""
-        self.client.force_authenticate(user=self.user)
 
         data = {
             "original_raw": '{"id": invalid}',  # Invalid JSON
@@ -247,7 +274,6 @@ schema:
 
     def test_retrieve_contract_not_found(self):
         """Test retrieving non-existent contract"""
-        self.client.force_authenticate(user=self.user)
 
         fake_id = str(uuid.uuid4())
         response = self.client.get(f"/api/v1/contracts/{fake_id}/")
@@ -256,11 +282,14 @@ schema:
 
     def test_retrieve_contract_cross_tenant(self):
         """Test retrieving contract from different tenant"""
-        self.client.force_authenticate(user=self.user)
 
         # Create contract in different tenant
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-{_uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
         other_contract = Contract.objects.create(
             tenant=other_tenant,
@@ -288,14 +317,14 @@ schema:
             created_by=self.user,
         )
 
-        # Don't authenticate
+        # Clear authentication
+        self.client.force_authenticate(user=None)
         response = self.client.get(f"/api/v1/contracts/{contract.id}/")
 
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_update_contract_not_found(self):
         """Test updating non-existent contract"""
-        self.client.force_authenticate(user=self.user)
 
         fake_id = str(uuid.uuid4())
         updated_data = {
@@ -309,11 +338,14 @@ schema:
 
     def test_update_contract_cross_tenant(self):
         """Test updating contract from different tenant"""
-        self.client.force_authenticate(user=self.user)
 
         # Create contract in different tenant
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-{_uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
         other_contract = Contract.objects.create(
             tenant=other_tenant,
@@ -353,7 +385,8 @@ schema:
             "original_format": OriginalFormat.JSON,
         }
 
-        # Don't authenticate
+        # Clear authentication
+        self.client.force_authenticate(user=None)
         response = self.client.patch(
             f"/api/v1/contracts/{contract.id}/", updated_data, format="json"
         )
@@ -361,8 +394,7 @@ schema:
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_update_contract_with_put_method(self):
-        """Test updating contract with PUT method"""
-        self.client.force_authenticate(user=self.user)
+        """Full PUT update with a well-formed ODCS payload returns 200 OK and persists."""
 
         contract = Contract.objects.create(
             tenant=self.tenant,
@@ -374,19 +406,32 @@ schema:
             created_by=self.user,
         )
 
+        # Full replacement payload — valid ODCS v3.0.2 contract.
+        updated_raw = '{"apiVersion": "odcs.io/v3.0.2", "kind": "DataContract", "id": "test", "name": "Updated", "version": "1.0.0", "schema": {"fields": [{"name": "id", "type": "string"}]}}'
         updated_data = {
-            "original_raw": '{"id": "test", "name": "Updated"}',
+            "original_raw": updated_raw,
             "original_format": OriginalFormat.JSON,
+            "status": ContractStatus.DRAFT,
         }
 
         response = self.client.put(f"/api/v1/contracts/{contract.id}/", updated_data, format="json")
 
-        # PUT should work (may require all fields or handle partial)
-        self.assertIn(response.status_code, [status.HTTP_200_OK, status.HTTP_400_BAD_REQUEST])
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+            f"PUT update with valid ODCS payload must return 200, got {response.status_code}",
+        )
+        self.assertEqual(response.data["original_raw"], updated_raw)
+        # Verify the DB was actually updated.
+        contract.refresh_from_db()
+        self.assertEqual(
+            contract.original_raw,
+            updated_raw,
+            "DB original_raw must match the PUT payload after update",
+        )
 
     def test_update_contract_partial_update(self):
-        """Test partial update with PATCH (only status)"""
-        self.client.force_authenticate(user=self.user)
+        """Partial update with PATCH (only status) persists the change to the DB."""
 
         contract = Contract.objects.create(
             tenant=self.tenant,
@@ -405,12 +450,22 @@ schema:
             f"/api/v1/contracts/{contract.id}/", updated_data, format="json"
         )
 
-        # Should succeed with partial update
-        self.assertIn(response.status_code, [status.HTTP_200_OK, status.HTTP_400_BAD_REQUEST])
+        # PATCH with valid data must return 200 OK
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+            f"PATCH partial update must return 200, got {response.status_code}",
+        )
+        # Verify the status change was persisted to the database.
+        contract.refresh_from_db()
+        self.assertEqual(
+            contract.status,
+            ContractStatus.ACTIVE,
+            f"DB status must be ACTIVE after PATCH, got {contract.status}",
+        )
 
     def test_delete_contract_not_found(self):
         """Test deleting non-existent contract"""
-        self.client.force_authenticate(user=self.user)
 
         fake_id = str(uuid.uuid4())
         response = self.client.delete(f"/api/v1/contracts/{fake_id}/")
@@ -419,11 +474,14 @@ schema:
 
     def test_delete_contract_cross_tenant(self):
         """Test deleting contract from different tenant"""
-        self.client.force_authenticate(user=self.user)
 
         # Create contract in different tenant
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-{_uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
         other_contract = Contract.objects.create(
             tenant=other_tenant,
@@ -451,21 +509,22 @@ schema:
             created_by=self.user,
         )
 
-        # Don't authenticate
+        # Clear authentication
+        self.client.force_authenticate(user=None)
         response = self.client.delete(f"/api/v1/contracts/{contract.id}/")
 
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_list_contracts_unauthenticated(self):
         """Test listing contracts requires authentication"""
-        # Don't authenticate
+        # Clear authentication
+        self.client.force_authenticate(user=None)
         response = self.client.get("/api/v1/contracts/")
 
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_list_contracts_pagination(self):
         """Test listing contracts with pagination"""
-        self.client.force_authenticate(user=self.user)
 
         # Create multiple contracts
         for i in range(25):
@@ -488,7 +547,6 @@ schema:
 
     def test_list_contracts_filtering_by_status(self):
         """Test listing contracts with status filter"""
-        self.client.force_authenticate(user=self.user)
 
         # Create contracts with different statuses
         Contract.objects.create(
@@ -521,7 +579,6 @@ schema:
 
     def test_list_contracts_empty_result(self):
         """Test listing contracts when no contracts exist"""
-        self.client.force_authenticate(user=self.user)
 
         response = self.client.get("/api/v1/contracts/")
 
@@ -531,12 +588,16 @@ schema:
 
     def test_create_contract_with_odps_spec_type(self):
         """Test creating contract with ODPS spec type"""
-        self.client.force_authenticate(user=self.user)
 
         contract_data = {
             "schema": "https://opendataproducts.org/schema/v4.1",
             "version": "4.1",
-            "product": {"details": {"en": {"productID": "test", "name": "Test Product"}}},
+            "product": {
+                "details": {
+                    "en": {"productID": "test", "name": "Test Product", "description": "A test"}
+                },
+                "dataSchema": {"fields": [{"name": "id", "type": "string"}]},
+            },
         }
 
         import json
@@ -555,8 +616,6 @@ schema:
     def test_create_contract_with_asset_id(self):
         """Test creating contract with asset_id"""
         from hub.apps.assets.models import Asset, AssetStatus
-
-        self.client.force_authenticate(user=self.user)
 
         asset = Asset.objects.create(
             tenant=self.tenant, key="test-asset", name="Test Asset", status=AssetStatus.DRAFT
@@ -583,7 +642,6 @@ schema:
 
     def test_create_contract_with_invalid_asset_id(self):
         """Test creating contract with non-existent asset_id"""
-        self.client.force_authenticate(user=self.user)
 
         contract_data = {
             "id": "test-contract",
@@ -608,7 +666,6 @@ schema:
 
     def test_retrieve_contract_invalid_id_format(self):
         """Test retrieving contract with invalid ID format"""
-        self.client.force_authenticate(user=self.user)
 
         response = self.client.get("/api/v1/contracts/invalid-id-format/")
 

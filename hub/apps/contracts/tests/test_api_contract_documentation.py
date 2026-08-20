@@ -46,7 +46,7 @@ class APIContractDocumentationTest(ContractsAPITestBase):
 
         if response.status_code == status.HTTP_200_OK:
             try:
-                schema = json.loads(response.content)
+                schema = response.data
                 self.assertIsInstance(schema, dict, "Schema should be a dictionary")
                 self.assertIn("openapi", schema, "Schema should include openapi version")
                 self.assertIn("info", schema, "Schema should include info")
@@ -59,7 +59,7 @@ class APIContractDocumentationTest(ContractsAPITestBase):
         response = self.client.get("/api/v1/openapi.json")
 
         if response.status_code == status.HTTP_200_OK:
-            schema = json.loads(response.content)
+            schema = response.data
             paths = schema.get("paths", {})
 
             # Check for ODPS-related endpoints
@@ -95,11 +95,10 @@ class APIContractDocumentationTest(ContractsAPITestBase):
         response = self.client.get("/api/v1/openapi.json")
 
         if response.status_code == status.HTTP_200_OK:
-            schema = json.loads(response.content)
+            schema = response.data
             paths = schema.get("paths", {})
 
             # Check if any path has examples
-            has_examples = False
             for path_data in paths.values():
                 for method_data in path_data.values():
                     if isinstance(method_data, dict):
@@ -110,7 +109,6 @@ class APIContractDocumentationTest(ContractsAPITestBase):
                                     "example" in content_type_data
                                     or "examples" in content_type_data
                                 ):
-                                    has_examples = True
                                     break
                         if "responses" in method_data:
                             for response_data in method_data["responses"].values():
@@ -120,7 +118,6 @@ class APIContractDocumentationTest(ContractsAPITestBase):
                                         "example" in content_type_data
                                         or "examples" in content_type_data
                                     ):
-                                        has_examples = True
                                         break
 
             # Examples may or may not be present - this is informational
@@ -131,11 +128,10 @@ class APIContractDocumentationTest(ContractsAPITestBase):
         response = self.client.get("/api/v1/openapi.json")
 
         if response.status_code == status.HTTP_200_OK:
-            schema = json.loads(response.content)
+            schema = response.data
             paths = schema.get("paths", {})
 
             # Check if error responses (4xx, 5xx) are documented
-            has_error_responses = False
             for path_data in paths.values():
                 for method_data in path_data.values():
                     if isinstance(method_data, dict) and "responses" in method_data:
@@ -151,7 +147,6 @@ class APIContractDocumentationTest(ContractsAPITestBase):
                             or (isinstance(code, int) and (400 <= code < 600))
                         ]
                         if error_codes:
-                            has_error_responses = True
                             break
 
             # Error responses may or may not be documented - this is informational
@@ -162,7 +157,7 @@ class APIContractDocumentationTest(ContractsAPITestBase):
         response = self.client.get("/api/v1/openapi.json")
 
         if response.status_code == status.HTTP_200_OK:
-            schema = json.loads(response.content)
+            schema = response.data
             info = schema.get("info", {})
 
             # Info section should exist
@@ -176,7 +171,7 @@ class APIContractDocumentationTest(ContractsAPITestBase):
         response = self.client.get("/api/v1/openapi.json")
 
         if response.status_code == status.HTTP_200_OK:
-            schema = json.loads(response.content)
+            schema = response.data
             paths = schema.get("paths", {})
 
             # Paths section should exist and be a dictionary
@@ -189,7 +184,7 @@ class APIContractDocumentationTest(ContractsAPITestBase):
         response = self.client.get("/api/v1/openapi.json")
 
         if response.status_code == status.HTTP_200_OK:
-            schema = json.loads(response.content)
+            schema = response.data
             paths = schema.get("paths", {})
 
             # Check if paths have HTTP methods (get, post, put, patch, delete)
@@ -213,7 +208,7 @@ class APIContractDocumentationTest(ContractsAPITestBase):
         response = self.client.get("/api/v1/openapi.json")
 
         if response.status_code == status.HTTP_200_OK:
-            schema = json.loads(response.content)
+            schema = response.data
             paths = schema.get("paths", {})
 
             # Check if responses have status codes
@@ -238,7 +233,7 @@ class APIContractDocumentationTest(ContractsAPITestBase):
         response = self.client.get("/api/v1/openapi.json")
 
         if response.status_code == status.HTTP_200_OK:
-            schema = json.loads(response.content)
+            schema = response.data
             # Components section is optional but recommended
             if "components" in schema:
                 components = schema["components"]
@@ -260,7 +255,7 @@ class APIContractDocumentationTest(ContractsAPITestBase):
         response = self.client.get("/api/v1/openapi.json")
 
         if response.status_code == status.HTTP_200_OK:
-            schema = json.loads(response.content)
+            schema = response.data
             openapi_version = schema.get("openapi", "")
 
             # Should be a valid OpenAPI version (e.g., 3.0.0, 3.0.1, 3.1.0)
@@ -276,7 +271,7 @@ class APIContractDocumentationTest(ContractsAPITestBase):
         response = self.client.get("/api/v1/openapi.json")
 
         if response.status_code == status.HTTP_200_OK:
-            schema = json.loads(response.content)
+            schema = response.data
 
             # Verify schema structure is consistent
             self.assertIsInstance(schema, dict, "Schema should be a dictionary")

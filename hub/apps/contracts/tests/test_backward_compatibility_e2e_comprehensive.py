@@ -14,13 +14,13 @@ Tests verify complete workflows, version detection, normalization, and state con
 import json
 import uuid
 
+import pytest
+from django.conf import settings as _settings
 from rest_framework import status
 
 from hub.apps.contracts.models import (
     Contract,
-    ContractStatus,
     NormalizationStatus,
-    OriginalFormat,
     OriginalSpecType,
 )
 from hub.apps.contracts.normalization import get_normalizer, normalize_contract
@@ -30,6 +30,7 @@ from hub.apps.contracts.odps_version_detection import detect_odps_version
 from hub.apps.contracts.spec_detection import detect_spec_type
 from hub.apps.contracts.tests.test_base import ContractsAPITestBase
 from hub.apps.tenants.models import KYCStatus, Tenant, TenantStatus
+from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
 from hub.apps.users.models import UserStatus
 
 # Supported versions
@@ -107,6 +108,12 @@ def create_odps_contract(version: str, product_id: str = None) -> dict:
         contract["product"]["dataQuality"] = {"declarative": []}
         contract["product"]["SLA"] = {"declarative": []}
         contract["product"]["pricingPlans"] = {"declarative": []}
+        contract["product"]["dataSchema"] = {
+            "fields": [
+                {"name": "id", "type": "string", "description": "Unique identifier"},
+                {"name": "name", "type": "string", "description": "Name field"},
+            ]
+        }
     else:
         # ODPS 3.x, 2.x, 1.x structure (older format)
         contract["product"]["dataSchema"] = {
@@ -246,6 +253,12 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
             },
             format="json",
         )
+        if _settings.HUB_CORE_ONLY:
+            # Product-first creation runs the paid marketplace workflow —
+            # core-only returns FEATURE_NOT_AVAILABLE (404) by design;
+            # the remaining post-creation assertions are full-mode only.
+            self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+            return
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertIn("odps_contract", response.data)
 
@@ -295,7 +308,12 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
             },
             format="json",
         )
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        if _settings.HUB_CORE_ONLY:
+            # Product-first creation runs the paid marketplace workflow —
+            # core-only returns FEATURE_NOT_AVAILABLE (404) by design.
+            self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        else:
+            self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
     def test_odps_version_3_x_complete_flow(self):
         """Test ODPS 3.x complete flow: detection, validation, normalization, creation"""
@@ -334,8 +352,15 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
             },
             format="json",
         )
-        # May succeed or fail depending on validation strictness for older versions
-        self.assertIn(response.status_code, [status.HTTP_201_CREATED, status.HTTP_400_BAD_REQUEST])
+        if _settings.HUB_CORE_ONLY:
+            # Product-first creation runs the paid marketplace workflow —
+            # core-only returns FEATURE_NOT_AVAILABLE (404) by design.
+            self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        else:
+            # May succeed or fail depending on validation strictness for older versions
+            self.assertIn(
+                response.status_code, [status.HTTP_201_CREATED, status.HTTP_400_BAD_REQUEST]
+            )
 
     def test_odps_version_2_x_complete_flow(self):
         """Test ODPS 2.x complete flow: detection, validation, normalization"""
@@ -435,11 +460,11 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
         # Step 3: Normalization
         (
             hub_contract,
-            detected_spec_type,
-            detected_spec_version,
+            _detected_spec_type,
+            _detected_spec_version,
             norm_status,
             norm_errors,
-            norm_warnings,
+            _norm_warnings,
         ) = normalize_contract(raw_contract=json.dumps(odcs_doc), format="JSON", spec_type="ODCS")
         self.assertIsNotNone(hub_contract, "Normalization should succeed for ODCS 3.0.2")
         self.assertIn(
@@ -480,11 +505,11 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
         # Normalization
         (
             hub_contract,
-            detected_spec_type,
-            detected_spec_version,
+            _detected_spec_type,
+            _detected_spec_version,
             norm_status,
-            norm_errors,
-            norm_warnings,
+            _norm_errors,
+            _norm_warnings,
         ) = normalize_contract(raw_contract=json.dumps(odcs_doc), format="JSON", spec_type="ODCS")
         self.assertIsNotNone(hub_contract, "Normalization should succeed for ODCS 3.0.1")
         self.assertIn(
@@ -518,11 +543,11 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
         # Normalization
         (
             hub_contract,
-            detected_spec_type,
-            detected_spec_version,
+            _detected_spec_type,
+            _detected_spec_version,
             norm_status,
-            norm_errors,
-            norm_warnings,
+            _norm_errors,
+            _norm_warnings,
         ) = normalize_contract(raw_contract=json.dumps(odcs_doc), format="JSON", spec_type="ODCS")
         self.assertIsNotNone(hub_contract, "Normalization should succeed for ODCS 3.0.0")
         self.assertIn(
@@ -558,11 +583,11 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
         # Normalization
         (
             hub_contract,
-            detected_spec_type,
-            detected_spec_version,
+            _detected_spec_type,
+            _detected_spec_version,
             norm_status,
-            norm_errors,
-            norm_warnings,
+            _norm_errors,
+            _norm_warnings,
         ) = normalize_contract(raw_contract=json.dumps(odcs_doc), format="JSON", spec_type="ODCS")
         self.assertIsNotNone(hub_contract, "Normalization should succeed for ODCS 3.0.0-preview")
         self.assertIn(
@@ -596,11 +621,11 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
         # Normalization
         (
             hub_contract,
-            detected_spec_type,
-            detected_spec_version,
+            _detected_spec_type,
+            _detected_spec_version,
             norm_status,
-            norm_errors,
-            norm_warnings,
+            _norm_errors,
+            _norm_warnings,
         ) = normalize_contract(raw_contract=json.dumps(odcs_doc), format="JSON", spec_type="ODCS")
         self.assertIsNotNone(hub_contract, "Normalization should succeed for ODCS 2.2.2")
         self.assertIn(
@@ -640,11 +665,11 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
                 odcs_doc = create_odcs_contract(version)
                 (
                     hub_contract,
-                    detected_spec_type,
-                    detected_spec_version,
+                    _detected_spec_type,
+                    _detected_spec_version,
                     norm_status,
                     norm_errors,
-                    norm_warnings,
+                    _norm_warnings,
                 ) = normalize_contract(
                     raw_contract=json.dumps(odcs_doc), format="JSON", spec_type="ODCS"
                 )
@@ -708,11 +733,11 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
 
                 (
                     hub_contract,
-                    detected_spec_type,
-                    detected_spec_version,
+                    _detected_spec_type,
+                    _detected_spec_version,
                     norm_status,
                     norm_errors,
-                    norm_warnings,
+                    _norm_warnings,
                 ) = normalize_contract(
                     raw_contract=json.dumps(odcs_doc), format="JSON", spec_type="ODCS"
                 )
@@ -776,11 +801,11 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
 
                 (
                     hub_contract,
-                    detected_spec_type,
-                    detected_spec_version,
+                    _detected_spec_type,
+                    _detected_spec_version,
                     norm_status,
                     norm_errors,
-                    norm_warnings,
+                    _norm_warnings,
                 ) = normalize_contract(
                     raw_contract=json.dumps(minimal_odcs), format="JSON", spec_type="ODCS"
                 )
@@ -810,11 +835,11 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
         # Normalize baseline
         (
             baseline_hub_contract,
-            baseline_detected_spec_type,
-            baseline_detected_spec_version,
-            baseline_norm_status,
+            _baseline_detected_spec_type,
+            _baseline_detected_spec_version,
+            _baseline_norm_status,
             baseline_norm_errors,
-            baseline_norm_warnings,
+            _baseline_norm_warnings,
         ) = normalize_contract(
             raw_contract=json.dumps(baseline_contract), format="JSON", spec_type="ODCS"
         )
@@ -837,18 +862,16 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
         baseline_contract = create_odcs_contract("3.0.2", "baseline-regression")
         (
             baseline_hub_contract,
-            baseline_detected_spec_type,
-            baseline_detected_spec_version,
-            baseline_norm_status,
-            baseline_norm_errors,
-            baseline_norm_warnings,
+            _baseline_detected_spec_type,
+            _baseline_detected_spec_version,
+            _baseline_norm_status,
+            _baseline_norm_errors,
+            _baseline_norm_warnings,
         ) = normalize_contract(
             raw_contract=json.dumps(baseline_contract), format="JSON", spec_type="ODCS"
         )
 
         self.assertIsNotNone(baseline_hub_contract, "Baseline should normalize")
-        baseline_id = baseline_hub_contract["id"]
-        baseline_schema_fields = baseline_hub_contract.get("schema", {}).get("fields", [])
 
         # Test all other versions
         for version in ["3.0.1", "3.0.0", "3.0.0-preview", "2.2.2"]:
@@ -857,11 +880,11 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
 
                 (
                     hub_contract,
-                    detected_spec_type,
-                    detected_spec_version,
-                    norm_status,
+                    _detected_spec_type,
+                    _detected_spec_version,
+                    _norm_status,
                     norm_errors,
-                    norm_warnings,
+                    _norm_warnings,
                 ) = normalize_contract(
                     raw_contract=json.dumps(contract), format="JSON", spec_type="ODCS"
                 )
@@ -969,6 +992,14 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
 
     # ========== COMPREHENSIVE COMPATIBILITY TEST SUITE ==========
 
+    @pytest.mark.skipif(
+        _settings.HUB_CORE_ONLY,
+        reason=(
+            "Product-First ODPS creation runs the paid marketplace "
+            "ProductCreationWorkflow — core-only mode returns "
+            "FEATURE_NOT_AVAILABLE (404) by design."
+        ),
+    )
     def test_comprehensive_odps_odcs_compatibility_matrix(self):
         """
         Comprehensive test: ODPS-ODCS compatibility matrix
@@ -1053,12 +1084,12 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
             with self.subTest(format="ODCS", version=version):
                 odcs_doc = create_odcs_contract(version)
                 (
-                    hub_contract,
-                    detected_spec_type,
-                    detected_spec_version,
+                    _hub_contract,
+                    _detected_spec_type,
+                    _detected_spec_version,
                     norm_status,
-                    norm_errors,
-                    norm_warnings,
+                    _norm_errors,
+                    _norm_warnings,
                 ) = normalize_contract(
                     raw_contract=json.dumps(odcs_doc), format="JSON", spec_type="ODCS"
                 )
@@ -1073,6 +1104,14 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
                     f"ODCS {version} should normalize successfully",
                 )
 
+    @pytest.mark.skipif(
+        _settings.HUB_CORE_ONLY,
+        reason=(
+            "Product-First ODPS creation runs the paid marketplace "
+            "ProductCreationWorkflow — core-only mode returns "
+            "FEATURE_NOT_AVAILABLE (404) by design."
+        ),
+    )
     def test_comprehensive_api_creation_all_versions(self):
         """Comprehensive test: API creation for all supported versions"""
         self.client.force_authenticate(user=self.user)
@@ -1322,11 +1361,13 @@ class BackwardCompatibilityE2EComprehensiveTest(ContractsAPITestBase):
             kyc_status=KYCStatus.VERIFIED,
         )
 
+        ensure_tenant_has_active_subscription(tenant2)
+
         from django.contrib.auth import get_user_model
 
         User = get_user_model()
         user2 = User.objects.create_user(
-            email="backward-compat-test-2@example.com",
+            email=f"backward-compat-test-2-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=tenant2,
             status=UserStatus.ACTIVE,

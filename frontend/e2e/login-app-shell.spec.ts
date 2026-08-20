@@ -15,9 +15,10 @@ import { clearAuthStorage, getTestUser, loginUser } from './fixtures/auth';
 import { E2E_APP_NAME } from './fixtures/brand';
 import { isBenignConsoleError } from './fixtures/console-utils';
 import { waitForLoadingComplete } from './fixtures/helpers';
+import { verifyViaApi } from './fixtures/verifyViaApi';
 
 test.describe('Login → Load App Shell (DoD-2.2)', () => {
-  test.setTimeout(120000); // 2 min: visible/slowMo + rate limiting
+  test.setTimeout(120000);
 
   test('user can login and app shell loads correctly', async ({ page }) => {
     page.on('console', (msg) => {
@@ -35,13 +36,36 @@ test.describe('Login → Load App Shell (DoD-2.2)', () => {
     // Step 2: Use loginUser fixture (handles rate limiting, retries, and navigation)
     await loginUser(page, testUser);
 
+    // If loginUser returned but the page is on /login (auth state destabilized
+    // after the stability check passed — e.g. async tryFetchUser returned 401),
+    // retry once with force-fresh login.
+    if (page.url().includes('/login')) {
+      await loginUser(page, testUser, { forceFreshLogin: true });
+    }
+
+    // Dual-channel login verification (PR 7a-ext2c — fourth adoption).
+    // loginUser succeeded at the UI level (form submit + redirect), but
+    // that only proves the client-side state transition. Hit /auth/me/
+    // directly to confirm the session is real server-side — catches the
+    // failure mode where the UI shows "logged in" but the token was
+    // actually rejected (e.g. the stale-bearer-on-login bug fa87ce28
+    // closed). Using a predicate that matches the expected email so a
+    // wrong-user session (e.g. cached from a prior run) also surfaces.
+    await verifyViaApi(
+      page,
+      '/api/v1/auth/me/',
+      (body: { email?: string }) =>
+        typeof body.email === 'string' &&
+        body.email.toLowerCase() === testUser.email.toLowerCase(),
+    );
+
     // Step 3: Wait for page to be fully loaded (after login)
     await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(2000); // Wait for React to render
     await waitForLoadingComplete(page, { timeout: 15000 });
 
     // Step 5: Verify App Shell is loaded
-    const header = page.locator('.app-header');
+    const header = page.locator('.app-header, [data-testid="app-header"]').first();
     await expect(header).toBeVisible({ timeout: 15000 });
     await expect(header.locator('.app-title')).toContainText(E2E_APP_NAME);
 
@@ -69,26 +93,23 @@ test.describe('Login → Load App Shell (DoD-2.2)', () => {
     expect(navCount).toBeGreaterThan(0);
 
     // Verify Main content area is visible
-    const mainContent = page.locator('.app-main');
+    const mainContent = page.locator('.app-main, [data-testid="app-main"]').first();
     await expect(mainContent).toBeVisible();
 
     // Step 6: Verify navigation works
     // Click on a navigation item (e.g., Home or first available)
     const homeLink = sidebar.locator('.nav-link').first();
-    if ((await homeLink.count()) > 0) {
-      await homeLink.click();
-      // Wait for navigation
-      await page.waitForTimeout(500);
-      // Verify we're still in the app shell
-      await expect(header).toBeVisible();
-      await expect(sidebar).toBeVisible();
-    }
+    await expect(homeLink).toBeVisible({ timeout: 5000 });
+    await homeLink.click();
+    // Wait for navigation
+    await page.waitForTimeout(500);
+    // Verify we're still in the app shell
+    await expect(header).toBeVisible();
+    await expect(sidebar).toBeVisible();
 
-    // Step 7: Verify tenant switcher is present (if user has tenant)
+    // Step 7: Verify tenant switcher is present (user always has a tenant after login)
     const tenantSwitcher = header.locator('.tenant-switcher');
-    if ((await tenantSwitcher.count()) > 0) {
-      await expect(tenantSwitcher).toBeVisible();
-    }
+    await expect(tenantSwitcher).toBeVisible({ timeout: 5000 });
 
     // Step 8: Verify logout is accessible via user menu
     // Logout button is inside user-menu-dropdown, so we need to open the menu first
@@ -103,7 +124,7 @@ test.describe('Login → Load App Shell (DoD-2.2)', () => {
   });
 
   test('app shell persists across navigation', async ({ page }) => {
-    test.setTimeout(60000); // 60 seconds
+    test.setTimeout(120000);
 
     // Login first
     const testUser = await getTestUser();
@@ -112,7 +133,7 @@ test.describe('Login → Load App Shell (DoD-2.2)', () => {
     // Wait for app shell to be fully loaded
     await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(2000); // Wait for React to render
-    await expect(page.locator('.app-header')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('.app-header, [data-testid="app-header"]').first()).toBeVisible({ timeout: 10000 });
     await expect(page.locator('.app-sidebar')).toBeVisible({ timeout: 10000 });
 
     // Navigate to different routes using sidebar links.
@@ -133,16 +154,16 @@ test.describe('Login → Load App Shell (DoD-2.2)', () => {
       await page.waitForTimeout(1000);
 
       // Navigation must have happened AND shell must still be visible
-      await expect(page.locator('.app-header')).toBeVisible({ timeout: 10000 });
+      await expect(page.locator('.app-header, [data-testid="app-header"]').first()).toBeVisible({ timeout: 10000 });
       await expect(page.locator('.app-sidebar')).toBeVisible({ timeout: 10000 });
-      await expect(page.locator('.app-main')).toBeVisible({ timeout: 10000 });
+      await expect(page.locator('.app-main, [data-testid="app-main"]').first()).toBeVisible({ timeout: 10000 });
     } else {
       // No nav links rendered at all — navigate via URL to a known protected route
       await page.goto('/assets', { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(1000);
-      await expect(page.locator('.app-header')).toBeVisible({ timeout: 10000 });
+      await expect(page.locator('.app-header, [data-testid="app-header"]').first()).toBeVisible({ timeout: 10000 });
       await expect(page.locator('.app-sidebar')).toBeVisible({ timeout: 10000 });
-      await expect(page.locator('.app-main')).toBeVisible({ timeout: 10000 });
+      await expect(page.locator('.app-main, [data-testid="app-main"]').first()).toBeVisible({ timeout: 10000 });
     }
   });
 
@@ -157,12 +178,12 @@ test.describe('Login → Load App Shell (DoD-2.2)', () => {
   });
 
   test('logout redirects to login and clears auth tokens', async ({ page }) => {
-    test.setTimeout(60000);
+    test.setTimeout(120000);
 
     // Login first
     const testUser = await getTestUser();
     await loginUser(page, testUser);
-    await expect(page.locator('.app-header')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('.app-header, [data-testid="app-header"]').first()).toBeVisible({ timeout: 15000 });
 
     // Confirm tokens are present before logout
     const tokenBefore = await page.evaluate(() => localStorage.getItem('access_token'));
@@ -195,8 +216,8 @@ test.describe('Login → Load App Shell (DoD-2.2)', () => {
     const isOnLanding =
       (new URL(postLogoutUrl).pathname === '/' || new URL(postLogoutUrl).pathname === '') &&
       (await page.locator('[data-testid="landing-page"], .landing-page, h1').count()) > 0;
-    const appShellGone = (await page.locator('.app-header').count()) === 0;
-    expect(isOnLogin || isOnLanding || appShellGone).toBe(true);
+    const appShellGone = (await page.locator('.app-header, [data-testid="app-header"]').first().count()) === 0;
+    expect(isOnLogin || isOnLanding || appShellGone).toBe(true) /* acceptable states */;
 
     // Tokens must be cleared from localStorage (already confirmed by waitForFunction above,
     // but assert all three keys for completeness)
@@ -209,7 +230,10 @@ test.describe('Login → Load App Shell (DoD-2.2)', () => {
     expect(tokenAfter.refresh).toBeNull();
     expect(tokenAfter.user).toBeNull();
 
-    // Protected route should now redirect back to login (session is gone)
+    // Protected route should now redirect back to login (session is gone).
+    // Wait for the SPA to settle after logout — calling page.goto immediately
+    // can race with React re-render/state updates and abort the navigation.
+    await page.waitForTimeout(1000);
     await page.goto('/assets', { waitUntil: 'domcontentloaded' });
     await page.waitForURL(/\/login/, { timeout: 10000 });
   });

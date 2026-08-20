@@ -5,6 +5,7 @@
 
 export const AccessRequestStatus = {
   PENDING: 'PENDING',
+  PENDING_NEXT_APPROVER: 'PENDING_NEXT_APPROVER',
   APPROVED: 'APPROVED',
   REJECTED: 'REJECTED',
   EXPIRED: 'EXPIRED',
@@ -33,6 +34,7 @@ export interface AccessRequest {
   rejection_reason: string | null;
   expires_at: string | null;
   access_granted_at: string | null;
+  order: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -52,4 +54,15 @@ export interface AccessRequestListFilters {
   status?: AccessRequestStatus;
   asset_id?: string;
   dataset_id?: string;
+}
+
+/** Phase 272.1 — comment on an access request. */
+export interface AccessRequestComment {
+  id: string;
+  access_request: string;
+  author: string | null;
+  author_email: string | null;
+  body: string;
+  created_at: string;
+  updated_at: string;
 }

@@ -12,17 +12,16 @@ All tests use real implementations (no mocks/stubs).
 MockTransport is used for endpoint verification (acceptable test utility).
 """
 
-from datetime import datetime, timedelta
+import contextlib
 
 import httpx
 import redis
 from django.conf import settings
-from django.test import TestCase, override_settings
+from django.test import TestCase
 
 from hub.apps.contracts.cli_client import DataContractCLIClient
 from hub.apps.core.resilience.circuit_breaker import (
     CircuitBreaker,
-    CircuitBreakerError,
     CircuitBreakerState,
 )
 
@@ -30,20 +29,19 @@ from hub.apps.core.resilience.circuit_breaker import (
 def get_real_redis_client_or_none():
     """Get real Redis client or return None if unavailable."""
     try:
-        redis_url = getattr(settings, "REDIS_URL", "redis://redis:6379/0")
+        redis_url = getattr(settings, "REDIS_URL", None) or "redis://redis-cache-test:6379/0"
         client = redis.from_url(
             redis_url, decode_responses=True, socket_connect_timeout=2, socket_timeout=2
         )
         client.ping()
         return client
-    except Exception:
+    except (redis.RedisError, ValueError, OSError):
         return None
 
 
 class TestDataContractCLIClientCircuitBreaker(TestCase):
     """Test circuit breaker integration with DataContract CLI Client."""
 
-    @override_settings(REDIS_URL="redis://redis:6379/0")
     def setUp(self):
         """Set up test fixtures."""
         self.redis_client = get_real_redis_client_or_none()
@@ -61,22 +59,36 @@ class TestDataContractCLIClientCircuitBreaker(TestCase):
                 self.redis_client.delete(*keys)
             # Explicitly reset circuit breaker to ensure clean state
             self.service_client._circuit_breaker.reset()
-        except Exception:
+        except redis.RedisError:
             pass
 
     def tearDown(self):
         """Clean up test fixtures."""
-        # Clean up circuit breaker state and reset
         try:
-            # Explicitly reset circuit breaker first
             self.service_client._circuit_breaker.reset()
-            # Then clean up Redis keys
             pattern = f"circuit_breaker:{self.service_name}:*"
             keys = self.redis_client.keys(pattern)
             if keys:
                 self.redis_client.delete(*keys)
-        except Exception:
+        except redis.RedisError:
             pass
+
+    def _make_mock_request(self, transport):
+        """Return a mock ``_make_request`` that routes HTTP calls through *transport*.
+
+        Extracted to eliminate ~11 identical inline definitions (Phase E).
+        """
+
+        def mock_make_request(endpoint, data, timeout=None, max_retries=2):
+            url = f"{self.service_client.base_url}{endpoint}"
+            with httpx.Client(transport=transport, base_url=self.service_client.base_url) as client:
+                response = client.post(
+                    url, json=data, timeout=timeout or self.service_client.timeout
+                )
+                response.raise_for_status()
+                return response.json()
+
+        return mock_make_request
 
     def test_circuit_breaker_initialized(self):
         """Test circuit breaker is initialized for DataContract CLI client."""
@@ -108,17 +120,7 @@ class TestDataContractCLIClientCircuitBreaker(TestCase):
 
         # Temporarily replace _make_request to use MockTransport
         original_make_request = self.service_client._make_request
-
-        def mock_make_request(endpoint, data, timeout=None, max_retries=2):
-            url = f"{self.service_client.base_url}{endpoint}"
-            with httpx.Client(transport=transport, base_url=self.service_client.base_url) as client:
-                response = client.post(
-                    url, json=data, timeout=timeout or self.service_client.timeout
-                )
-                response.raise_for_status()
-                return response.json()
-
-        self.service_client._make_request = mock_make_request
+        self.service_client._make_request = self._make_mock_request(transport)
 
         try:
             result = self.service_client.validate(
@@ -144,27 +146,15 @@ class TestDataContractCLIClientCircuitBreaker(TestCase):
 
         # Temporarily replace _make_request to use MockTransport
         original_make_request = self.service_client._make_request
-
-        def mock_make_request(endpoint, data, timeout=None, max_retries=2):
-            url = f"{self.service_client.base_url}{endpoint}"
-            with httpx.Client(transport=transport, base_url=self.service_client.base_url) as client:
-                response = client.post(
-                    url, json=data, timeout=timeout or self.service_client.timeout
-                )
-                response.raise_for_status()
-                return response.json()
-
-        self.service_client._make_request = mock_make_request
+        self.service_client._make_request = self._make_mock_request(transport)
 
         try:
             # Trigger failures to open circuit
-            for i in range(5):
-                try:
+            for _i in range(5):
+                with contextlib.suppress(Exception):
                     self.service_client.validate(
                         raw_contract=raw_contract, format="json", use_cache=False
                     )
-                except Exception:
-                    pass
 
             # Circuit should be open now
             self.assertEqual(
@@ -194,27 +184,15 @@ class TestDataContractCLIClientCircuitBreaker(TestCase):
 
         # Temporarily replace _make_request to use MockTransport
         original_make_request = self.service_client._make_request
-
-        def mock_make_request(endpoint, data, timeout=None, max_retries=2):
-            url = f"{self.service_client.base_url}{endpoint}"
-            with httpx.Client(transport=transport, base_url=self.service_client.base_url) as client:
-                response = client.post(
-                    url, json=data, timeout=timeout or self.service_client.timeout
-                )
-                response.raise_for_status()
-                return response.json()
-
-        self.service_client._make_request = mock_make_request
+        self.service_client._make_request = self._make_mock_request(transport)
 
         try:
             # Trigger failures to open circuit
-            for i in range(5):
-                try:
+            for _i in range(5):
+                with contextlib.suppress(Exception):
                     self.service_client.validate(
                         raw_contract=raw_contract, format="json", use_cache=False
                     )
-                except Exception:
-                    pass
 
             # Get fallback response
             result = self.service_client.validate(
@@ -243,24 +221,18 @@ class TestDataContractCLIClientCircuitBreaker(TestCase):
 
         transport = httpx.MockTransport(handler)
         original_make_request = self.service_client._make_request
-
-        def mock_make_request(endpoint, data, timeout=None, max_retries=2):
-            url = f"{self.service_client.base_url}{endpoint}"
-            with httpx.Client(transport=transport, base_url=self.service_client.base_url) as client:
-                response = client.post(
-                    url, json=data, timeout=timeout or self.service_client.timeout
-                )
-                response.raise_for_status()
-                return response.json()
-
-        self.service_client._make_request = mock_make_request
+        self.service_client._make_request = self._make_mock_request(transport)
 
         try:
             result = self.service_client.validate(
                 raw_contract=raw_contract, format="json", use_cache=False
             )
-            # Should handle empty contract gracefully
             self.assertIsNotNone(result)
+            self.assertEqual(
+                result["validation_status"],
+                "PASS",
+                "Empty contract sent to service must return PASS from mock",
+            )
         finally:
             self.service_client._make_request = original_make_request
 
@@ -277,26 +249,19 @@ class TestDataContractCLIClientCircuitBreaker(TestCase):
 
         transport = httpx.MockTransport(handler)
         original_make_request = self.service_client._make_request
-
-        def mock_make_request(endpoint, data, timeout=None, max_retries=2):
-            url = f"{self.service_client.base_url}{endpoint}"
-            with httpx.Client(transport=transport, base_url=self.service_client.base_url) as client:
-                response = client.post(
-                    url, json=data, timeout=timeout or self.service_client.timeout
-                )
-                if response.status_code >= 400:
-                    return response.json()
-                response.raise_for_status()
-                return response.json()
-
-        self.service_client._make_request = mock_make_request
+        self.service_client._make_request = self._make_mock_request(transport)
 
         try:
             result = self.service_client.validate(
                 raw_contract=raw_contract, format="json", use_cache=False
             )
-            # Should handle invalid JSON gracefully
+            # 400 from service → HTTPStatusError → circuit breaker fallback → ERROR.
             self.assertIsNotNone(result)
+            self.assertEqual(
+                result["validation_status"],
+                "ERROR",
+                "Invalid JSON must trigger circuit breaker fallback with validation_status='ERROR'",
+            )
         finally:
             self.service_client._make_request = original_make_request
 
@@ -313,24 +278,18 @@ class TestDataContractCLIClientCircuitBreaker(TestCase):
 
         transport = httpx.MockTransport(handler)
         original_make_request = self.service_client._make_request
-
-        def mock_make_request(endpoint, data, timeout=None, max_retries=2):
-            url = f"{self.service_client.base_url}{endpoint}"
-            with httpx.Client(transport=transport, base_url=self.service_client.base_url) as client:
-                response = client.post(
-                    url, json=data, timeout=timeout or self.service_client.timeout
-                )
-                response.raise_for_status()
-                return response.json()
-
-        self.service_client._make_request = mock_make_request
+        self.service_client._make_request = self._make_mock_request(transport)
 
         try:
             result = self.service_client.validate(
                 raw_contract=raw_contract, format="json", use_cache=False
             )
-            # Should handle very large contract
             self.assertIsNotNone(result)
+            self.assertEqual(
+                result["validation_status"],
+                "PASS",
+                "Very large contract sent to service must return PASS from mock",
+            )
         finally:
             self.service_client._make_request = original_make_request
 
@@ -343,27 +302,15 @@ class TestDataContractCLIClientCircuitBreaker(TestCase):
 
         transport = httpx.MockTransport(handler)
         original_make_request = self.service_client._make_request
-
-        def mock_make_request(endpoint, data, timeout=None, max_retries=2):
-            url = f"{self.service_client.base_url}{endpoint}"
-            with httpx.Client(transport=transport, base_url=self.service_client.base_url) as client:
-                response = client.post(
-                    url, json=data, timeout=timeout or self.service_client.timeout
-                )
-                response.raise_for_status()
-                return response.json()
-
-        self.service_client._make_request = mock_make_request
+        self.service_client._make_request = self._make_mock_request(transport)
 
         try:
             # Trigger failures to open circuit
-            for i in range(5):
-                try:
+            for _i in range(5):
+                with contextlib.suppress(Exception):
                     self.service_client.validate(
                         raw_contract=raw_contract, format="json", use_cache=False
                     )
-                except Exception:
-                    pass
 
             # Create new client instance - should inherit circuit breaker state
             new_client = DataContractCLIClient()
@@ -387,24 +334,18 @@ class TestDataContractCLIClientCircuitBreaker(TestCase):
 
         transport = httpx.MockTransport(handler)
         original_make_request = self.service_client._make_request
-
-        def mock_make_request(endpoint, data, timeout=None, max_retries=2):
-            url = f"{self.service_client.base_url}{endpoint}"
-            with httpx.Client(transport=transport, base_url=self.service_client.base_url) as client:
-                response = client.post(
-                    url, json=data, timeout=timeout or self.service_client.timeout
-                )
-                response.raise_for_status()
-                return response.json()
-
-        self.service_client._make_request = mock_make_request
+        self.service_client._make_request = self._make_mock_request(transport)
 
         try:
             result = self.service_client.validate(
                 raw_contract=raw_contract, format="json", use_cache=False
             )
-            # Should handle special characters
             self.assertIsNotNone(result)
+            self.assertEqual(
+                result["validation_status"],
+                "PASS",
+                "Special characters in contract must return PASS from mock",
+            )
         finally:
             self.service_client._make_request = original_make_request
 
@@ -421,24 +362,18 @@ class TestDataContractCLIClientCircuitBreaker(TestCase):
 
         transport = httpx.MockTransport(handler)
         original_make_request = self.service_client._make_request
-
-        def mock_make_request(endpoint, data, timeout=None, max_retries=2):
-            url = f"{self.service_client.base_url}{endpoint}"
-            with httpx.Client(transport=transport, base_url=self.service_client.base_url) as client:
-                response = client.post(
-                    url, json=data, timeout=timeout or self.service_client.timeout
-                )
-                response.raise_for_status()
-                return response.json()
-
-        self.service_client._make_request = mock_make_request
+        self.service_client._make_request = self._make_mock_request(transport)
 
         try:
             result = self.service_client.validate(
                 raw_contract=raw_contract, format="json", use_cache=False
             )
-            # Should handle unicode
             self.assertIsNotNone(result)
+            self.assertEqual(
+                result["validation_status"],
+                "PASS",
+                "Unicode characters in contract must return PASS from mock",
+            )
         finally:
             self.service_client._make_request = original_make_request
 
@@ -451,27 +386,15 @@ class TestDataContractCLIClientCircuitBreaker(TestCase):
 
         transport = httpx.MockTransport(handler)
         original_make_request = self.service_client._make_request
-
-        def mock_make_request(endpoint, data, timeout=None, max_retries=2):
-            url = f"{self.service_client.base_url}{endpoint}"
-            with httpx.Client(transport=transport, base_url=self.service_client.base_url) as client:
-                response = client.post(
-                    url, json=data, timeout=timeout or self.service_client.timeout
-                )
-                response.raise_for_status()
-                return response.json()
-
-        self.service_client._make_request = mock_make_request
+        self.service_client._make_request = self._make_mock_request(transport)
 
         try:
             # Trigger timeout failures
-            for i in range(5):
-                try:
+            for _i in range(5):
+                with contextlib.suppress(Exception):
                     self.service_client.validate(
                         raw_contract=raw_contract, format="json", use_cache=False
                     )
-                except Exception:
-                    pass
 
             # Circuit should be open after timeout failures
             self.assertEqual(
@@ -482,8 +405,8 @@ class TestDataContractCLIClientCircuitBreaker(TestCase):
             self.service_client._make_request = original_make_request
 
     def test_circuit_breaker_with_none_contract(self):
-        """Test circuit breaker with None contract."""
-        raw_contract = None  # type: ignore
+        """Circuit breaker returns fallback when the service rejects a None contract."""
+        raw_contract = None  # type: ignore[misc]  # test: edge-case type exercise
 
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(
@@ -494,29 +417,21 @@ class TestDataContractCLIClientCircuitBreaker(TestCase):
 
         transport = httpx.MockTransport(handler)
         original_make_request = self.service_client._make_request
-
-        def mock_make_request(endpoint, data, timeout=None, max_retries=2):
-            url = f"{self.service_client.base_url}{endpoint}"
-            with httpx.Client(transport=transport, base_url=self.service_client.base_url) as client:
-                response = client.post(
-                    url, json=data, timeout=timeout or self.service_client.timeout
-                )
-                if response.status_code >= 400:
-                    return response.json()
-                response.raise_for_status()
-                return response.json()
-
-        self.service_client._make_request = mock_make_request
+        self.service_client._make_request = self._make_mock_request(transport)
 
         try:
-            # Should handle None gracefully
-            try:
-                result = self.service_client.validate(
-                    raw_contract=raw_contract, format="json", use_cache=False  # type: ignore
-                )
-                self.assertIsNotNone(result)
-            except (TypeError, ValueError):
-                # None contract may raise TypeError/ValueError, which is acceptable
-                pass
+            # The 400 triggers HTTPStatusError → circuit breaker fallback → ERROR dict.
+            result = self.service_client.validate(
+                raw_contract=raw_contract,
+                format="json",
+                use_cache=False,  # type: ignore[misc]  # test: edge-case type exercise
+            )
+            self.assertIsNotNone(result)
+            self.assertIsInstance(result, dict)
+            self.assertEqual(
+                result["validation_status"],
+                "ERROR",
+                "None contract must return fallback with validation_status='ERROR'",
+            )
         finally:
             self.service_client._make_request = original_make_request

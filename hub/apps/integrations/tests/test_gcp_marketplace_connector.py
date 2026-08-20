@@ -9,11 +9,7 @@ Tests the GCPMarketplaceConnector implementation including:
 - Circuit breaker integration
 """
 
-import unittest
-from typing import Any, Dict
-from unittest.mock import MagicMock, Mock, patch
-
-import pytest
+from unittest.mock import Mock, patch
 
 # Optional Google Cloud imports - skip tests if not available
 try:
@@ -37,6 +33,7 @@ pytestmark = pytest.mark.skipif(
 
 from django.test import TestCase
 
+from hub.apps.core.resilience.circuit_breaker import reset_circuit_breaker_by_name
 from hub.apps.core.services.base import ConnectionError, NotFoundError, PermissionError
 from hub.apps.integrations.base import (
     MarketplaceType,
@@ -208,7 +205,8 @@ class TestGCPMarketplaceConnectorCredentials(TestCase):
     def test_get_credentials_invalid_json_type(self, mock_from_sa_info):
         """Test _get_credentials() raises ValueError for invalid credentials_json type"""
         connector = GCPMarketplaceConnector(
-            project_id="test-project", credentials_json="invalid-string"  # Should be dict
+            project_id="test-project",
+            credentials_json="invalid-string",  # Should be dict
         )
 
         with self.assertRaises(ValueError) as cm:
@@ -470,10 +468,15 @@ class TestGCPMarketplaceConnectorConnectionTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
         self.credentials_json = {
             "type": "service_account",
             "project_id": "test-project",
         }
+
+    def tearDown(self):
+        """Clean up circuit breaker state to prevent cross-test pollution."""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
 
     @patch("hub.apps.integrations.connectors.gcp_marketplace_connector.bigquery.Client")
     @patch(
@@ -561,7 +564,11 @@ class TestGCPMarketplaceConnectorConnectionTest(TestCase):
         with self.assertRaises(ConnectionError) as cm:
             connector.test_connection()
         # Error message should indicate transient error after retries
-        self.assertIn("Transient error", str(cm.exception) or "GCP project" in str(cm.exception))
+        err = str(cm.exception)
+        self.assertTrue(
+            "Transient error" in err or "GCP project" in err,
+            f"Expected transient/GCP error, got: {err}",
+        )
 
     @patch("hub.apps.integrations.connectors.gcp_marketplace_connector.bigquery.Client")
     @patch(
@@ -626,6 +633,7 @@ class TestGCPMarketplaceConnectorNotImplementedMethods(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
         self.connector = GCPMarketplaceConnector(project_id="test-project", use_adc=True)
 
     # Note: list_listings(), get_listing(), and list_resources() are now implemented
@@ -643,6 +651,7 @@ class TestGCPMarketplaceConnectorPushOperations(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
         self.connector = GCPMarketplaceConnector(project_id="test-project", use_adc=True)
 
     def test_create_listing_not_implemented(self):
@@ -688,12 +697,12 @@ class TestGCPMarketplaceConnectorPushOperations(TestCase):
     def test_sync_push_with_none_asset_ids(self):
         """Test sync_push() error handling with None asset_ids"""
         with self.assertRaises((NotImplementedError, ValueError, TypeError)):
-            self.connector.sync_push(None)  # type: ignore[arg-type]
+            self.connector.sync_push(None)  # type: ignore[arg-type]  # test: edge-case type exercise
 
     def test_create_listing_with_none(self):
         """Test create_listing() error handling with None"""
         with self.assertRaises((NotImplementedError, ValueError, TypeError)):
-            self.connector.create_listing(None)  # type: ignore[arg-type]
+            self.connector.create_listing(None)  # type: ignore[arg-type]  # test: edge-case type exercise
 
     def test_update_listing_with_empty_id(self):
         """Test update_listing() error handling with empty ID"""
@@ -717,7 +726,7 @@ class TestGCPMarketplaceConnectorPushOperations(TestCase):
             title="Test",
         )
         with self.assertRaises((NotImplementedError, ValueError, TypeError)):
-            self.connector.update_listing(None, listing)  # type: ignore[arg-type]
+            self.connector.update_listing(None, listing)  # type: ignore[arg-type]  # test: edge-case type exercise
 
     def test_publish_resource_with_empty_package_id(self):
         """Test publish_resource() error handling with empty package ID"""
@@ -734,7 +743,7 @@ class TestGCPMarketplaceConnectorPushOperations(TestCase):
     def test_map_from_hub_asset_with_none(self):
         """Test map_from_hub_asset() error handling with None"""
         with self.assertRaises((NotImplementedError, ValueError, TypeError)):
-            self.connector.map_from_hub_asset(None)  # type: ignore[arg-type]
+            self.connector.map_from_hub_asset(None)  # type: ignore[arg-type]  # test: edge-case type exercise
 
     def test_map_from_hub_asset_with_empty_dict(self):
         """Test map_from_hub_asset() error handling with empty dict"""

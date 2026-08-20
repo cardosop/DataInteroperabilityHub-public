@@ -4,16 +4,17 @@ ML Model Registry, Training, and Inference operations for DataHub SDK.
 Provides high-level methods for managing ML models, training jobs, and inference deployments
 with ODH (Open Data Hub) integration.
 """
-import re
+
 import uuid
-from typing import Dict, Any, List, Optional
+from typing import Any, Dict, List, Optional
+
 from .client import DataHubClient
 from .errors import (
-    DataHubError,
-    ValidationError,
-    NotFoundError,
     ConflictError,
+    DataHubError,
+    NotFoundError,
     ServerError,
+    ValidationError,
 )
 
 
@@ -97,13 +98,21 @@ class ODHIntegrationAPI:
         if not isinstance(model_type, str):
             raise ValidationError(
                 "model_type must be a string",
-                details={"field": "model_type", "expected": "string", "actual": type(model_type).__name__},
+                details={
+                    "field": "model_type",
+                    "expected": "string",
+                    "actual": type(model_type).__name__,
+                },
             )
 
         if model_type.upper() not in valid_types:
             raise ValidationError(
                 f"model_type must be one of: {', '.join(valid_types)}",
-                details={"field": "model_type", "expected": f"one of: {', '.join(valid_types)}", "actual": model_type},
+                details={
+                    "field": "model_type",
+                    "expected": f"one of: {', '.join(valid_types)}",
+                    "actual": model_type,
+                },
             )
 
     def _validate_model_status(self, status: Optional[str]) -> None:
@@ -130,7 +139,11 @@ class ODHIntegrationAPI:
         if status.upper() not in valid_statuses:
             raise ValidationError(
                 f"status must be one of: {', '.join(valid_statuses)}",
-                details={"field": "status", "expected": f"one of: {', '.join(valid_statuses)}", "actual": status},
+                details={
+                    "field": "status",
+                    "expected": f"one of: {', '.join(valid_statuses)}",
+                    "actual": status,
+                },
             )
 
     async def list_models(
@@ -179,7 +192,7 @@ class ODHIntegrationAPI:
             params["offset"] = offset
 
         try:
-            response = await self.client.get("/ml/models/", params=params)
+            response = await self.client.get("ml/models/", params=params)
             # Handle both paginated response (dict with 'results') and direct list response
             if isinstance(response, dict):
                 return response.get("results", [])
@@ -212,7 +225,7 @@ class ODHIntegrationAPI:
         self._validate_uuid(model_id, "model_id")
 
         try:
-            response = await self.client.get(f"/ml/models/{model_id}/")
+            response = await self.client.get(f"ml/models/{model_id}/")
             if isinstance(response, dict):
                 return response
             else:
@@ -271,7 +284,7 @@ class ODHIntegrationAPI:
             data["contract_id"] = contract_id
 
         try:
-            response = await self.client.post("/ml/models/", data=data)
+            response = await self.client.post("ml/models/", data=data)
             if isinstance(response, dict):
                 return response
             else:
@@ -325,10 +338,12 @@ class ODHIntegrationAPI:
             data["status"] = status.upper()
 
         if not data:
-            raise ValidationError("At least one field (asset_id, contract_id, status) must be provided for update")
+            raise ValidationError(
+                "At least one field (asset_id, contract_id, status) must be provided for update"
+            )
 
         try:
-            response = await self.client.patch(f"/ml/models/{model_id}/", data=data)
+            response = await self.client.patch(f"ml/models/{model_id}/", data=data)
             if isinstance(response, dict):
                 return response
             else:
@@ -355,7 +370,7 @@ class ODHIntegrationAPI:
         self._validate_uuid(model_id, "model_id")
 
         try:
-            await self.client.delete(f"/ml/models/{model_id}/")
+            await self.client.delete(f"ml/models/{model_id}/")
         except NotFoundError:
             raise NotFoundError(f"Model with id {model_id} not found")
         except Exception as e:
@@ -381,7 +396,7 @@ class ODHIntegrationAPI:
         self._validate_uuid(model_id, "model_id")
 
         try:
-            response = await self.client.get(f"/ml/models/{model_id}/versions/")
+            response = await self.client.get(f"ml/models/{model_id}/versions/")
             if isinstance(response, dict):
                 return response.get("versions", [])
             elif isinstance(response, list):
@@ -415,7 +430,9 @@ class ODHIntegrationAPI:
         self._validate_uuid(asset_id, "asset_id")
 
         try:
-            response = await self.client.post(f"/ml/models/{model_id}/link-asset/", data={"asset_id": asset_id})
+            response = await self.client.post(
+                f"ml/models/{model_id}/link-asset/", data={"asset_id": asset_id}
+            )
             if isinstance(response, dict):
                 return response
             else:
@@ -427,7 +444,9 @@ class ODHIntegrationAPI:
                 raise
             raise ServerError(f"Failed to link model to asset: {str(e)}")
 
-    async def link_model_to_dataset(self, model_id: str, dataset_id: str, role: str) -> Dict[str, Any]:
+    async def link_model_to_dataset(
+        self, model_id: str, dataset_id: str, role: str
+    ) -> Dict[str, Any]:
         """
         Link model to dataset.
 
@@ -451,23 +470,63 @@ class ODHIntegrationAPI:
         if not isinstance(role, str) or role.upper() not in valid_roles:
             raise ValidationError(
                 f"role must be one of: {', '.join(valid_roles)}",
-                details={"field": "role", "expected": f"one of: {', '.join(valid_roles)}", "actual": role},
+                details={
+                    "field": "role",
+                    "expected": f"one of: {', '.join(valid_roles)}",
+                    "actual": role,
+                },
             )
 
         try:
             response = await self.client.post(
-                f"/ml/models/{model_id}/link-dataset/", data={"dataset_id": dataset_id, "role": role.upper()}
+                f"ml/models/{model_id}/link-dataset/",
+                data={"dataset_id": dataset_id, "role": role.upper()},
             )
             if isinstance(response, dict):
                 return response
             else:
                 raise ServerError("Invalid response format from API")
         except NotFoundError:
-            raise NotFoundError(f"Model with id {model_id} or dataset with id {dataset_id} not found")
+            raise NotFoundError(
+                f"Model with id {model_id} or dataset with id {dataset_id} not found"
+            )
         except Exception as e:
             if isinstance(e, (ValidationError, NotFoundError, ConflictError, ServerError)):
                 raise
             raise ServerError(f"Failed to link model to dataset: {str(e)}")
+
+    # ── 118F.18: Expanded ML methods ─────────────────────
+
+    async def deploy_model(self, model_id: str, config: dict = None) -> dict:
+        return await self.client.post(f"ml/models/{model_id}/deploy/", data=config or {})
+
+    async def undeploy_model(self, model_id: str) -> dict:
+        return await self.client.post(f"ml/models/{model_id}/undeploy/")
+
+    async def deploy_version(self, model_id: str, version: str, config: dict = None) -> dict:
+        payload = {"version": version}
+        if config:
+            payload["config"] = config
+        return await self.client.post(f"ml/models/{model_id}/deploy-version/", data=payload)
+
+    async def rollback_deployment(self, model_id: str, version: str) -> dict:
+        return await self.client.post(f"ml/models/{model_id}/rollback/", data={"version": version})
+
+    async def publish_to_marketplace(
+        self, model_id: str, pricing_model: str = "REQUEST_APPROVAL"
+    ) -> dict:
+        return await self.client.post(
+            f"ml/models/{model_id}/marketplace-publish/",
+            data={"pricing_model": pricing_model},
+        )
+
+    async def get_ml_plan(self) -> dict:
+        return await self.client.get("billing/subscription/ml/current/")
+
+    async def get_ml_plan_limits(self) -> dict:
+        data = await self.client.get("billing/subscription/ml/current/")
+        limits = data.get("limits", {})
+        return {k: v for k, v in limits.items() if "ml" in k}
 
 
 class TrainingAPI:
@@ -524,13 +583,15 @@ class TrainingAPI:
         data = {"model_id": model_id, "dataset_id": dataset_id, "config": config}
 
         try:
-            response = await self.client.post("/ml/training/jobs/", data=data)
+            response = await self.client.post("ml/training/jobs/", data=data)
             if isinstance(response, dict):
                 return response
             else:
                 raise ServerError("Invalid response format from API")
         except NotFoundError:
-            raise NotFoundError(f"Model with id {model_id} or dataset with id {dataset_id} not found")
+            raise NotFoundError(
+                f"Model with id {model_id} or dataset with id {dataset_id} not found"
+            )
         except Exception as e:
             if isinstance(e, (ValidationError, NotFoundError, ConflictError, ServerError)):
                 raise
@@ -555,7 +616,7 @@ class TrainingAPI:
             raise ValidationError("training_job_id is required and must be a string")
 
         try:
-            response = await self.client.get(f"/ml/training/jobs/{training_job_id}/")
+            response = await self.client.get(f"ml/training/jobs/{training_job_id}/")
             if isinstance(response, dict):
                 return response
             else:
@@ -608,7 +669,7 @@ class TrainingAPI:
             params["offset"] = offset
 
         try:
-            response = await self.client.get("/ml/training/jobs/", params=params)
+            response = await self.client.get("ml/training/jobs/", params=params)
             if isinstance(response, dict):
                 return response.get("results", [])
             elif isinstance(response, list):
@@ -636,7 +697,7 @@ class TrainingAPI:
             raise ValidationError("training_job_id is required and must be a string")
 
         try:
-            await self.client.post(f"/ml/training/jobs/{training_job_id}/cancel/")
+            await self.client.post(f"ml/training/jobs/{training_job_id}/cancel/")
         except NotFoundError:
             raise NotFoundError(f"Training job with id {training_job_id} not found")
         except Exception as e:
@@ -663,7 +724,7 @@ class TrainingAPI:
             raise ValidationError("training_job_id is required and must be a string")
 
         try:
-            response = await self.client.get(f"/ml/training/jobs/{training_job_id}/logs/")
+            response = await self.client.get(f"ml/training/jobs/{training_job_id}/logs/")
             # Logs might be returned as a string or in a dict with a 'logs' key
             if isinstance(response, str):
                 return response
@@ -705,7 +766,9 @@ class InferenceAPI:
         except (ValueError, TypeError):
             raise ValidationError(f"{param_name} must be a valid UUID")
 
-    async def deploy_model(self, model_id: str, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    async def deploy_model(
+        self, model_id: str, config: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         """
         Deploy a model for inference.
 
@@ -731,7 +794,7 @@ class InferenceAPI:
             data["config"] = config
 
         try:
-            response = await self.client.post("/ml/inference/deployments/", data=data)
+            response = await self.client.post("ml/inference/deployments/", data=data)
             if isinstance(response, dict):
                 return response
             else:
@@ -768,7 +831,7 @@ class InferenceAPI:
         data = {"deployment_id": deployment_id, "input": input_data}
 
         try:
-            response = await self.client.post("/ml/inference/deployments/predict/", data=data)
+            response = await self.client.post("ml/inference/deployments/predict/", data=data)
             if isinstance(response, dict):
                 return response
             else:
@@ -799,7 +862,7 @@ class InferenceAPI:
             raise ValidationError("deployment_id is required and must be a string")
 
         try:
-            response = await self.client.get(f"/ml/inference/deployments/{deployment_id}/")
+            response = await self.client.get(f"ml/inference/deployments/{deployment_id}/")
             if isinstance(response, dict):
                 return response
             else:
@@ -863,7 +926,7 @@ class InferenceAPI:
             params["offset"] = offset
 
         try:
-            response = await self.client.get("/ml/inference/deployments/", params=params)
+            response = await self.client.get("ml/inference/deployments/", params=params)
             if isinstance(response, dict):
                 return response.get("results", [])
             elif isinstance(response, list):
@@ -891,7 +954,7 @@ class InferenceAPI:
             raise ValidationError("deployment_id is required and must be a string")
 
         try:
-            await self.client.delete(f"/ml/inference/deployments/{deployment_id}/")
+            await self.client.delete(f"ml/inference/deployments/{deployment_id}/")
         except NotFoundError:
             raise NotFoundError(f"Deployment with id {deployment_id} not found")
         except DataHubError as e:
@@ -929,7 +992,7 @@ class InferenceAPI:
             raise ValidationError("deployment_id is required and must be a string")
 
         try:
-            response = await self.client.get(f"/ml/inference/deployments/{deployment_id}/metrics/")
+            response = await self.client.get(f"ml/inference/deployments/{deployment_id}/metrics/")
             if isinstance(response, dict):
                 return response
             else:

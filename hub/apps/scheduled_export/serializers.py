@@ -6,12 +6,11 @@ DRF serializers for scheduled export API endpoints.
 
 from rest_framework import serializers
 
+from hub.apps.virtualization.source_config_utils import mask_source_config
+
 from .models import (
-    DestinationType,
     ScheduledExport,
     ScheduledExportRun,
-    ScheduledExportRunStatus,
-    ScheduledExportStatus,
 )
 
 
@@ -30,11 +29,14 @@ class ScheduledExportSerializer(serializers.ModelSerializer):
             "schedule_config",
             "destination_type",
             "destination_config",
+            "credential_ref",
             "source_scope",
             "status",
             "next_run_at",
             "last_run_at",
             "last_run_status",
+            "prefect_deployment_id",
+            "deployment_sync_status",
             "created_at",
             "updated_at",
         ]
@@ -44,9 +46,17 @@ class ScheduledExportSerializer(serializers.ModelSerializer):
             "next_run_at",
             "last_run_at",
             "last_run_status",
+            "prefect_deployment_id",
+            "deployment_sync_status",
             "created_at",
             "updated_at",
         ]
+
+    def to_representation(self, instance):
+        """Decrypt and mask sensitive fields in destination_config."""
+        ret = super().to_representation(instance)
+        ret["destination_config"] = mask_source_config(instance.get_destination_config())
+        return ret
 
     def validate_schedule_config(self, value):
         """Validate schedule configuration"""
@@ -59,7 +69,7 @@ class ScheduledExportSerializer(serializers.ModelSerializer):
 
             croniter(cron_expr)
         except Exception as e:
-            raise serializers.ValidationError(f"Invalid cron expression: {str(e)}")
+            raise serializers.ValidationError(f"Invalid cron expression: {e!s}")
 
         return value
 

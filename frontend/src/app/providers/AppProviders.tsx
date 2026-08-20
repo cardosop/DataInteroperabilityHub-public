@@ -3,45 +3,18 @@
  * Wraps app with necessary providers (React Query, etc.)
  */
 
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
 import { useEffect } from 'react';
 import { ToastProvider } from '../../shared/components/Toast';
+import { useToast } from '../../shared/components/Toast/useToast';
 import { useAuthStore } from '../../features/auth/store/authStore';
-import { performanceMetricsService } from '../../shared/services/performanceMetrics';
+import { initWebVitals } from '../../shared/services/performanceMetrics';
+import { apiClient } from '../../shared/api/client';
 import { websocketClient } from '../../shared/services/websocketClient';
+import { createQueryClient } from './queryClient';
 
-/** Extract HTTP status from query error (Axios, ApiError, or generic). */
-function getHttpStatusFromError(error: unknown): number | undefined {
-  if (!error || typeof error !== 'object') return undefined;
-  const o = error as Record<string, unknown>;
-  if (o.response && typeof o.response === 'object' && 'status' in o.response) {
-    return (o.response as { status?: number }).status;
-  }
-  if (o.error && typeof o.error === 'object' && 'http_status' in o.error) {
-    return (o.error as { http_status?: number }).http_status;
-  }
-  return undefined;
-}
-
-// Optimized QueryClient with better caching strategy
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: (failureCount, error) => {
-        const status = getHttpStatusFromError(error);
-        if (status === 404) return false; // Don't retry "not found"
-        return failureCount < 1;
-      },
-      refetchOnWindowFocus: true,
-      staleTime: 5 * 60 * 1000, // 5 minutes - data considered fresh
-      gcTime: 10 * 60 * 1000, // 10 minutes - cache garbage collection (formerly cacheTime)
-    },
-    mutations: {
-      retry: 0, // Don't retry mutations by default
-    },
-  },
-});
+const queryClient = createQueryClient();
 
 interface AppProvidersProps {
   children: React.ReactNode;
@@ -53,7 +26,8 @@ export function AppProviders({ children }: AppProvidersProps) {
   // Initialize WebSocket connection when authenticated
   useEffect(() => {
     if (isAuthenticated && user) {
-      const token = localStorage.getItem('access_token');
+      // Phase 11.1: access_token is no longer in localStorage; read from apiClient memory
+      const token = apiClient.getAccessToken();
       if (token) {
         websocketClient.connect(token).catch(() => {
           // WebSocket may be unavailable (e.g. API served HTTP-only); real-time uses polling
@@ -71,9 +45,9 @@ export function AppProviders({ children }: AppProvidersProps) {
     };
   }, [isAuthenticated, user]);
 
-  // Initialize performance metrics collection
+  // Initialize performance metrics collection (runs once, self-cleans load listener)
   useEffect(() => {
-    performanceMetricsService.collectWebVitals();
+    initWebVitals();
   }, []);
 
   // Global error handler
@@ -104,9 +78,45 @@ export function AppProviders({ children }: AppProvidersProps) {
   return (
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
+        <DeprecationInterceptorBridge />
         {children}
       </ToastProvider>
       {import.meta.env.DEV && <ReactQueryDevtools initialIsOpen={false} />}
     </QueryClientProvider>
   );
+}
+
+/**
+ * Phase 250.3.B.6 — wires ``deprecationInterceptor`` to the
+ * in-tree toast surface + the auth store's admin flag once both
+ * are mounted. Renders nothing; runs once on mount and rewires
+ * when the auth state changes (so a logout-then-login picks up
+ * the new admin status).
+ */
+function DeprecationInterceptorBridge() {
+  const toast = useToast();
+  const user = useAuthStore((s) => s.user);
+  useEffect(() => {
+    let cancelled = false;
+    void import('../../shared/api/deprecationInterceptor').then((mod) => {
+      if (cancelled) return;
+      mod.configureDeprecationInterceptor({
+        toast: {
+          warning: (m: string) => toast.error(m),
+          error: (m: string) => toast.error(m),
+          info: (m: string) => toast.info(m),
+        },
+        isAdminSession: () => {
+          if (!user) return false;
+          if (user.is_platform_admin) return true;
+          const roles = user.roles || [];
+          return roles.includes('TENANT_ADMIN') || roles.includes('PLATFORM_ADMIN');
+        },
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [toast, user]);
+  return null;
 }

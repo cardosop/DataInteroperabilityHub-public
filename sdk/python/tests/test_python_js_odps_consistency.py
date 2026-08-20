@@ -20,14 +20,16 @@ To run these tests:
 2. Set API key: export TEST_API_KEY=your-api-key
 3. Run: pytest tests/test_python_js_odps_consistency.py -v
 """
-import os
-import pytest
+
 import json
-import uuid
+import os
 import subprocess
-import tempfile
+import uuid
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Optional
+
+import pytest
+
 from datahub_interoperability import DataHubClient, DataHubClientConfig
 
 
@@ -35,42 +37,38 @@ def setup_authentication_for_sdk_tests(api_base_url: str) -> Optional[str]:
     """
     Set up authentication for SDK tests.
 
-    Tries multiple methods:
-    1. Use TEST_API_KEY environment variable if available
-    2. Use DATAHUB_API_KEY environment variable
-    3. Return None if no key available
-
-    Args:
-        api_base_url: API base URL
-
-    Returns:
-        API key string or None
+    Delegates to the canonical conftest helper which handles token
+    validation, auto-provisioning, and transparent refresh so tests
+    always receive a working credential.
     """
-    api_key = os.environ.get('TEST_API_KEY') or os.environ.get('DATAHUB_API_KEY')
-    return api_key
+    from tests.conftest import get_api_key
+
+    return get_api_key()
 
 
 @pytest.fixture
 def real_api_config():
     """Fixture for real API configuration"""
-    api_base_url = os.environ.get('API_BASE_URL', 'http://localhost:8000/api/v1')
+    api_base_url = os.environ.get("API_BASE_URL", "http://localhost:8001/api/v1")
     api_key = setup_authentication_for_sdk_tests(api_base_url)
 
     if not api_key:
-        pytest.skip("No API key available. Set TEST_API_KEY or DATAHUB_API_KEY environment variable.")
+        pytest.skip(
+            "No API key available. Set TEST_API_KEY or DATAHUB_API_KEY environment variable."
+        )
 
     # Use longer timeout for comprehensive tests (60 seconds) to handle slow operations
     return DataHubClientConfig(
         base_url=api_base_url,
         api_token=api_key,
-        timeout=60.0  # 60 seconds for comprehensive tests
+        timeout=60.0,  # 60 seconds for comprehensive tests
     )
 
 
 def check_nodejs_available():
     """Check if Node.js is available"""
     try:
-        result = subprocess.run(['node', '--version'], capture_output=True, text=True)
+        result = subprocess.run(["node", "--version"], capture_output=True, text=True)
         return result.returncode == 0
     except FileNotFoundError:
         return False
@@ -80,7 +78,9 @@ def check_nodejs_available():
 def js_sdk_available():
     """Check if JavaScript SDK is available"""
     if not check_nodejs_available():
-        pytest.skip("Node.js not available. Install Node.js to run JavaScript SDK consistency tests.")
+        pytest.skip(
+            "Node.js not available. Install Node.js to run JavaScript SDK consistency tests."
+        )
 
     js_sdk_path = Path(__file__).parent.parent.parent / "js"
     if not (js_sdk_path / "package.json").exists():
@@ -93,7 +93,7 @@ def create_valid_odps_json(
     product_id: str = None,
     include_contract: bool = True,
     odcs_contract_id: str = None,
-    odcs_contract_name: str = None
+    odcs_contract_name: str = None,
 ) -> str:
     """Create a valid ODPS JSON document"""
     if product_id is None:
@@ -107,7 +107,7 @@ def create_valid_odps_json(
                 "en": {
                     "productID": product_id,
                     "name": f"Test Product {product_id}",
-                    "description": f"Test product for consistency tests: {product_id}"
+                    "description": f"Test product for consistency tests: {product_id}",
                 }
             },
             "contract": {
@@ -115,19 +115,15 @@ def create_valid_odps_json(
                     "apiVersion": "odcs/v3",
                     "kind": "DataContract",
                     "id": odcs_contract_id if odcs_contract_id else f"{product_id}-contract",
-                    "name": odcs_contract_name if odcs_contract_name else f"Test Contract {product_id}",
+                    "name": odcs_contract_name
+                    if odcs_contract_name
+                    else f"Test Contract {product_id}",
                     "version": "1.0.0",
-                    "schema": {
-                        "fields": [
-                            {
-                                "name": "id",
-                                "type": "string",
-                                "nullable": False
-                            }
-                        ]
-                    }
+                    "schema": {"fields": [{"name": "id", "type": "string", "nullable": False}]},
                 }
-            } if include_contract else None,
+            }
+            if include_contract
+            else None,
             "marketplace": {
                 "pricingPlans": [
                     {
@@ -135,205 +131,147 @@ def create_valid_odps_json(
                         "name": "Basic Plan",
                         "price": 9.99,
                         "currency": "USD",
-                        "billingPeriod": "monthly"
+                        "billingPeriod": "monthly",
                     }
                 ],
                 "accessMethods": {
                     "api": {
                         "type": "REST API",
                         "endpoint": f"https://api.example.com/v1/products/{product_id}",
-                        "protocol": "HTTPS"
+                        "protocol": "HTTPS",
                     }
                 },
-                "paymentGateways": {
-                    "stripe": {
-                        "enabled": True,
-                        "mode": "test"
-                    }
-                }
-            }
-        }
+                "paymentGateways": {"stripe": {"enabled": True, "mode": "test"}},
+            },
+        },
     }
 
     return json.dumps(odps, indent=2)
 
 
 class TestMethodNameConsistency:
-    """Tests for method name consistency between Python and JavaScript SDKs"""
+    """Verify ODPS helper methods exist in the ContractsAPI with expected names.
 
-    def test_create_odps_method_name(self):
-        """Test that create_odps method name is consistent"""
-        # Python: create_odps
-        # JavaScript: createOdps (camelCase)
-        python_name = "create_odps"
-        js_name = "createOdps"
+    Uses ``inspect.getmembers`` to introspect the actual SDK at runtime,
+    so renames or removals are caught immediately.
+    """
 
-        # Verify naming convention
-        assert python_name.replace("_", "") == js_name.lower().replace("o", "o"), \
-            "Method names should follow language conventions (snake_case vs camelCase)"
+    EXPECTED_METHODS: tuple[str, ...] = (
+        "create_odps",
+        "export_odps",
+        "download_odps",
+        "link_odps_to_odcs",
+        "unlink_odps_from_odcs",
+        "get_linked_contracts",
+        "get_pricing_plans",
+        "get_access_methods",
+        "get_payment_gateways",
+        "get_product_strategy",
+        "get_product_details",
+        "is_odps_contract",
+        "get_odps_version",
+    )
 
-    def test_export_odps_method_name(self):
-        """Test that export_odps method name is consistent"""
-        python_name = "export_odps"
-        js_name = "exportOdps"
-        assert python_name.replace("_", "") == js_name.lower().replace("o", "o")
+    @pytest.fixture(scope="class")
+    def sdk_methods(self) -> frozenset[str]:
+        """Return frozenset of public ContractsAPI method names."""
+        import inspect as _inspect
 
-    def test_download_odps_method_name(self):
-        """Test that download_odps method name is consistent"""
-        python_name = "download_odps"
-        js_name = "downloadOdps"
-        assert python_name.replace("_", "") == js_name.lower().replace("o", "o")
+        from datahub_interoperability.contracts import ContractsAPI
 
-    def test_link_odps_to_odcs_method_name(self):
-        """Test that link_odps_to_odcs method name is consistent"""
-        python_name = "link_odps_to_odcs"
-        js_name = "linkOdpsToOdcs"
-        assert python_name.replace("_", "") == js_name.lower().replace("to", "to")
+        return frozenset(
+            name
+            for name, _ in _inspect.getmembers(ContractsAPI, _inspect.isfunction)
+            if not name.startswith("_")
+        )
 
-    def test_unlink_odps_from_odcs_method_name(self):
-        """Test that unlink_odps_from_odcs method name is consistent"""
-        python_name = "unlink_odps_from_odcs"
-        js_name = "unlinkOdpsFromOdcs"
-        assert python_name.replace("_", "") == js_name.lower().replace("from", "from")
-
-    def test_get_linked_contracts_method_name(self):
-        """Test that get_linked_contracts method name is consistent"""
-        python_name = "get_linked_contracts"
-        js_name = "getLinkedContracts"
-        assert python_name.replace("_", "") == js_name.lower().replace("linked", "linked")
-
-    def test_get_pricing_plans_method_name(self):
-        """Test that get_pricing_plans method name is consistent"""
-        python_name = "get_pricing_plans"
-        js_name = "getPricingPlans"
-        assert python_name.replace("_", "") == js_name.lower().replace("pricing", "pricing")
-
-    def test_get_access_methods_method_name(self):
-        """Test that get_access_methods method name is consistent"""
-        python_name = "get_access_methods"
-        js_name = "getAccessMethods"
-        assert python_name.replace("_", "") == js_name.lower().replace("access", "access")
-
-    def test_get_payment_gateways_method_name(self):
-        """Test that get_payment_gateways method name is consistent"""
-        python_name = "get_payment_gateways"
-        js_name = "getPaymentGateways"
-        assert python_name.replace("_", "") == js_name.lower().replace("payment", "payment")
-
-    def test_get_product_strategy_method_name(self):
-        """Test that get_product_strategy method name is consistent"""
-        python_name = "get_product_strategy"
-        js_name = "getProductStrategy"
-        assert python_name.replace("_", "") == js_name.lower().replace("product", "product")
-
-    def test_get_product_details_method_name(self):
-        """Test that get_product_details method name is consistent"""
-        python_name = "get_product_details"
-        js_name = "getProductDetails"
-        assert python_name.replace("_", "") == js_name.lower().replace("product", "product")
-
-    def test_is_odps_contract_method_name(self):
-        """Test that is_odps_contract method name is consistent"""
-        python_name = "is_odps_contract"
-        js_name = "isOdpsContract"
-        assert python_name.replace("_", "") == js_name.lower().replace("odps", "odps")
-
-    def test_get_odps_version_method_name(self):
-        """Test that get_odps_version method name is consistent"""
-        python_name = "get_odps_version"
-        js_name = "getOdpsVersion"
-        assert python_name.replace("_", "") == js_name.lower().replace("odps", "odps")
+    def test_all_expected_odps_methods_present(self, sdk_methods):
+        """Every expected ODPS helper is actually callable on ContractsAPI."""
+        missing = [m for m in self.EXPECTED_METHODS if m not in sdk_methods]
+        assert not missing, (
+            f"ODPS methods missing from ContractsAPI: {missing}. "
+            f"Either the method was renamed/removed or this list needs updating."
+        )
 
 
 class TestParameterConsistency:
-    """Tests for parameter name and type consistency"""
+    """Verify ODPS method signatures match expected parameters via introspection."""
 
-    def test_create_odps_parameters(self):
-        """Test that create_odps parameters are consistent"""
-        # Python parameters
-        python_params = {
-            "original_raw": str,
-            "extract_odcs": bool,
-            "link_odcs_id": str,
-            "original_format": str,
-            "odps_version": str,
-            "resolve_external_refs": bool,
-            "asset_id": str,
-        }
+    # Canonical snake_case parameter names for each method.
+    # Keys are method names, values are the expected parameter names.
+    EXPECTED_PARAMS: dict[str, tuple[str, ...]] = {
+        "create_odps": (
+            "original_raw",
+            "extract_odcs",
+            "link_odcs_id",
+            "original_format",
+            "odps_version",
+            "resolve_external_refs",
+            "asset_id",
+        ),
+        "export_odps": ("contract_id", "version", "format"),
+        "download_odps": ("contract_id", "version", "format"),
+        "link_odps_to_odcs": (
+            "odcs_contract_id",
+            "odps_contract_id",
+            "odps_raw",
+            "odps_format",
+            "resolve_external_refs",
+        ),
+    }
 
-        # JavaScript parameters (camelCase)
-        js_params = {
-            "originalRaw": str,
-            "extractOdcs": bool,
-            "linkOdcsId": str,
-            "originalFormat": str,
-            "odpsVersion": str,
-            "resolveExternalRefs": bool,
-            "assetId": str,
-        }
+    @pytest.fixture(scope="class")
+    def sdk_signatures(self) -> dict[str, tuple[str, ...]]:
+        """Return {method_name: (parameter_names, ...)} for ContractsAPI."""
+        import inspect as _inspect
 
-        # Verify parameter names follow naming conventions
-        assert len(python_params) == len(js_params), "Parameter counts should match"
+        from datahub_interoperability.contracts import ContractsAPI
 
-        # Verify parameter types match
-        python_types = list(python_params.values())
-        js_types = list(js_params.values())
-        assert python_types == js_types, "Parameter types should match"
+        result: dict[str, tuple[str, ...]] = {}
+        for name, fn in _inspect.getmembers(ContractsAPI, _inspect.isfunction):
+            if name.startswith("_"):
+                continue
+            try:
+                sig = _inspect.signature(fn)
+            except (ValueError, TypeError):
+                continue
+            params = tuple(
+                p.name
+                for p in sig.parameters.values()
+                if p.name not in ("self",)
+                and p.kind
+                not in (
+                    _inspect.Parameter.VAR_POSITIONAL,
+                    _inspect.Parameter.VAR_KEYWORD,
+                )
+            )
+            result[name] = params
+        return result
 
-    def test_export_odps_parameters(self):
-        """Test that export_odps parameters are consistent"""
-        python_params = {
-            "contract_id": str,
-            "version": str,
-            "format": str,
-        }
+    def test_create_odps_parameters_match_sdk(self, sdk_signatures):
+        assert "create_odps" in sdk_signatures, "create_odps not found in ContractsAPI"
+        actual = sdk_signatures["create_odps"]
+        expected = self.EXPECTED_PARAMS["create_odps"]
+        assert set(expected).issubset(set(actual)), (
+            f"create_odps is missing parameters: {set(expected) - set(actual)}. "
+            f"Actual signature: {actual}"
+        )
 
-        js_params = {
-            "contractId": str,
-            "version": str,
-            "format": str,
-        }
+    def test_export_odps_parameters_match_sdk(self, sdk_signatures):
+        assert "export_odps" in sdk_signatures
+        actual = sdk_signatures["export_odps"]
+        expected = self.EXPECTED_PARAMS["export_odps"]
+        assert set(expected).issubset(set(actual)), (
+            f"export_odps missing: {set(expected) - set(actual)}. Actual: {actual}"
+        )
 
-        assert len(python_params) == len(js_params)
-        assert list(python_params.values()) == list(js_params.values())
-
-    def test_download_odps_parameters(self):
-        """Test that download_odps parameters are consistent"""
-        python_params = {
-            "contract_id": str,
-            "version": str,
-            "format": str,
-        }
-
-        js_params = {
-            "contractId": str,
-            "version": str,
-            "format": str,
-        }
-
-        assert len(python_params) == len(js_params)
-        assert list(python_params.values()) == list(js_params.values())
-
-    def test_link_odps_to_odcs_parameters(self):
-        """Test that link_odps_to_odcs parameters are consistent"""
-        python_params = {
-            "odcs_contract_id": str,
-            "odps_contract_id": str,
-            "odps_raw": str,
-            "odps_format": str,
-            "resolve_external_refs": bool,
-        }
-
-        js_params = {
-            "odcsContractId": str,
-            "odpsContractId": str,
-            "odpsRaw": str,
-            "odpsFormat": str,
-            "resolveExternalRefs": bool,
-        }
-
-        assert len(python_params) == len(js_params)
-        assert list(python_params.values()) == list(js_params.values())
+    def test_link_odps_to_odcs_parameters_match_sdk(self, sdk_signatures):
+        assert "link_odps_to_odcs" in sdk_signatures
+        actual = sdk_signatures["link_odps_to_odcs"]
+        expected = self.EXPECTED_PARAMS["link_odps_to_odcs"]
+        assert set(expected).issubset(set(actual)), (
+            f"link_odps_to_odcs missing: {set(expected) - set(actual)}. Actual: {actual}"
+        )
 
 
 class TestResponseFormatConsistency:
@@ -347,9 +285,7 @@ class TestResponseFormatConsistency:
 
         try:
             result = await client.contracts.create_odps(
-                original_raw=odps_content,
-                extract_odcs=True,
-                original_format="JSON"
+                original_raw=odps_content, extract_odcs=True, original_format="JSON"
             )
 
             if isinstance(result, dict) and "error" in result:
@@ -361,7 +297,9 @@ class TestResponseFormatConsistency:
 
             # Product-First flow should return odps_contract, odcs_contract, workflow_instance_id
             if "odps_contract" in result:
-                assert isinstance(result["odps_contract"], dict), "odps_contract should be a dictionary"
+                assert isinstance(result["odps_contract"], dict), (
+                    "odps_contract should be a dictionary"
+                )
                 assert "id" in result["odps_contract"], "odps_contract should have 'id' field"
             elif "id" in result:
                 assert isinstance(result["id"], str), "id should be a string"
@@ -379,13 +317,12 @@ class TestResponseFormatConsistency:
 
         try:
             create_result = await client.contracts.create_odps(
-                original_raw=odps_content,
-                extract_odcs=True,
-                original_format="JSON"
+                original_raw=odps_content, extract_odcs=True, original_format="JSON"
             )
 
             # Handle async workflow if needed
             from tests.test_contracts_api_odps_comprehensive import handle_async_workflow_response
+
             create_result = await handle_async_workflow_response(client, create_result, timeout=300)
 
             if isinstance(create_result, dict) and "error" in create_result:
@@ -396,10 +333,7 @@ class TestResponseFormatConsistency:
             if not odps_id:
                 pytest.skip("Could not create ODPS contract for response format test")
 
-            export_result = await client.contracts.export_odps(
-                contract_id=odps_id,
-                format="json"
-            )
+            export_result = await client.contracts.export_odps(contract_id=odps_id, format="json")
 
             # Verify response format
             assert export_result is not None
@@ -434,8 +368,7 @@ class TestResponseFormatConsistency:
   }}
 }}"""
         odcs_result = await client.contracts.create(
-            original_raw=odcs_content,
-            original_format="JSON"
+            original_raw=odcs_content, original_format="JSON"
         )
         odcs_id = odcs_result["id"]
 
@@ -444,13 +377,11 @@ class TestResponseFormatConsistency:
             "linked-response-format",
             include_contract=True,
             odcs_contract_id=odcs_contract_id,
-            odcs_contract_name=odcs_contract_name
+            odcs_contract_name=odcs_contract_name,
         )
         try:
             link_result = await client.contracts.link_odps_to_odcs(
-                odcs_contract_id=odcs_id,
-                odps_raw=odps_content,
-                odps_format="JSON"
+                odcs_contract_id=odcs_id, odps_raw=odps_content, odps_format="JSON"
             )
 
             if isinstance(link_result, dict) and "error" in link_result:
@@ -488,7 +419,7 @@ class TestErrorHandlingConsistency:
                 original_raw=odps_content,
                 extract_odcs=True,
                 link_odcs_id="some-id",
-                original_format="JSON"
+                original_format="JSON",
             )
 
         # Verify error message contains relevant information
@@ -506,12 +437,16 @@ class TestErrorHandlingConsistency:
         with pytest.raises(ODPSValidationError) as exc_info:
             await client.contracts.create_odps(
                 original_raw=odps_content,
-                original_format="JSON"
+                original_format="JSON",
                 # Missing both extract_odcs and link_odcs_id
             )
 
         error_msg = str(exc_info.value).lower()
-        assert "extract_odcs" in error_msg or "link_odcs_id" in error_msg or "must specify" in error_msg
+        assert (
+            "extract_odcs" in error_msg
+            or "link_odcs_id" in error_msg
+            or "must specify" in error_msg
+        )
 
     @pytest.mark.asyncio
     async def test_export_odps_error_invalid_contract_id(self, real_api_config):
@@ -522,10 +457,7 @@ class TestErrorHandlingConsistency:
         from datahub_interoperability.errors import NotFoundError, ODPSExportError
 
         with pytest.raises((NotFoundError, ODPSExportError)):
-            await client.contracts.export_odps(
-                contract_id=invalid_id,
-                format="json"
-            )
+            await client.contracts.export_odps(contract_id=invalid_id, format="json")
 
 
 class TestHelperMethodsConsistency:
@@ -539,9 +471,7 @@ class TestHelperMethodsConsistency:
 
         try:
             create_result = await client.contracts.create_odps(
-                original_raw=odps_content,
-                extract_odcs=True,
-                original_format="JSON"
+                original_raw=odps_content, extract_odcs=True, original_format="JSON"
             )
 
             if isinstance(create_result, dict) and "error" in create_result:
@@ -571,8 +501,7 @@ class TestHelperMethodsConsistency:
   }
 }"""
             odcs_result = await client.contracts.create(
-                original_raw=odcs_content,
-                original_format="JSON"
+                original_raw=odcs_content, original_format="JSON"
             )
             odcs_contract = await client.contracts.get(odcs_result["id"])
             is_odps_odcs = client.contracts.is_odps_contract(odcs_contract)
@@ -595,7 +524,7 @@ class TestHelperMethodsConsistency:
                 original_raw=odps_content,
                 extract_odcs=True,
                 original_format="JSON",
-                odps_version="4.1"
+                odps_version="4.1",
             )
 
             if isinstance(create_result, dict) and "error" in create_result:

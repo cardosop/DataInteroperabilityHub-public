@@ -15,7 +15,6 @@ Tests cover:
 All tests use real implementations (no mocks of hub services).
 """
 
-import json
 import uuid
 
 import pytest
@@ -194,7 +193,7 @@ class DatasetViewSetTest(DatasetsAPITestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         # Should see their own dataset
         results = response.data.get("results", [])
-        self.assertGreaterEqual(len(results), 1)
+        self.assertEqual(len(results), 1)
         # User from our tenant requests datasets filtered by other_tenant's asset (IDOR attempt)
         self.client.force_authenticate(user=self.user)
         response = self.client.get(f"/api/v1/datasets/?asset_id={other_asset.id}")
@@ -240,11 +239,53 @@ class DatasetViewSetTest(DatasetsAPITestBase):
         self.assertTrue(any("searchable" in n for n in names))
 
     def test_list_datasets_ordering(self):
-        """Test ordering datasets (29.69.2)."""
-        response = self.client.get("/api/v1/datasets/?ordering=created_at")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        response_desc = self.client.get("/api/v1/datasets/?ordering=-created_at")
-        self.assertEqual(response_desc.status_code, status.HTTP_200_OK)
+        """Ascending ordering returns earlier rows first; descending reverses."""
+        from datetime import timedelta
+        from django.utils import timezone
+
+        # Create two datasets with explicitly staggered created_at so
+        # ordering is deterministic.
+        file_a = File.objects.create(
+            id=uuid.uuid4(), tenant=self.tenant, name="order-a.csv",
+            content_type="text/csv", size=10, status=FileStatus.ACTIVE,
+        )
+        file_b = File.objects.create(
+            id=uuid.uuid4(), tenant=self.tenant, name="order-b.csv",
+            content_type="text/csv", size=10, status=FileStatus.ACTIVE,
+        )
+        earlier = Dataset.objects.create(
+            tenant=self.tenant, file=file_a, format="CSV",
+            created_by=self.user, version=1,
+        )
+        Dataset.objects.filter(id=earlier.id).update(
+            created_at=timezone.now() - timedelta(hours=1),
+        )
+        later = Dataset.objects.create(
+            tenant=self.tenant, file=file_b, format="CSV",
+            created_by=self.user, version=1,
+        )
+
+        # Ascending: earlier first
+        asc = self.client.get("/api/v1/datasets/?ordering=created_at")
+        self.assertEqual(asc.status_code, status.HTTP_200_OK)
+        asc_ids = [d["id"] for d in asc.data.get("results", [])]
+        self.assertIn(str(earlier.id), asc_ids)
+        self.assertIn(str(later.id), asc_ids)
+        self.assertLess(
+            asc_ids.index(str(earlier.id)), asc_ids.index(str(later.id)),
+            "Ascending ordering must place earlier-created dataset first",
+        )
+
+        # Descending: later first
+        desc = self.client.get("/api/v1/datasets/?ordering=-created_at")
+        self.assertEqual(desc.status_code, status.HTTP_200_OK)
+        desc_ids = [d["id"] for d in desc.data.get("results", [])]
+        self.assertIn(str(earlier.id), desc_ids)
+        self.assertIn(str(later.id), desc_ids)
+        self.assertLess(
+            desc_ids.index(str(later.id)), desc_ids.index(str(earlier.id)),
+            "Descending ordering must place later-created dataset first",
+        )
 
     def test_list_datasets_pagination_returns_200(self):
         """Test pagination returns 200 status code"""
@@ -354,38 +395,24 @@ class DatasetViewSetTest(DatasetsAPITestBase):
         """Test retrieving dataset with invalid UUID format (edge case)"""
         response = self.client.get("/api/v1/datasets/invalid-uuid/")
 
-        # Should return 404 or 400 depending on URL routing
-        self.assertIn(
-            response.status_code, [status.HTTP_404_NOT_FOUND, status.HTTP_400_BAD_REQUEST]
-        )
+        # View validates UUID format and returns 400 for invalid format
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     # ========== CREATE ENDPOINT TESTS ==========
 
     def test_create_dataset_success(self):
         """Test creating a dataset successfully"""
-        # Create a new file
-        file_id = uuid.uuid4()
-        new_file = File.objects.create(
-            id=file_id,
-            tenant=self.tenant,
-            name="new.csv",
-            content_type="text/csv",
-            size=2048,
-            status=FileStatus.ACTIVE,
-            storage_path=f"{self.tenant.id}/{file_id}/new.csv",
-            created_by=self.user,
-        )
-
-        data = {"file_id": str(new_file.id)}
+        # Use self.file from the base setUp — it already has S3 content
+        # uploaded, so schema inference succeeds.
+        data = {"file_id": str(self.file.id)}
 
         response = self.client.post("/api/v1/datasets/", data, format="json")
 
-        # May return 201 or 400 depending on S3/file availability
-        self.assertIn(response.status_code, [status.HTTP_201_CREATED, status.HTTP_400_BAD_REQUEST])
-
-        if response.status_code == status.HTTP_201_CREATED:
-            self.assertIn("id", response.data)
-            self.assertEqual(response.data["file"], str(new_file.id))
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertIn("id", response.data)
+        self.assertEqual(response.data["file"], str(self.file.id))
+        # Verify persisted to DB
+        self.assertTrue(Dataset.objects.filter(id=response.data["id"]).exists())
 
     def test_create_dataset_missing_file_id(self):
         """Test creating dataset with missing file_id (error handling)"""
@@ -434,6 +461,9 @@ class DatasetViewSetTest(DatasetsAPITestBase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        # Verify response body reflects the update
+        self.assertEqual(response.data["format"], "JSON")
+        # Verify DB was actually updated (independent query)
         self.dataset.refresh_from_db()
         self.assertEqual(self.dataset.format, "JSON")
 
@@ -447,6 +477,9 @@ class DatasetViewSetTest(DatasetsAPITestBase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        # Verify response body reflects the update
+        self.assertEqual(response.data["format"], "PARQUET")
+        # Verify DB was actually updated
         self.dataset.refresh_from_db()
         self.assertEqual(self.dataset.format, "PARQUET")
 
@@ -589,12 +622,9 @@ class DatasetViewSetTest(DatasetsAPITestBase):
             f"/api/v1/datasets/{self.dataset.id}/versions/", data, format="json"
         )
 
-        # May return 201 or 400 depending on service availability
-        self.assertIn(response.status_code, [status.HTTP_201_CREATED, status.HTTP_400_BAD_REQUEST])
-
-        if response.status_code == status.HTTP_201_CREATED:
-            self.assertIn("id", response.data)
-            self.assertEqual(response.data["semantic_version"], "1.1.0")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertIn("id", response.data)
+        self.assertEqual(response.data["semantic_version"], "1.1.0")
 
     def test_create_version_rejected_when_versioning_disabled(self):
         """Phase 12: Creating a version returns 403 when versioning_enabled=False."""
@@ -612,17 +642,13 @@ class DatasetViewSetTest(DatasetsAPITestBase):
         self.assertEqual(response.data.get("code"), "VERSIONING_DISABLED")
         self.assertIn("disabled", (response.data.get("detail") or "").lower())
 
-    def test_create_version_missing_data(self):
-        """Test creating version with missing data (error handling)"""
-
-        data = {}  # Missing required fields
-
+    def test_create_version_defaults_with_empty_payload(self):
+        """Creating a version with an empty payload succeeds by applying defaults."""
+        data = {}
         response = self.client.post(
             f"/api/v1/datasets/{self.dataset.id}/versions/", data, format="json"
         )
-
-        # Should return 400 or 201 (if fields are optional)
-        self.assertIn(response.status_code, [status.HTTP_400_BAD_REQUEST, status.HTTP_201_CREATED])
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
     def test_compare_versions_success(self):
         """Test comparing dataset versions successfully"""
@@ -641,18 +667,51 @@ class DatasetViewSetTest(DatasetsAPITestBase):
         )
 
         response = self.client.get(
-            f"/api/v1/datasets/{self.dataset.id}/versions/compare/?version1={self.dataset.id}&version2={version2.id}"
+            f"/api/v1/datasets/{self.dataset.id}/versions/compare/"
+            f"?version1={self.dataset.id}&version2={version2.id}"
         )
 
-        # May return 200 or 400 depending on comparison service availability
-        self.assertIn(response.status_code, [status.HTTP_200_OK, status.HTTP_400_BAD_REQUEST])
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIsInstance(response.data, dict,
+                              "Version comparison response must be a dict")
+        self.assertIn("version1", response.data,
+                      "Version comparison response must include 'version1'")
+        self.assertIn("version2", response.data,
+                      "Version comparison response must include 'version2'")
 
     def test_compare_versions_missing_params(self):
         """Test comparing versions with missing parameters (error handling)"""
         response = self.client.get(f"/api/v1/datasets/{self.dataset.id}/versions/compare/")
 
-        # Should return 400 (bad request) or 200 (if params are optional)
-        self.assertIn(response.status_code, [status.HTTP_400_BAD_REQUEST, status.HTTP_200_OK])
+        # Missing required parameters must return 400
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    # ========== ADDITIONAL AUTHORIZATION TESTS ==========
+
+    def test_partial_update_dataset_tenant_isolation(self):
+        """Tenant isolation: user cannot PATCH another tenant's dataset."""
+        self.client.force_authenticate(user=self.other_user)
+        response = self.client.patch(
+            f"/api/v1/datasets/{self.dataset.id}/",
+            {"format": "JSON"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_destroy_dataset_unauthenticated(self):
+        """Unauthenticated DELETE request must return 401."""
+        self.client.force_authenticate(user=None)
+        response = self.client.delete(
+            f"/api/v1/datasets/{self.dataset.id}/"
+        )
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_refresh_dataset_requires_tenant_admin(self):
+        """A non-TENANT_ADMIN user gets 403 when calling refresh."""
+        response = self.client.post(
+            f"/api/v1/datasets/{self.dataset.id}/refresh/"
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
     # ========== EDGE CASES ==========
 
@@ -673,36 +732,13 @@ class DatasetViewSetTest(DatasetsAPITestBase):
             tenant=self.tenant, key="test-asset", name="Test Asset", created_by=self.user
         )
 
-        file_id = uuid.uuid4()
-        new_file = File.objects.create(
-            id=file_id,
-            tenant=self.tenant,
-            name="asset.csv",
-            content_type="text/csv",
-            size=1024,
-            status=FileStatus.ACTIVE,
-            storage_path=f"{self.tenant.id}/{file_id}/asset.csv",
-            created_by=self.user,
-        )
-
-        data = {"file_id": str(new_file.id), "asset_id": str(asset.id)}
+        data = {"file_id": str(self.file.id), "asset_id": str(asset.id)}
 
         response = self.client.post("/api/v1/datasets/", data, format="json")
 
-        # May return 201 or 400 depending on S3/file availability
-        self.assertIn(response.status_code, [status.HTTP_201_CREATED, status.HTTP_400_BAD_REQUEST])
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
     # ========== ERROR HANDLING ==========
-
-    def test_retrieve_dataset_database_error_handling(self):
-        """Test error handling when database query fails"""
-
-        # Use valid UUID format but non-existent ID
-        fake_id = str(uuid.uuid4())
-        response = self.client.get(f"/api/v1/datasets/{fake_id}/")
-
-        # Should return 404, not 500
-        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_create_dataset_validation_error_handling(self):
         """Test error handling for validation errors"""

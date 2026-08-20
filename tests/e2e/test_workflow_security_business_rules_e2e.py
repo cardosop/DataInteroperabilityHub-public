@@ -14,10 +14,9 @@ import json
 
 import pytest
 
-pytestmark = pytest.mark.workflow_e2e
+pytestmark = [pytest.mark.slow, pytest.mark.workflow_e2e]
 import uuid
 
-from django.test import TestCase
 from rest_framework import status
 
 from hub.apps.assets.models import Asset
@@ -25,7 +24,7 @@ from hub.apps.assets.tests.factories import AssetFactory
 from hub.apps.contracts.models import Contract, OriginalFormat, OriginalSpecType
 from hub.apps.orchestration.models import WorkflowStatus
 from hub.apps.orchestration.workflows.contract_creation import ContractCreationWorkflow
-from hub.apps.users.models import Role, UserRole, UserStatus
+from hub.apps.users.models import UserStatus
 from tests.e2e.conftest import E2ETestBase, get_response_data
 from tests.e2e.workflow_e2e_base import WorkflowE2ETestBase
 from tests.factories import TenantFactory, UserFactory
@@ -57,7 +56,7 @@ class TestWorkflowSecurityTenantIsolationE2E(E2ETestBase):
     def test_workflow_triggered_contract_create_rejects_asset_from_other_tenant_via_api(self):
         """Verify contract create via API with asset_id from another tenant returns 400; business rules enforce isolation."""
         other_tenant = TenantFactory.create_tenant()
-        other_user = UserFactory.create_user(tenant=other_tenant, status=UserStatus.ACTIVE)
+        UserFactory.create_user(tenant=other_tenant, status=UserStatus.ACTIVE)
         asset_other = AssetFactory.create_asset(
             tenant=other_tenant, key=f"other-{uuid.uuid4().hex[:8]}", name="Other Tenant Asset"
         )
@@ -72,7 +71,9 @@ class TestWorkflowSecurityTenantIsolationE2E(E2ETestBase):
         # self.user is in self.tenant; asset_other is in other_tenant
         response = self.client.post("/api/v1/contracts/", data=payload, format="json")
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, get_response_data(response))
+        self.assertEqual(
+            response.status_code, status.HTTP_400_BAD_REQUEST, get_response_data(response)
+        )
         self.assertEqual(Contract.objects.count(), count_before)
         data = response.json()
         self.assertIn("error", data)
@@ -109,11 +110,7 @@ class TestWorkflowSecurityTenantIsolationE2E(E2ETestBase):
         response = self.client.get("/api/v1/contracts/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         data = get_response_data(response) or {}
-        ids = [
-            c["id"]
-            for c in data.get("results", data)
-            if isinstance(data.get("results"), list)
-        ]
+        ids = [c["id"] for c in data.get("results", data) if isinstance(data.get("results"), list)]
         if not ids and "results" not in data:
             ids = [c["id"] for c in data] if isinstance(data, list) else []
         self.assertNotIn(
@@ -250,13 +247,21 @@ class TestWorkflowSecurityInputValidationE2E(E2ETestBase):
             "name": "<script>alert(1)</script>",
         }
         response = self.client.post("/api/v1/assets/", data=payload, format="json")
-        # Either rejected (400) or created with escaped/sanitized value (201)
-        self.assertIn(response.status_code, (status.HTTP_201_CREATED, status.HTTP_400_BAD_REQUEST))
+        # Security acceptance: rejection (400) == safe; creation (201) == safe if
+        # stored as literal without execution (verified below via ORM read-back).
+        self.assertIn(
+            response.status_code,
+            (status.HTTP_201_CREATED, status.HTTP_400_BAD_REQUEST),
+            f"Expected XSS payload to be rejected (400) or stored literally (201), "
+            f"got {response.status_code}",
+        )
         if response.status_code == status.HTTP_201_CREATED:
-            # Must not be executable: stored as literal
             data = get_response_data(response) or {}
-            self.assertIsNotNone(data.get("id"))
-            self.assertIn("script", (data.get("name") or "").lower() or "")
+            asset_id = data.get("id")
+            self.assertIsNotNone(asset_id)
+            # Verify stored name is the exact literal (Django ORM doesn't execute)
+            asset = Asset.objects.get(id=asset_id)
+            self.assertEqual(asset.name, "<script>alert(1)</script>")
 
     def test_contract_create_with_sql_injection_like_in_raw_rejected_or_stored_safely(self):
         """SQL injection-like string in original_raw: expect 400 or stored as literal (ORM prevents execution)."""
@@ -267,12 +272,21 @@ class TestWorkflowSecurityInputValidationE2E(E2ETestBase):
             "asset_id": str(self.create_asset(key="sql-test", name="SQL Test")),
         }
         response = self.client.post("/api/v1/contracts/", data=payload, format="json")
-        # Invalid JSON/structure → 400; or if accepted, stored as string only (no execution)
-        self.assertIn(response.status_code, (status.HTTP_201_CREATED, status.HTTP_400_BAD_REQUEST))
+        # Security acceptance: SQL injection payload must be rejected (400) or stored
+        # as literal string (201) — Django ORM parameterisation prevents execution.
+        self.assertIn(
+            response.status_code,
+            (status.HTTP_201_CREATED, status.HTTP_400_BAD_REQUEST),
+            f"Expected SQL injection payload to be rejected (400) or stored literally (201), "
+            f"got {response.status_code}",
+        )
         if response.status_code == status.HTTP_201_CREATED:
             data = get_response_data(response) or {}
             c = Contract.objects.get(id=data["id"])
-            self.assertIn("DROP", c.original_raw or "")
+            # Verify SQL was stored as literal string, not executed
+            self.assertEqual(c.original_raw, "'; DROP TABLE contracts; --")
+            # Verify the contracts table is intact
+            self.assertTrue(Contract.objects.exists())
 
     def test_path_traversal_like_in_asset_name_rejected_or_stored_safely(self):
         """Path traversal-like in asset name: expect 400 or stored as literal."""
@@ -281,10 +295,18 @@ class TestWorkflowSecurityInputValidationE2E(E2ETestBase):
             "name": "../../../etc/passwd",
         }
         response = self.client.post("/api/v1/assets/", data=payload, format="json")
-        self.assertIn(response.status_code, (status.HTTP_201_CREATED, status.HTTP_400_BAD_REQUEST))
+        # Security acceptance: path traversal payload must be rejected (400) or
+        # stored as literal string (201) without filesystem access (verified below).
+        self.assertIn(
+            response.status_code,
+            (status.HTTP_201_CREATED, status.HTTP_400_BAD_REQUEST),
+            f"Expected path traversal payload to be rejected (400) or stored literally (201), "
+            f"got {response.status_code}",
+        )
         if response.status_code == status.HTTP_201_CREATED:
             data = get_response_data(response) or {}
-            self.assertIsNotNone(data.get("id"))
+            asset = Asset.objects.get(id=data["id"])
+            self.assertEqual(asset.name, "../../../etc/passwd")
 
 
 # --- 6.6.2 Business rules validation ---

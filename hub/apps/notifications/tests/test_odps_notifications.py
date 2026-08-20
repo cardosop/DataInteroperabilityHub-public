@@ -2,11 +2,11 @@
 Integration tests for ODPS notification emails.
 """
 
+import uuid
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
-from django.utils import timezone
 
 from hub.apps.assets.models import Asset
 from hub.apps.contracts.models import (
@@ -47,13 +47,12 @@ class ODPSNotificationIntegrationTest(TestCase):
         except (ImportError, AttributeError):
             pass
 
-        self.tenant = Tenant.objects.create(name="Test Tenant", slug="test-tenant")
+        uid = uuid.uuid4().hex[:8]
+        self.tenant = Tenant.objects.create(name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}")
         ensure_tenant_has_active_subscription(self.tenant)
         self.user = User.objects.create_user(
-            email="test@example.com", tenant=self.tenant, display_name="Test User"
+            email=f"test-{uid}@example.com", tenant=self.tenant, display_name="Test User"
         )
-        import uuid
-
         self.asset = Asset.objects.create(
             tenant=self.tenant,
             name="Test Asset",
@@ -340,8 +339,12 @@ class ODPSNotificationIntegrationTest(TestCase):
         mock_service.send_email.side_effect = EmailServiceError("Service unavailable")
         mock_get_service.return_value = mock_service
 
-        # Send email - task records failure and propagates EmailServiceError to caller
-        with self.assertRaises(EmailServiceError):
+        # Send email - task records failure and propagates EmailServiceError to caller.
+        # The ERROR log is expected — verified with assertLogs to keep CI output clean.
+        with (
+            self.assertRaises(EmailServiceError),
+            self.assertLogs("hub.apps.notifications.tasks", level="ERROR"),
+        ):
             send_odps_creation_completion_email(str(self.odps_contract.id))
 
         # Verify delivery record was created with failure status

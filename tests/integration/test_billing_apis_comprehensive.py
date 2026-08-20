@@ -1,4 +1,6 @@
 """
+
+import uuid
 Comprehensive Billing API Integration Tests (Phase 25)
 
 Tests all billing API endpoints with real DB and real services.
@@ -13,25 +15,27 @@ Coverage:
 """
 
 import pytest
-from django.test import TransactionTestCase
+
+pytestmark = pytest.mark.slow
+from django.test import TestCase
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from hub.apps.billing.models import Invoice, Subscription, SubscriptionStatus
 from hub.apps.tenants.models import Tenant, TenantPlan, TenantStatus
-from hub.apps.users.models import Role, User, UserRole, UserStatus
 from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
+from hub.apps.users.models import Role, User, UserRole, UserStatus
 
 pytestmark = [
-    pytest.mark.django_db(transaction=True),
+    pytest.mark.django_db,
     pytest.mark.integration,
     pytest.mark.saas_platform,
     pytest.mark.timeout(600),  # Allow time for test DB setup on first run
 ]
 
 
-class BillingAPIsComprehensiveTest(TransactionTestCase):
+class BillingAPIsComprehensiveTest(TestCase):
     """Comprehensive billing API integration tests using TransactionTestCase to avoid TRUNCATE locks"""
 
     reset_sequences = False
@@ -46,7 +50,6 @@ class BillingAPIsComprehensiveTest(TransactionTestCase):
         rollback instead which provides isolation without flushing.
         """
         # Don't flush - transactions are rolled back which provides isolation
-        pass
 
     """Comprehensive billing API integration tests"""
 
@@ -329,7 +332,7 @@ class BillingAPIsComprehensiveTest(TransactionTestCase):
         # Try to create an asset (should be blocked)
         import uuid
 
-        from hub.apps.assets.models import Asset, AssetStatus
+        from hub.apps.assets.models import AssetStatus
 
         unique_key = f"test-asset-{str(uuid.uuid4())[:8]}"
         response = self.client.post(

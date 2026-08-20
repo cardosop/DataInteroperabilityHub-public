@@ -13,19 +13,20 @@ Tests verify:
 """
 
 import json
+import uuid
 
-from rest_framework import status
+from django.contrib.auth import get_user_model
+from rest_framework.test import APIClient
 
 from hub.apps.assets.models import Asset, AssetStatus
 from hub.apps.contracts.models import (
     Contract,
-    ContractStatus,
-    NormalizationStatus,
-    OriginalFormat,
-    OriginalSpecType,
 )
 from hub.apps.contracts.tests.test_base import ContractsAPITestBase
-from hub.apps.users.models import Role, UserRole
+from hub.apps.tenants.models import KYCStatus, Tenant
+from hub.apps.users.models import Role, UserRole, UserStatus
+
+User = get_user_model()
 
 
 class APIInputSanitizationTest(ContractsAPITestBase):
@@ -97,10 +98,11 @@ class APIInputSanitizationTest(ContractsAPITestBase):
             # Should not execute SQL - either reject or sanitize
             # If it's a 400/422, that's good (validation error)
             # If it's 201, the payload should be stored as-is (not executed)
-            self.assertIn(
+            # A 500 means the payload crashed the server — that is NOT safe handling
+            self.assertLess(
                 response.status_code,
-                [200, 201, 400, 422, 500],
-                f"SQL injection payload '{payload}' should be handled safely",
+                500,
+                f"SQL injection payload '{payload}' should be handled safely (got {response.status_code})",
             )
 
             # If created, verify payload is stored as string, not executed
@@ -143,10 +145,11 @@ class APIInputSanitizationTest(ContractsAPITestBase):
             )
 
             # Should not execute XSS - either reject or sanitize
-            self.assertIn(
+            # A 500 means the payload crashed the server — that is NOT safe handling
+            self.assertLess(
                 response.status_code,
-                [200, 201, 400, 422, 500],
-                f"XSS payload '{payload}' should be handled safely",
+                500,
+                f"XSS payload '{payload}' should be handled safely (got {response.status_code})",
             )
 
             # If created, verify payload is stored as string, not executed
@@ -191,10 +194,11 @@ class APIInputSanitizationTest(ContractsAPITestBase):
             )
 
             # Should reject or sanitize command injection
-            self.assertIn(
+            # A 500 means the payload crashed the server — that is NOT safe handling
+            self.assertLess(
                 response.status_code,
-                [200, 201, 400, 422, 500],
-                f"Command injection payload '{payload}' should be handled safely",
+                500,
+                f"Command injection payload '{payload}' should be handled safely (got {response.status_code})",
             )
 
     def test_path_traversal_prevention(self):
@@ -225,10 +229,11 @@ class APIInputSanitizationTest(ContractsAPITestBase):
 
             # Should reject path traversal attempts
             # Either 400/422 (validation error) or 201 with sanitized path
-            self.assertIn(
+            # A 500 means the payload crashed the server — that is NOT safe handling
+            self.assertLess(
                 response.status_code,
-                [200, 201, 400, 422, 500],
-                f"Path traversal payload '{payload}' should be handled safely",
+                500,
+                f"Path traversal payload '{payload}' should be handled safely (got {response.status_code})",
             )
 
     def test_input_validation_all_endpoints(self):
@@ -299,10 +304,11 @@ class APIInputSanitizationTest(ContractsAPITestBase):
             )
 
             # Should handle special characters safely
-            self.assertIn(
+            # A 500 means the input crashed the server — that is NOT safe handling
+            self.assertLess(
                 response.status_code,
-                [200, 201, 400, 422, 500],
-                f"Special character '{repr(special)}' should be handled safely",
+                500,
+                f"Special character '{special!r}' should be handled safely (got {response.status_code})",
             )
 
     def test_input_size_limits(self):
@@ -322,10 +328,11 @@ class APIInputSanitizationTest(ContractsAPITestBase):
         )
 
         # Should reject or handle large inputs appropriately
-        self.assertIn(
+        # A 500 means the input crashed the server — that is NOT safe handling
+        self.assertLess(
             response.status_code,
-            [200, 201, 400, 413, 422, 500],
-            "Large input should be handled (rejected or accepted with limits)",
+            500,
+            f"Large input should be handled (rejected or accepted with limits) (got {response.status_code})",
         )
 
     def test_input_sanitization_error_handling(self):
@@ -354,14 +361,15 @@ class APIInputSanitizationTest(ContractsAPITestBase):
                 )
 
                 # Should handle gracefully without crashing
-                self.assertIn(
+                # A 500 means the input crashed the server — that is NOT graceful handling
+                self.assertLess(
                     response.status_code,
-                    [200, 201, 400, 422, 500],
-                    f"Malformed input '{malformed}' should be handled gracefully",
+                    500,
+                    f"Malformed input '{malformed}' should be handled gracefully (got {response.status_code})",
                 )
             except Exception as e:
                 # Should not crash with unhandled exception
-                self.fail(f"Input sanitization should not crash on '{malformed}': {str(e)}")
+                self.fail(f"Input sanitization should not crash on '{malformed}': {e!s}")
 
     def test_sql_injection_in_query_parameters(self):
         """Test SQL injection prevention in query parameters"""
@@ -376,9 +384,9 @@ class APIInputSanitizationTest(ContractsAPITestBase):
             response = self.client.get("/api/v1/contracts/", {"status": payload})
 
             # Should handle SQL injection in query params safely
-            self.assertIn(
+            self.assertLess(
                 response.status_code,
-                [200, 400, 422],
+                500,
                 f"SQL injection in query params '{payload}' should be handled safely",
             )
 
@@ -393,22 +401,21 @@ class APIInputSanitizationTest(ContractsAPITestBase):
             response = self.client.get("/api/v1/contracts/", {"search": payload})
 
             # Should handle XSS in query params safely
-            self.assertIn(
+            self.assertLess(
                 response.status_code,
-                [200, 400, 422],
+                500,
                 f"XSS in query params '{payload}' should be handled safely",
             )
 
     def test_path_traversal_in_url_path(self):
         """Test path traversal prevention in URL path"""
-        import uuid
 
-        fake_id = str(uuid.uuid4())
+        str(uuid.uuid4())
 
         traversal_paths = [
-            f"../../../etc/passwd",
-            f"..\\..\\..\\windows\\system32",
-            f"....//....//etc/passwd",
+            "../../../etc/passwd",
+            "..\\..\\..\\windows\\system32",
+            "....//....//etc/passwd",
         ]
 
         for traversal_path in traversal_paths:
@@ -446,10 +453,11 @@ class APIInputSanitizationTest(ContractsAPITestBase):
             )
 
             # Should handle unicode safely
-            self.assertIn(
+            # A 500 means the input crashed the server — that is NOT safe handling
+            self.assertLess(
                 response.status_code,
-                [200, 201, 400, 422, 500],
-                f"Unicode input '{unicode_input}' should be handled safely",
+                500,
+                f"Unicode input '{unicode_input}' should be handled safely (got {response.status_code})",
             )
 
     def test_null_byte_injection_prevention(self):
@@ -473,10 +481,11 @@ class APIInputSanitizationTest(ContractsAPITestBase):
             )
 
             # Should handle null bytes safely
-            self.assertIn(
+            # A 500 means the payload crashed the server — that is NOT safe handling
+            self.assertLess(
                 response.status_code,
-                [200, 201, 400, 422, 500],
-                f"Null byte payload '{repr(payload)}' should be handled safely",
+                500,
+                f"Null byte payload '{payload!r}' should be handled safely (got {response.status_code})",
             )
 
     def test_input_size_limits_with_different_content_types(self):
@@ -496,10 +505,11 @@ class APIInputSanitizationTest(ContractsAPITestBase):
         )
 
         # Should handle large JSON appropriately
-        self.assertIn(
+        # A 500 means the input crashed the server — that is NOT appropriate handling
+        self.assertLess(
             response.status_code,
-            [200, 201, 400, 413, 422, 500],
-            "Large JSON should be handled appropriately",
+            500,
+            f"Large JSON should be handled appropriately (got {response.status_code})",
         )
 
     def test_cross_tenant_input_isolation(self):
@@ -531,9 +541,31 @@ class APIInputSanitizationTest(ContractsAPITestBase):
             format="json",
         )
 
-        # Should be rejected due to tenant isolation (403 or 404)
-        self.assertIn(
+        # The asset belongs to self.tenant, not other_tenant.
+        # Tenant isolation MUST reject the request (400/403/404/422).
+        # If 200/201 is returned, the contract must belong to other_tenant
+        # (not leak into self.tenant), so verify isolation explicitly.
+        self.assertLess(
             response.status_code,
-            [200, 201, 400, 403, 404, 422],
-            "Cross-tenant input should be isolated",
+            500,
+            f"Cross-tenant input should be isolated (got {response.status_code})",
         )
+        if response.status_code in [200, 201]:
+            # If the server accepted it, the contract MUST belong to other_tenant
+            # (the authenticated user's tenant), NOT to self.tenant
+            contract_id = response.data.get("id")
+            self.assertIsNotNone(contract_id, "Response should include contract id")
+            contract = Contract.objects.get(id=contract_id)
+            self.assertEqual(
+                contract.tenant_id,
+                other_tenant.id,
+                "Contract created via cross-tenant request must belong to the "
+                "authenticated user's tenant, not the asset owner's tenant",
+            )
+            # The contract should NOT reference self.asset (wrong tenant)
+            if contract.asset_id is not None:
+                self.assertNotEqual(
+                    contract.asset_id,
+                    self.asset.id,
+                    "Contract should not be linked to an asset from a different tenant",
+                )

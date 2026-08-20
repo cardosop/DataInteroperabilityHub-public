@@ -21,10 +21,9 @@ from hub.apps.audit.models import AuditEvent
 from hub.apps.auth.jwt_utils import JWTTokenGenerator
 from hub.apps.auth.middleware import TenantScopingMiddleware
 from hub.apps.tenants.models import Tenant
-from hub.apps.users.models import User, UserStatus
-from hub.apps.users.models import UserTenantMembership
+from hub.apps.users.models import User, UserStatus, UserTenantMembership
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.uc("UC-AUTH-007"), pytest.mark.journey("JOURNEY-AUTH-007")]
 
 
 class MeTenantsEndpointTest(TestCase):
@@ -191,7 +190,7 @@ class SwitchTenantEndpointTest(TestCase):
 
     def test_switch_tenant_creates_tenant_switch_audit_event(self):
         """POST /auth/switch-tenant/ creates TENANT_SWITCH audit event with from/to tenant ids."""
-        initial_count = AuditEvent.objects.filter(action="TENANT_SWITCH").count()
+        AuditEvent.objects.filter(action="TENANT_SWITCH").count()
         response = self.client.post(
             "/api/v1/auth/switch-tenant/",
             {"tenant_id": str(self.tenant_b.id)},
@@ -257,9 +256,10 @@ class XTenantIdMiddlewareTest(TestCase):
 
     def test_x_tenant_id_invalid_membership_returns_403_response(self):
         """X-Tenant-Id with invalid membership causes 403 response from middleware."""
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant",
-            slug="other-tenant-xtest",
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-xtest-{_uid}",
         )
         request = self.factory.get("/api/v1/assets/")
         request.user = self.user
@@ -279,15 +279,22 @@ class XTenantIdMiddlewareTest(TestCase):
 
         self.assertEqual(str(request.tenant_id), str(self.tenant_a.id))
 
-    def test_x_tenant_id_unauthenticated_returns_403(self):
-        """X-Tenant-Id with no user (no session, no JWT) returns 403."""
+    def test_x_tenant_id_unauthenticated_returns_401(self):
+        """X-Tenant-Id with no user (no session, no JWT) returns 401.
+
+        The middleware returns 401 (not 403) so that the frontend's
+        automatic refresh-on-401 → retry path can transparently
+        re-authenticate on token expiry.  403 would break this flow
+        because it means "your credentials are valid but insufficient"
+        — which the frontend correctly does not retry.
+        """
         request = self.factory.get("/api/v1/assets/")
         request.user = None
         request.META["HTTP_X_TENANT_ID"] = str(self.tenant_b.id)
 
         response = self.middleware(request)
 
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 401)
 
     def test_x_tenant_id_with_jwt_valid_membership_sets_request_tenant_id(self):
         """X-Tenant-Id with JWT (no force_authenticate) and valid membership sets request.tenant_id."""

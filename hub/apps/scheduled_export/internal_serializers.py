@@ -6,19 +6,19 @@ Request/response serializers for scheduled export internal endpoints.
 
 from rest_framework import serializers
 
-from .models import ScheduledExportRun, ScheduledExportRunStatus
+from .models import ScheduledExportRunStatus
 
 
-class InternalCreateRunSerializer(serializers.Serializer):
-    """Request body for POST .../internal/runs/"""
+class InternalCreateExportRunSerializer(serializers.Serializer):
+    """Request body for POST .../internal/runs/ (scheduled export)."""
 
     scheduled_export_id = serializers.UUIDField(required=True)
     prefect_flow_run_id = serializers.CharField(required=False, allow_blank=True, max_length=255)
     idempotency_key = serializers.CharField(required=False, allow_blank=True, max_length=255)
 
 
-class InternalUpdateRunSerializer(serializers.Serializer):
-    """Request body for PATCH .../internal/runs/{run_id}/"""
+class InternalUpdateExportRunSerializer(serializers.Serializer):
+    """Request body for PATCH .../internal/runs/{run_id}/ (scheduled export)."""
 
     status = serializers.ChoiceField(
         choices=[s[0] for s in ScheduledExportRunStatus.choices],

@@ -5,6 +5,8 @@ Per UPDATE_PLAN_MISSING_COVERAGE_5_6_1 §1.2 (P2) and REGRESSION_REVIEW_PHASE_5_
 Uses real APIClient and real DB; no mocks/stubs. Skip or accept 404 when billing not configured.
 """
 
+import uuid
+
 import pytest
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -25,11 +27,11 @@ class BillingRegressionTestBase(TestCase):
         super().setUp()
         self.client = APIClient()
         self.tenant = Tenant.objects.create(
-            name="Billing Regression Tenant",
+            name=f"Billing Regression Tenant {uuid.uuid4().hex[:8]}",
             slug="billing-regression",
         )
         self.user = User.objects.create_user(
-            email="billing@example.com",
+            email=f"billing-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,

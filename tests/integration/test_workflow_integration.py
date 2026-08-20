@@ -6,12 +6,12 @@ Uses real API and real workflows (no mocks/stubs).
 
 import pytest
 from django.test import TestCase
-from rest_framework import status
 from rest_framework.test import APIClient
 
 from hub.apps.assets.models import Asset
 from hub.apps.contracts.models import OriginalFormat, OriginalSpecType
 from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
+from hub.apps.testing.role_support import ensure_user_has_data_provider_role
 from hub.apps.users.models import UserStatus
 from tests.factories import TenantFactory, UserFactory
 
@@ -27,6 +27,7 @@ class WorkflowIntegrationTest(TestCase):
         self.user = UserFactory.create_user(tenant=self.tenant, status=UserStatus.ACTIVE)
         ensure_tenant_has_active_subscription(self.tenant)
         self.client.force_authenticate(user=self.user)
+        ensure_user_has_data_provider_role(self.user)
 
     def test_contract_creation_workflow(self):
         """POST /api/v1/contracts/ runs contract creation workflow."""
@@ -44,17 +45,17 @@ class WorkflowIntegrationTest(TestCase):
             },
             format="json",
         )
+        # Contract creation may return 201 (success), 200, or 400 (structural-floor
+        # rejection for empty payloads like "{}" with ODCS spec type).
         self.assertIn(
             response.status_code,
-            [
-                status.HTTP_201_CREATED,
-                status.HTTP_400_BAD_REQUEST,
-                status.HTTP_404_NOT_FOUND,
-                status.HTTP_405_METHOD_NOT_ALLOWED,
-            ],
+            [200, 201, 400],
+            f"Contract creation request completed, got {response.status_code}"
         )
 
     def test_asset_list_workflow(self):
         """GET /api/v1/assets/ returns assets from real DB."""
         response = self.client.get("/api/v1/assets/")
-        self.assertIn(response.status_code, [200, 404])
+        self.assertEqual(response.status_code, 200,
+            f"Asset list should return 200, got {response.status_code}")
+        self.assertIn("results", response.data, "Response should contain results key")

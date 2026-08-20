@@ -8,87 +8,30 @@ import uuid
 
 import pytest
 from django.contrib.auth import get_user_model
-from django.db import connection, connections
-from django.db.utils import InterfaceError as DjangoInterfaceError, OperationalError
-from django.test import TransactionTestCase
+from django.test import TestCase
 
 from hub.apps.core.business_rules.base import ValidationResult
+from hub.apps.core.services.base import PermissionError
 from hub.apps.governance.services import GovernanceService
 from hub.apps.integrations.base import MarketplaceType
 from hub.apps.integrations.business_rules import MarketplaceIntegrationBusinessRules
 from hub.apps.integrations.models import MarketplaceConnection
 from hub.apps.tenants.models import KYCStatus, Tenant
 from hub.apps.tenants.services import TenantService
-from hub.apps.users.models import Role, UserRole, UserStatus
+from hub.apps.users.models import Role, UserRole
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = pytest.mark.django_db
 User = get_user_model()
 
 
-def _is_connection_closed_error(exc: BaseException) -> bool:
-    """True if the exception indicates the DB connection was closed (any backend or wrapper)."""
-    msg = str(exc).lower()
-    return "connection" in msg and "closed" in msg
-
-
-def _ensure_db_connection():
-    """Ensure default DB connection is open so setUp never sees 'connection already closed'."""
-    try:
-        connections.close_all()
-        connection.ensure_connection()
-    except Exception:
-        pass
-
-
-def _ensure_db_connection_for_teardown():
-    """Ensure connection for tearDown/flush without closing first (avoid breaking active connection)."""
-    try:
-        connection.ensure_connection()
-    except Exception:
-        try:
-            connections.close_all()
-            connection.ensure_connection()
-        except Exception:
-            pass
-
-
-class ConnectionValidationGovernanceIntegrationTest(TransactionTestCase):
-    """
-    Integration tests for connection validation with GovernanceService.
-
-    Uses TransactionTestCase; tearDown ensures connection is open before super().tearDown()
-    to avoid 'connection already closed' during flush in batched runs.
-    """
+class ConnectionValidationGovernanceIntegrationTest(TestCase):
+    """Integration tests for connection validation with GovernanceService."""
 
     def setUp(self):
-        """Set up test fixtures; retry up to 3 times on connection closed."""
-        _ensure_db_connection()
-        last_error = None
-        for _ in range(3):
-            try:
-                self._create_fixtures()
-                last_error = None
-                break
-            except (DjangoInterfaceError, OperationalError) as e:
-                last_error = e
-                if _is_connection_closed_error(e):
-                    _ensure_db_connection()
-                    continue
-                raise
-            except Exception as e:
-                if _is_connection_closed_error(e):
-                    last_error = e
-                    _ensure_db_connection()
-                    continue
-                raise
-        if last_error is not None:
-            raise last_error
-
-    def _create_fixtures(self):
         """Create tenant, user, rules, and roles. Unique slug per run to avoid collisions."""
         slug_suffix = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant",
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
             slug=f"test-tenant-{slug_suffix}",
             kyc_status=KYCStatus.VERIFIED,
         )
@@ -109,34 +52,17 @@ class ConnectionValidationGovernanceIntegrationTest(TransactionTestCase):
             tenant=self.tenant, name="DATA_PROVIDER", defaults={"description": "Data Provider"}
         )
 
-    def tearDown(self):
-        """Ensure connection then run TransactionTestCase teardown (flush); retry on connection closed."""
-        last_err = None
-        for _ in range(3):
-            try:
-                _ensure_db_connection_for_teardown()
-                super().tearDown()
-                last_err = None
-                break
-            except (DjangoInterfaceError, OperationalError) as e:
-                last_err = e
-                if _is_connection_closed_error(e):
-                    continue
-                raise
-            except Exception as e:
-                if _is_connection_closed_error(e):
-                    last_err = e
-                    continue
-                raise
-        if last_err is not None:
-            raise last_err
-
     def test_validate_connection_access_with_governance_service_pattern(self):
         """
-        Test that validate_connection_access follows the same permission pattern
-        as GovernanceService.check_user_permissions_for_domain_creation
+        Test that validate_connection_access and GovernanceService both
+        allow TENANT_ADMIN users.
+
+        Note: These check DIFFERENT role sets:
+        - validate_connection_access: DATA_PROVIDER or TENANT_ADMIN
+        - check_user_permissions_for_domain_creation: TENANT_ADMIN only
+        They overlap for TENANT_ADMIN, which is what this test verifies.
         """
-        # Assign TENANT_ADMIN role (similar to domain creation requirement)
+        # Assign TENANT_ADMIN role (satisfies both methods)
         UserRole.objects.create(user=self.user, role=self.admin_role)
 
         result = self.rules.validate_connection_access(
@@ -149,27 +75,19 @@ class ConnectionValidationGovernanceIntegrationTest(TransactionTestCase):
         self.assertIn("has_permission", result.details)
         self.assertTrue(result.details["has_permission"])
 
-        # Verify GovernanceService would also allow this
+        # GovernanceService should also allow TENANT_ADMIN
         governance_service = GovernanceService(
             tenant_id=str(self.tenant.id), user_id=str(self.user.id)
         )
-        # Should not raise PermissionError
-        try:
-            governance_service.check_user_permissions_for_domain_creation(
-                user_id=str(self.user.id), tenant_id=str(self.tenant.id)
-            )
-            permission_allowed = True
-        except Exception:
-            permission_allowed = False
+        # Should not raise — let any unexpected exception propagate
+        governance_service.check_user_permissions_for_domain_creation(
+            user_id=str(self.user.id), tenant_id=str(self.tenant.id)
+        )
 
-        # Our validation should match GovernanceService behavior
-        self.assertTrue(permission_allowed)
-
-    @pytest.mark.timeout(600)  # TransactionTestCase + GovernanceService can exceed 300s under batch load
     def test_validate_connection_access_without_permission_governance_pattern(self):
         """
-        Test that validate_connection_access correctly identifies missing permissions
-        following GovernanceService pattern
+        Test that both validate_connection_access and GovernanceService
+        reject users with no roles assigned.
         """
         # User has no roles assigned
 
@@ -182,29 +100,22 @@ class ConnectionValidationGovernanceIntegrationTest(TransactionTestCase):
         self.assertGreater(len(result.errors), 0)
         self.assertTrue(any("required role" in err for err in result.errors))
 
-        # Verify GovernanceService would also reject this
+        # GovernanceService should raise PermissionError
         governance_service = GovernanceService(
             tenant_id=str(self.tenant.id), user_id=str(self.user.id)
         )
-        # Should raise PermissionError
-        try:
+        with self.assertRaises(PermissionError):
             governance_service.check_user_permissions_for_domain_creation(
                 user_id=str(self.user.id), tenant_id=str(self.tenant.id)
             )
-            permission_allowed = True
-        except Exception:
-            permission_allowed = False
-
-        # Our validation should match GovernanceService behavior
-        self.assertFalse(permission_allowed)
 
     def test_validate_connection_access_platform_admin_governance_pattern(self):
         """
-        Test that validate_connection_access correctly handles platform admins
-        following GovernanceService pattern
+        Test that both validate_connection_access and GovernanceService
+        allow platform admins regardless of tenant/role assignment.
         """
         platform_admin = User.objects.create_user(
-            email="platform@example.com",
+            email=f"platform-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=None,
             is_platform_admin=True,
@@ -219,58 +130,51 @@ class ConnectionValidationGovernanceIntegrationTest(TransactionTestCase):
         self.assertIn("user_is_platform_admin", result.details)
         self.assertTrue(result.details["user_is_platform_admin"])
 
-        # Verify GovernanceService also allows platform admins
+        # GovernanceService should also allow platform admins
         governance_service = GovernanceService(
             tenant_id=str(self.tenant.id), user_id=str(platform_admin.id)
         )
-        # Should not raise PermissionError for platform admin
-        try:
+        # Should not raise — let any unexpected exception propagate
+        governance_service.check_user_permissions_for_domain_creation(
+            user_id=str(platform_admin.id), tenant_id=str(self.tenant.id)
+        )
+
+    def test_access_and_domain_creation_differ_for_data_provider(self):
+        """
+        DATA_PROVIDER role grants marketplace connection access but does NOT
+        grant domain creation permission (which requires TENANT_ADMIN).
+
+        This test verifies the documented role difference between:
+        - validate_connection_access (DATA_PROVIDER or TENANT_ADMIN)
+        - check_user_permissions_for_domain_creation (TENANT_ADMIN only)
+        """
+        # User has DATA_PROVIDER role but NOT TENANT_ADMIN
+        UserRole.objects.create(user=self.user, role=self.provider_role)
+
+        # Connection access: DATA_PROVIDER is sufficient
+        result = self.rules.validate_connection_access(
+            user_id=str(self.user.id), tenant_id=str(self.tenant.id)
+        )
+        self.assertTrue(result.is_valid, msg=f"DATA_PROVIDER should have access: {result.errors}")
+
+        # Domain creation: DATA_PROVIDER alone is NOT sufficient
+        governance_service = GovernanceService(
+            tenant_id=str(self.tenant.id), user_id=str(self.user.id)
+        )
+        with self.assertRaises(PermissionError):
             governance_service.check_user_permissions_for_domain_creation(
-                user_id=str(platform_admin.id), tenant_id=str(self.tenant.id)
+                user_id=str(self.user.id), tenant_id=str(self.tenant.id)
             )
-            permission_allowed = True
-        except Exception:
-            permission_allowed = False
-
-        self.assertTrue(permission_allowed)
 
 
-class ConnectionValidationTenantServiceIntegrationTest(TransactionTestCase):
-    """
-    Integration tests for connection validation with TenantService.
-
-    Uses TransactionTestCase; tearDown ensures connection is open before super().tearDown().
-    """
+class ConnectionValidationTenantServiceIntegrationTest(TestCase):
+    """Integration tests for connection validation with TenantService."""
 
     def setUp(self):
-        """Set up test fixtures; retry up to 3 times on connection closed."""
-        _ensure_db_connection()
-        last_error = None
-        for _ in range(3):
-            try:
-                self._create_fixtures()
-                last_error = None
-                break
-            except (DjangoInterfaceError, OperationalError) as e:
-                last_error = e
-                if _is_connection_closed_error(e):
-                    _ensure_db_connection()
-                    continue
-                raise
-            except Exception as e:
-                if _is_connection_closed_error(e):
-                    last_error = e
-                    _ensure_db_connection()
-                    continue
-                raise
-        if last_error is not None:
-            raise last_error
-
-    def _create_fixtures(self):
-        """Create tenant, user, rules, role, and user-role. Unique slug per run to avoid collisions."""
+        """Create tenant, user, rules, role, and user-role."""
         slug_suffix = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant",
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
             slug=f"test-tenant-svc-{slug_suffix}",
             kyc_status=KYCStatus.VERIFIED,
         )
@@ -286,28 +190,6 @@ class ConnectionValidationTenantServiceIntegrationTest(TransactionTestCase):
             tenant=self.tenant, name="DATA_PROVIDER", defaults={"description": "Data Provider"}
         )
         UserRole.objects.create(user=self.user, role=self.provider_role)
-
-    def tearDown(self):
-        """Ensure connection then run TransactionTestCase teardown; retry on connection closed."""
-        last_err = None
-        for _ in range(3):
-            try:
-                _ensure_db_connection_for_teardown()
-                super().tearDown()
-                last_err = None
-                break
-            except (DjangoInterfaceError, OperationalError) as e:
-                last_err = e
-                if _is_connection_closed_error(e):
-                    continue
-                raise
-            except Exception as e:
-                if _is_connection_closed_error(e):
-                    last_err = e
-                    continue
-                raise
-        if last_err is not None:
-            raise last_err
 
     def test_validate_connection_access_tenant_service_integration(self):
         """
@@ -340,7 +222,7 @@ class ConnectionValidationTenantServiceIntegrationTest(TransactionTestCase):
         """
         uv_suffix = uuid.uuid4().hex[:8]
         unverified_tenant = Tenant.objects.create(
-            name="Unverified Tenant",
+            name=f"Unverified Tenant {uv_suffix}",
             slug=f"unverified-tenant-{uv_suffix}",
             kyc_status=KYCStatus.UNVERIFIED,
         )
@@ -432,7 +314,8 @@ class ConnectionValidationTenantServiceIntegrationTest(TransactionTestCase):
     def test_validate_connection_access_with_none_values(self):
         """Test error handling when user_id or tenant_id is None"""
         result = self.rules.validate_connection_access(
-            user_id=None, tenant_id=str(self.tenant.id)  # type: ignore[arg-type]
+            user_id=None,
+            tenant_id=str(self.tenant.id),  # type: ignore[arg-type]  # test: edge-case type exercise
         )
 
         self.assertIsInstance(result, ValidationResult)
@@ -440,7 +323,8 @@ class ConnectionValidationTenantServiceIntegrationTest(TransactionTestCase):
         self.assertGreater(len(result.errors), 0)
 
         result = self.rules.validate_connection_access(
-            user_id=str(self.user.id), tenant_id=None  # type: ignore[arg-type]
+            user_id=str(self.user.id),
+            tenant_id=None,  # type: ignore[arg-type]  # test: edge-case type exercise
         )
 
         self.assertIsInstance(result, ValidationResult)

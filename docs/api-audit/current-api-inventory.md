@@ -1,7 +1,7 @@
 # Current API Inventory from Codebase
 
 **Document Version**: 2.0.0
-**Last Updated**: 2026-02-25
+**Last Updated**: 2026-06-22
 **Source**: Static analysis of Django URL patterns and ViewSets
 **Task**: 9.6.3.3.2 - Update API inventory files
 
@@ -15,7 +15,7 @@ This document inventories all API endpoints extracted from the Django codebase b
 3. Extracting function-based views
 4. Verifying endpoint patterns match standardized conventions
 
-**Total Endpoints Found**: 568
+**Total Endpoints Found**: 884
 
 ---
 
@@ -85,7 +85,7 @@ This document inventories all API endpoints extracted from the Django codebase b
 | PATCH | `/api/v1/analytics/costs/{id}/` | `CostsViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/analytics/costs/{id}/` | `CostsViewSet.update` | update | Standard |
 
-### Audit (7 endpoints)
+### Audit (22 endpoints)
 
 **Base Route**: `/api/v1/audit/`
 
@@ -94,33 +94,27 @@ This document inventories all API endpoints extracted from the Django codebase b
 | GET | `/api/v1/audit/audit-events/` | `AuditEventViewSet.list` | list | Standard |
 | POST | `/api/v1/audit/audit-events/` | `AuditEventViewSet.create` | create | Standard |
 | GET | `/api/v1/audit/audit-events/export/` | `AuditEventViewSet.export` | export | Custom |
+| GET | `/api/v1/audit/audit-events/resource-activity/` | `AuditEventViewSet.resource_activity` | resource_activity | Custom |
 | DELETE | `/api/v1/audit/audit-events/{id}/` | `AuditEventViewSet.destroy` | destroy | Standard |
 | GET | `/api/v1/audit/audit-events/{id}/` | `AuditEventViewSet.retrieve` | retrieve | Standard |
 | PATCH | `/api/v1/audit/audit-events/{id}/` | `AuditEventViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/audit/audit-events/{id}/` | `AuditEventViewSet.update` | update | Standard |
+| GET | `/api/v1/audit/event-retention-policies/` | `AuditEventRetentionPolicyViewSet.list` | list | Standard |
+| POST | `/api/v1/audit/event-retention-policies/` | `AuditEventRetentionPolicyViewSet.create` | create | Standard |
+| DELETE | `/api/v1/audit/event-retention-policies/{id}/` | `AuditEventRetentionPolicyViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/audit/event-retention-policies/{id}/` | `AuditEventRetentionPolicyViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/audit/event-retention-policies/{id}/` | `AuditEventRetentionPolicyViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/audit/event-retention-policies/{id}/` | `AuditEventRetentionPolicyViewSet.update` | update | Standard |
+| GET | `/api/v1/audit/integrity/verify/` | `integrity_verify_view` | integrity_verify_view | Function-based |
+| POST | `/api/v1/audit/integrity/verify/` | `integrity_verify_view` | integrity_verify_view | Function-based |
+| GET | `/api/v1/audit/resource-activity/` | `ResourceActivityViewSet.list` | list | Standard |
+| POST | `/api/v1/audit/resource-activity/` | `ResourceActivityViewSet.create` | create | Standard |
+| DELETE | `/api/v1/audit/resource-activity/{id}/` | `ResourceActivityViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/audit/resource-activity/{id}/` | `ResourceActivityViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/audit/resource-activity/{id}/` | `ResourceActivityViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/audit/resource-activity/{id}/` | `ResourceActivityViewSet.update` | update | Standard |
 
-### Assets (14 endpoints)
-
-**Base Route**: `/api/v1/assets/`
-
-| Method | Path | View | Action | Type |
-|--------|------|------|--------|------|
-| GET | `/api/v1/assets/` | `AssetViewSet.list` | list | Standard |
-| POST | `/api/v1/assets/` | `AssetViewSet.create` | create | Standard |
-| GET | `/api/v1/assets/recommendations/` | `AssetViewSet.recommendations` | recommendations | Custom |
-| GET | `/api/v1/assets/{id}/` | `AssetViewSet.retrieve` | retrieve | Standard |
-| PUT | `/api/v1/assets/{id}/` | `AssetViewSet.update` | update | Standard |
-| PATCH | `/api/v1/assets/{id}/` | `AssetViewSet.partial_update` | partial_update | Standard |
-| DELETE | `/api/v1/assets/{id}/` | `AssetViewSet.destroy` | destroy | Standard |
-| POST | `/api/v1/assets/{id}/activate/` | `AssetViewSet.activate` | activate | Custom |
-| POST | `/api/v1/assets/{id}/contracts/` | `AssetViewSet.attach_contract` | attach_contract | Custom |
-| POST | `/api/v1/assets/{id}/datasets/` | `AssetViewSet.attach_dataset` | attach_dataset | Custom |
-| GET | `/api/v1/assets/{id}/dependencies/` | `AssetViewSet.dependencies` | dependencies | Custom |
-| GET | `/api/v1/assets/{id}/health-score/` | `AssetViewSet.health_score` | health_score | Custom |
-| POST | `/api/v1/assets/{id}/track-download/` | `AssetViewSet.track_download` | track_download | Custom |
-| POST | `/api/v1/assets/{id}/track-view/` | `AssetViewSet.track_view` | track_view | Custom |
-
-### Auth (32 endpoints)
+### Auth (42 endpoints)
 
 **Base Route**: `/api/v1/auth/`
 
@@ -140,6 +134,8 @@ This document inventories all API endpoints extracted from the Django codebase b
 | POST | `/api/v1/auth/logout/` | `logout` | logout | Function-based |
 | GET | `/api/v1/auth/me/` | `me` | me | Function-based |
 | POST | `/api/v1/auth/me/` | `me` | me | Function-based |
+| GET | `/api/v1/auth/me/tenants/` | `me_tenants` | me_tenants | Function-based |
+| POST | `/api/v1/auth/me/tenants/` | `me_tenants` | me_tenants | Function-based |
 | GET | `/api/v1/auth/password-reset/` | `password_reset_request` | password_reset_request | Function-based |
 | POST | `/api/v1/auth/password-reset/` | `password_reset_request` | password_reset_request | Function-based |
 | GET | `/api/v1/auth/password-reset/confirm/` | `password_reset_confirm` | password_reset_confirm | Function-based |
@@ -148,18 +144,26 @@ This document inventories all API endpoints extracted from the Django codebase b
 | POST | `/api/v1/auth/refresh/` | `refresh_token` | refresh_token | Function-based |
 | GET | `/api/v1/auth/register/` | `register` | register | Function-based |
 | POST | `/api/v1/auth/register/` | `register` | register | Function-based |
+| GET | `/api/v1/auth/resend-verification/` | `resend_verification_email` | resend_verification_email | Function-based |
+| POST | `/api/v1/auth/resend-verification/` | `resend_verification_email` | resend_verification_email | Function-based |
 | GET | `/api/v1/auth/sessions/` | `list_active_sessions` | list_active_sessions | Function-based |
 | POST | `/api/v1/auth/sessions/` | `list_active_sessions` | list_active_sessions | Function-based |
 | GET | `/api/v1/auth/sessions/<uuid:session_id>/revoke/` | `revoke_session` | revoke_session | Function-based |
 | POST | `/api/v1/auth/sessions/<uuid:session_id>/revoke/` | `revoke_session` | revoke_session | Function-based |
+| GET | `/api/v1/auth/sessions/end-all-others/` | `end_all_other_sessions` | end_all_other_sessions | Function-based |
+| POST | `/api/v1/auth/sessions/end-all-others/` | `end_all_other_sessions` | end_all_other_sessions | Function-based |
 | GET | `/api/v1/auth/sso/` | `SSOViewSet.list` | list | Standard |
 | POST | `/api/v1/auth/sso/` | `SSOViewSet.create` | create | Standard |
 | DELETE | `/api/v1/auth/sso/{id}/` | `SSOViewSet.destroy` | destroy | Standard |
 | GET | `/api/v1/auth/sso/{id}/` | `SSOViewSet.retrieve` | retrieve | Standard |
 | PATCH | `/api/v1/auth/sso/{id}/` | `SSOViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/auth/sso/{id}/` | `SSOViewSet.update` | update | Standard |
+| GET | `/api/v1/auth/switch-tenant/` | `switch_tenant` | switch_tenant | Function-based |
+| POST | `/api/v1/auth/switch-tenant/` | `switch_tenant` | switch_tenant | Function-based |
+| GET | `/api/v1/auth/verify-email/` | `verify_email` | verify_email | Function-based |
+| POST | `/api/v1/auth/verify-email/` | `verify_email` | verify_email | Function-based |
 
-### Baas (21 endpoints)
+### Baas (27 endpoints)
 
 **Base Route**: `/api/v1/baas/`
 
@@ -171,6 +175,12 @@ This document inventories all API endpoints extracted from the Django codebase b
 | GET | `/api/v1/baas/api-keys/{id}/` | `APIKeyViewSet.retrieve` | retrieve | Standard |
 | PATCH | `/api/v1/baas/api-keys/{id}/` | `APIKeyViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/baas/api-keys/{id}/` | `APIKeyViewSet.update` | update | Standard |
+| GET | `/api/v1/baas/billing-reports/` | `CustomerBillingReportViewSet.list` | list | Standard |
+| POST | `/api/v1/baas/billing-reports/` | `CustomerBillingReportViewSet.create` | create | Standard |
+| DELETE | `/api/v1/baas/billing-reports/{id}/` | `CustomerBillingReportViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/baas/billing-reports/{id}/` | `CustomerBillingReportViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/baas/billing-reports/{id}/` | `CustomerBillingReportViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/baas/billing-reports/{id}/` | `CustomerBillingReportViewSet.update` | update | Standard |
 | GET | `/api/v1/baas/docs/` | `DeveloperDocumentationViewSet.list` | list | Standard |
 | POST | `/api/v1/baas/docs/` | `DeveloperDocumentationViewSet.create` | create | Standard |
 | DELETE | `/api/v1/baas/docs/{id}/` | `DeveloperDocumentationViewSet.destroy` | destroy | Standard |
@@ -187,21 +197,58 @@ This document inventories all API endpoints extracted from the Django codebase b
 | PATCH | `/api/v1/baas/usage/{id}/` | `APIUsageViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/baas/usage/{id}/` | `APIUsageViewSet.update` | update | Standard |
 
-### Billing (15 endpoints)
+### Billing (52 endpoints)
 
 **Base Route**: `/api/v1/billing/`
 
 | Method | Path | View | Action | Type |
 |--------|------|------|--------|------|
+| GET | `/api/v1/billing/connect/onboarding-link/` | `connect_onboarding_link` | connect_onboarding_link | Function-based |
+| POST | `/api/v1/billing/connect/onboarding-link/` | `connect_onboarding_link` | connect_onboarding_link | Function-based |
+| GET | `/api/v1/billing/connect/payouts/` | `connect_payouts` | connect_payouts | Function-based |
+| POST | `/api/v1/billing/connect/payouts/` | `connect_payouts` | connect_payouts | Function-based |
+| GET | `/api/v1/billing/connect/status/` | `connect_status` | connect_status | Function-based |
+| POST | `/api/v1/billing/connect/status/` | `connect_status` | connect_status | Function-based |
+| GET | `/api/v1/billing/cost-overview/` | `CostOverviewView.list` | list | Standard |
+| POST | `/api/v1/billing/cost-overview/` | `CostOverviewView.create` | create | Standard |
+| DELETE | `/api/v1/billing/cost-overview/{id}/` | `CostOverviewView.destroy` | destroy | Standard |
+| GET | `/api/v1/billing/cost-overview/{id}/` | `CostOverviewView.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/billing/cost-overview/{id}/` | `CostOverviewView.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/billing/cost-overview/{id}/` | `CostOverviewView.update` | update | Standard |
 | GET | `/api/v1/billing/invoices/` | `InvoiceViewSet.list` | list | Standard |
 | POST | `/api/v1/billing/invoices/` | `InvoiceViewSet.create` | create | Standard |
 | DELETE | `/api/v1/billing/invoices/{id}/` | `InvoiceViewSet.destroy` | destroy | Standard |
 | GET | `/api/v1/billing/invoices/{id}/` | `InvoiceViewSet.retrieve` | retrieve | Standard |
 | PATCH | `/api/v1/billing/invoices/{id}/` | `InvoiceViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/billing/invoices/{id}/` | `InvoiceViewSet.update` | update | Standard |
+| GET | `/api/v1/billing/invoices/{id}/download/` | `InvoiceViewSet.download` | download | Custom |
+| GET | `/api/v1/billing/plans/` | `PlanAdminViewSet.list` | list | Standard |
+| POST | `/api/v1/billing/plans/` | `PlanAdminViewSet.create` | create | Standard |
+| DELETE | `/api/v1/billing/plans/{id}/` | `PlanAdminViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/billing/plans/{id}/` | `PlanAdminViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/billing/plans/{id}/` | `PlanAdminViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/billing/plans/{id}/` | `PlanAdminViewSet.update` | update | Standard |
+| PUT | `/api/v1/billing/plans/{id}/tier-profile/` | `PlanAdminViewSet.tier_profile` | tier_profile | Custom |
+| GET | `/api/v1/billing/public-pricing/` | `public_pricing` | public_pricing | Function-based |
+| POST | `/api/v1/billing/public-pricing/` | `public_pricing` | public_pricing | Function-based |
+| GET | `/api/v1/billing/refunds/` | `RefundViewSet.list` | list | Standard |
+| POST | `/api/v1/billing/refunds/` | `RefundViewSet.create` | create | Standard |
+| DELETE | `/api/v1/billing/refunds/{id}/` | `RefundViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/billing/refunds/{id}/` | `RefundViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/billing/refunds/{id}/` | `RefundViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/billing/refunds/{id}/` | `RefundViewSet.update` | update | Standard |
 | GET | `/api/v1/billing/subscription/` | `SubscriptionViewSet.list` | list | Standard |
 | POST | `/api/v1/billing/subscription/` | `SubscriptionViewSet.create` | create | Standard |
 | GET | `/api/v1/billing/subscription/current/` | `SubscriptionViewSet.current` | current | Custom |
+| POST | `/api/v1/billing/subscription/current/change-plan/` | `SubscriptionViewSet.change_plan` | change_plan | Custom |
+| GET | `/api/v1/billing/subscription/ml/` | `MLSubscriptionViewSet.list` | list | Standard |
+| POST | `/api/v1/billing/subscription/ml/` | `MLSubscriptionViewSet.create` | create | Standard |
+| GET | `/api/v1/billing/subscription/ml/current/` | `MLSubscriptionViewSet.current` | current | Custom |
+| POST | `/api/v1/billing/subscription/ml/current/change-plan/` | `MLSubscriptionViewSet.change_plan` | change_plan | Custom |
+| DELETE | `/api/v1/billing/subscription/ml/{id}/` | `MLSubscriptionViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/billing/subscription/ml/{id}/` | `MLSubscriptionViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/billing/subscription/ml/{id}/` | `MLSubscriptionViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/billing/subscription/ml/{id}/` | `MLSubscriptionViewSet.update` | update | Standard |
 | DELETE | `/api/v1/billing/subscription/{id}/` | `SubscriptionViewSet.destroy` | destroy | Standard |
 | GET | `/api/v1/billing/subscription/{id}/` | `SubscriptionViewSet.retrieve` | retrieve | Standard |
 | PATCH | `/api/v1/billing/subscription/{id}/` | `SubscriptionViewSet.partial_update` | partial_update | Standard |
@@ -209,7 +256,39 @@ This document inventories all API endpoints extracted from the Django codebase b
 | GET | `/api/v1/billing/webhooks/stripe/` | `stripe_webhook` | stripe_webhook | Function-based |
 | POST | `/api/v1/billing/webhooks/stripe/` | `stripe_webhook` | stripe_webhook | Function-based |
 
-### Compliance (7 endpoints)
+### Breach (25 endpoints)
+
+**Base Route**: `/api/v1/breach/`
+
+| Method | Path | View | Action | Type |
+|--------|------|------|--------|------|
+| GET | `/api/v1/breach/dashboard/` | `breach_dashboard` | breach_dashboard | Function-based |
+| POST | `/api/v1/breach/dashboard/` | `breach_dashboard` | breach_dashboard | Function-based |
+| GET | `/api/v1/breach/incidents/` | `BreachIncidentViewSet.list` | list | Standard |
+| POST | `/api/v1/breach/incidents/` | `BreachIncidentViewSet.create` | create | Standard |
+| DELETE | `/api/v1/breach/incidents/{id}/` | `BreachIncidentViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/breach/incidents/{id}/` | `BreachIncidentViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/breach/incidents/{id}/` | `BreachIncidentViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/breach/incidents/{id}/` | `BreachIncidentViewSet.update` | update | Standard |
+| PATCH | `/api/v1/breach/incidents/{id}/status/` | `BreachIncidentViewSet.transition_status` | transition_status | Custom |
+| GET | `/api/v1/breach/notifications/` | `BreachNotificationViewSet.list` | list | Standard |
+| POST | `/api/v1/breach/notifications/` | `BreachNotificationViewSet.create` | create | Standard |
+| DELETE | `/api/v1/breach/notifications/{id}/` | `BreachNotificationViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/breach/notifications/{id}/` | `BreachNotificationViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/breach/notifications/{id}/` | `BreachNotificationViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/breach/notifications/{id}/` | `BreachNotificationViewSet.update` | update | Standard |
+| POST | `/api/v1/breach/notifications/{id}/mark-sent/` | `BreachNotificationViewSet.mark_sent` | mark_sent | Custom |
+| GET | `/api/v1/breach/template-overrides/` | `BreachTenantTemplateOverrideViewSet.list` | list | Standard |
+| POST | `/api/v1/breach/template-overrides/` | `BreachTenantTemplateOverrideViewSet.create` | create | Standard |
+| POST | `/api/v1/breach/template-overrides/upsert/` | `BreachTenantTemplateOverrideViewSet.upsert` | upsert | Custom |
+| DELETE | `/api/v1/breach/template-overrides/{id}/` | `BreachTenantTemplateOverrideViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/breach/template-overrides/{id}/` | `BreachTenantTemplateOverrideViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/breach/template-overrides/{id}/` | `BreachTenantTemplateOverrideViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/breach/template-overrides/{id}/` | `BreachTenantTemplateOverrideViewSet.update` | update | Standard |
+| GET | `/api/v1/breach/templates/catalog/` | `breach_template_catalog` | breach_template_catalog | Function-based |
+| POST | `/api/v1/breach/templates/catalog/` | `breach_template_catalog` | breach_template_catalog | Function-based |
+
+### Compliance (12 endpoints)
 
 **Base Route**: `/api/v1/compliance/`
 
@@ -217,11 +296,53 @@ This document inventories all API endpoints extracted from the Django codebase b
 |--------|------|------|--------|------|
 | GET | `/api/v1/compliance/runs/` | `ComplianceRunViewSet.list` | list | Standard |
 | POST | `/api/v1/compliance/runs/` | `ComplianceRunViewSet.create` | create | Standard |
+| POST | `/api/v1/compliance/runs/warehouse-scan/` | `ComplianceRunViewSet.warehouse_scan` | warehouse_scan | Custom |
 | DELETE | `/api/v1/compliance/runs/{id}/` | `ComplianceRunViewSet.destroy` | destroy | Standard |
 | GET | `/api/v1/compliance/runs/{id}/` | `ComplianceRunViewSet.retrieve` | retrieve | Standard |
 | PATCH | `/api/v1/compliance/runs/{id}/` | `ComplianceRunViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/compliance/runs/{id}/` | `ComplianceRunViewSet.update` | update | Standard |
+| POST | `/api/v1/compliance/runs/{id}/cancel/` | `ComplianceRunViewSet.cancel` | cancel | Custom |
+| GET | `/api/v1/compliance/runs/{id}/export.csv/` | `ComplianceRunViewSet.export_csv` | export_csv | Custom |
+| GET | `/api/v1/compliance/runs/{id}/export.json/` | `ComplianceRunViewSet.export_json` | export_json | Custom |
 | GET | `/api/v1/compliance/runs/{id}/results/` | `ComplianceRunViewSet.results` | results | Custom |
+| POST | `/api/v1/compliance/runs/{id}/scan-warehouse/` | `ComplianceRunViewSet.scan_warehouse` | scan_warehouse | Custom |
+
+### Consent (15 endpoints)
+
+**Base Route**: `/api/v1/consent/`
+
+| Method | Path | View | Action | Type |
+|--------|------|------|--------|------|
+| GET | `/api/v1/consent/consent-dashboard/` | `consent_dashboard` | consent_dashboard | Function-based |
+| POST | `/api/v1/consent/consent-dashboard/` | `consent_dashboard` | consent_dashboard | Function-based |
+| GET | `/api/v1/consent/consent-purposes/` | `ConsentPurposeViewSet.list` | list | Standard |
+| POST | `/api/v1/consent/consent-purposes/` | `ConsentPurposeViewSet.create` | create | Standard |
+| DELETE | `/api/v1/consent/consent-purposes/{id}/` | `ConsentPurposeViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/consent/consent-purposes/{id}/` | `ConsentPurposeViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/consent/consent-purposes/{id}/` | `ConsentPurposeViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/consent/consent-purposes/{id}/` | `ConsentPurposeViewSet.update` | update | Standard |
+| GET | `/api/v1/consent/consent-records/` | `ConsentRecordViewSet.list` | list | Standard |
+| POST | `/api/v1/consent/consent-records/` | `ConsentRecordViewSet.create` | create | Standard |
+| DELETE | `/api/v1/consent/consent-records/{id}/` | `ConsentRecordViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/consent/consent-records/{id}/` | `ConsentRecordViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/consent/consent-records/{id}/` | `ConsentRecordViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/consent/consent-records/{id}/` | `ConsentRecordViewSet.update` | update | Standard |
+| POST | `/api/v1/consent/consent-records/{id}/revoke/` | `ConsentRecordViewSet.revoke` | revoke | Custom |
+
+### Data_movement (8 endpoints)
+
+**Base Route**: `/api/v1/data_movement/`
+
+| Method | Path | View | Action | Type |
+|--------|------|------|--------|------|
+| GET | `/api/v1/data_movement/config/` | `DataMovementConfigViewSet.list` | list | Standard |
+| POST | `/api/v1/data_movement/config/` | `DataMovementConfigViewSet.create` | create | Standard |
+| DELETE | `/api/v1/data_movement/config/{id}/` | `DataMovementConfigViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/data_movement/config/{id}/` | `DataMovementConfigViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/data_movement/config/{id}/` | `DataMovementConfigViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/data_movement/config/{id}/` | `DataMovementConfigViewSet.update` | update | Standard |
+| GET | `/api/v1/data_movement/internal/config/<str:direction>/<uuid:resource_id>/` | `internal_pipeline_config` | internal_pipeline_config | Function-based |
+| POST | `/api/v1/data_movement/internal/config/<str:direction>/<uuid:resource_id>/` | `internal_pipeline_config` | internal_pipeline_config | Function-based |
 
 ### Developer (40 endpoints)
 
@@ -270,31 +391,72 @@ This document inventories all API endpoints extracted from the Django codebase b
 | PATCH | `/api/v1/developer/sdk/{id}/` | `SDKDocumentationViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/developer/sdk/{id}/` | `SDKDocumentationViewSet.update` | update | Standard |
 
-### Datasets (5 endpoints)
+### Dpia (12 endpoints)
 
-**Base Route**: `/api/v1/datasets/`
+**Base Route**: `/api/v1/dpia/`
 
 | Method | Path | View | Action | Type |
 |--------|------|------|--------|------|
-| GET | `/api/v1/datasets/` | `DatasetViewSet.list` | list | Standard |
-| POST | `/api/v1/datasets/` | `DatasetViewSet.create` | create | Standard |
-| GET | `/api/v1/datasets/{id}/` | `DatasetViewSet.retrieve` | retrieve | Standard |
-| GET | `/api/v1/datasets/{id}/versions/` | `DatasetViewSet.versions` | versions | Custom |
-| GET | `/api/v1/datasets/{id}/versions/compare/` | `DatasetViewSet.compare_versions` | compare_versions | Custom |
+| GET | `/api/v1/dpia/records/` | `DpiaViewSet.list` | list | Standard |
+| POST | `/api/v1/dpia/records/` | `DpiaViewSet.create` | create | Standard |
+| GET | `/api/v1/dpia/records/asset-status/` | `DpiaViewSet.asset_status` | asset_status | Custom |
+| DELETE | `/api/v1/dpia/records/{id}/` | `DpiaViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/dpia/records/{id}/` | `DpiaViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/dpia/records/{id}/` | `DpiaViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/dpia/records/{id}/` | `DpiaViewSet.update` | update | Standard |
+| POST | `/api/v1/dpia/records/{id}/consultation/complete/` | `DpiaViewSet.consultation_complete` | consultation_complete | Custom |
+| GET | `/api/v1/dpia/records/{id}/diff/` | `DpiaViewSet.diff` | diff | Custom |
+| POST | `/api/v1/dpia/records/{id}/new-version/` | `DpiaViewSet.new_version` | new_version | Custom |
+| POST | `/api/v1/dpia/records/{id}/review/` | `DpiaViewSet.review` | review | Custom |
+| POST | `/api/v1/dpia/records/{id}/submit/` | `DpiaViewSet.submit` | submit | Custom |
 
-### Dq (7 endpoints)
+### Dq (24 endpoints)
 
 **Base Route**: `/api/v1/dq/`
 
 | Method | Path | View | Action | Type |
 |--------|------|------|--------|------|
+| GET | `/api/v1/dq/alerting-rules/` | `DQAlertingRuleViewSet.list` | list | Standard |
+| POST | `/api/v1/dq/alerting-rules/` | `DQAlertingRuleViewSet.create` | create | Standard |
+| DELETE | `/api/v1/dq/alerting-rules/{id}/` | `DQAlertingRuleViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/dq/alerting-rules/{id}/` | `DQAlertingRuleViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/dq/alerting-rules/{id}/` | `DQAlertingRuleViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/dq/alerting-rules/{id}/` | `DQAlertingRuleViewSet.update` | update | Standard |
+| GET | `/api/v1/dq/quality/` | `DQQualityViewSet.list` | list | Standard |
+| POST | `/api/v1/dq/quality/` | `DQQualityViewSet.create` | create | Standard |
+| GET | `/api/v1/dq/quality/anomalies/` | `DQQualityViewSet.anomalies` | anomalies | Custom |
+| GET | `/api/v1/dq/quality/root_cause_analysis/` | `DQQualityViewSet.root_cause_analysis` | root_cause_analysis | Custom |
+| GET | `/api/v1/dq/quality/scorecards/` | `DQQualityViewSet.scorecards` | scorecards | Custom |
+| GET | `/api/v1/dq/quality/trends/` | `DQQualityViewSet.trends` | trends | Custom |
+| DELETE | `/api/v1/dq/quality/{id}/` | `DQQualityViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/dq/quality/{id}/` | `DQQualityViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/dq/quality/{id}/` | `DQQualityViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/dq/quality/{id}/` | `DQQualityViewSet.update` | update | Standard |
 | GET | `/api/v1/dq/runs/` | `DQRunViewSet.list` | list | Standard |
 | POST | `/api/v1/dq/runs/` | `DQRunViewSet.create` | create | Standard |
+| POST | `/api/v1/dq/runs/warehouse-run/` | `DQRunViewSet.warehouse_run` | warehouse_run | Custom |
 | DELETE | `/api/v1/dq/runs/{id}/` | `DQRunViewSet.destroy` | destroy | Standard |
 | GET | `/api/v1/dq/runs/{id}/` | `DQRunViewSet.retrieve` | retrieve | Standard |
 | PATCH | `/api/v1/dq/runs/{id}/` | `DQRunViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/dq/runs/{id}/` | `DQRunViewSet.update` | update | Standard |
 | GET | `/api/v1/dq/runs/{id}/results/` | `DQRunViewSet.results` | results | Custom |
+
+### Dsar (10 endpoints)
+
+**Base Route**: `/api/v1/dsar/`
+
+| Method | Path | View | Action | Type |
+|--------|------|------|--------|------|
+| GET | `/api/v1/dsar/requests/` | `DSARRequestViewSet.list` | list | Standard |
+| POST | `/api/v1/dsar/requests/` | `DSARRequestViewSet.create` | create | Standard |
+| DELETE | `/api/v1/dsar/requests/{id}/` | `DSARRequestViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/dsar/requests/{id}/` | `DSARRequestViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/dsar/requests/{id}/` | `DSARRequestViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/dsar/requests/{id}/` | `DSARRequestViewSet.update` | update | Standard |
+| POST | `/api/v1/dsar/requests/{id}/issue_download_url/` | `DSARRequestViewSet.issue_download_url` | issue_download_url | Custom |
+| POST | `/api/v1/dsar/requests/{id}/legal_hold/` | `DSARRequestViewSet.legal_hold` | legal_hold | Custom |
+| POST | `/api/v1/dsar/requests/{id}/materialize_package/` | `DSARRequestViewSet.materialize_package` | materialize_package | Custom |
+| POST | `/api/v1/dsar/requests/{id}/reject/` | `DSARRequestViewSet.reject` | reject | Custom |
 
 ### Events (2 endpoints)
 
@@ -376,7 +538,7 @@ This document inventories all API endpoints extracted from the Django codebase b
 | GET | `/api/v1/health/live/` | `liveness` | liveness | Function-based |
 | POST | `/api/v1/health/live/` | `liveness` | liveness | Function-based |
 
-### Hub (2 endpoints)
+### Hub (4 endpoints)
 
 **Base Route**: `/api/v1/hub/`
 
@@ -384,13 +546,21 @@ This document inventories all API endpoints extracted from the Django codebase b
 |--------|------|------|--------|------|
 | GET | `/api/v1/hub/admin/` | `urls` | urls | Function-based |
 | POST | `/api/v1/hub/admin/` | `urls` | urls | Function-based |
+| GET | `/api/v1/hub/api/csp-report/` | `csp_report_view` | csp_report_view | Function-based |
+| POST | `/api/v1/hub/api/csp-report/` | `csp_report_view` | csp_report_view | Function-based |
 
-### Integrations (24 endpoints)
+### Integrations (30 endpoints)
 
 **Base Route**: `/api/v1/integrations/`
 
 | Method | Path | View | Action | Type |
 |--------|------|------|--------|------|
+| GET | `/api/v1/integrations/federated-import/` | `FederatedImportViewSet.list` | list | Standard |
+| POST | `/api/v1/integrations/federated-import/` | `FederatedImportViewSet.create` | create | Standard |
+| DELETE | `/api/v1/integrations/federated-import/{id}/` | `FederatedImportViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/integrations/federated-import/{id}/` | `FederatedImportViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/integrations/federated-import/{id}/` | `FederatedImportViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/integrations/federated-import/{id}/` | `FederatedImportViewSet.update` | update | Standard |
 | GET | `/api/v1/integrations/marketplace/connections/` | `MarketplaceConnectionViewSet.list` | list | Standard |
 | POST | `/api/v1/integrations/marketplace/connections/` | `MarketplaceConnectionViewSet.create` | create | Standard |
 | DELETE | `/api/v1/integrations/marketplace/connections/{id}/` | `MarketplaceConnectionViewSet.destroy` | destroy | Standard |
@@ -416,7 +586,22 @@ This document inventories all API endpoints extracted from the Django codebase b
 | PUT | `/api/v1/integrations/marketplace/sync/{id}/` | `MarketplaceSyncJobViewSet.update` | update | Standard |
 | POST | `/api/v1/integrations/marketplace/sync/{id}/cancel/` | `MarketplaceSyncJobViewSet.cancel` | cancel | Custom |
 
-### Marketplace (33 endpoints)
+### Jobs (8 endpoints)
+
+**Base Route**: `/api/v1/jobs/`
+
+| Method | Path | View | Action | Type |
+|--------|------|------|--------|------|
+| GET | `/api/v1/jobs/dlq/` | `FailedJobDLQViewSet.list` | list | Standard |
+| POST | `/api/v1/jobs/dlq/` | `FailedJobDLQViewSet.create` | create | Standard |
+| POST | `/api/v1/jobs/dlq/purge_resolved/` | `FailedJobDLQViewSet.purge_resolved` | purge_resolved | Custom |
+| DELETE | `/api/v1/jobs/dlq/{id}/` | `FailedJobDLQViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/jobs/dlq/{id}/` | `FailedJobDLQViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/jobs/dlq/{id}/` | `FailedJobDLQViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/jobs/dlq/{id}/` | `FailedJobDLQViewSet.update` | update | Standard |
+| POST | `/api/v1/jobs/dlq/{id}/retry/` | `FailedJobDLQViewSet.retry` | retry | Custom |
+
+### Marketplace (42 endpoints)
 
 **Base Route**: `/api/v1/marketplace/`
 
@@ -442,6 +627,7 @@ This document inventories all API endpoints extracted from the Django codebase b
 | PATCH | `/api/v1/marketplace/listings/{id}/` | `ListingViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/marketplace/listings/{id}/` | `ListingViewSet.update` | update | Standard |
 | GET | `/api/v1/marketplace/listings/{id}/download/` | `ListingViewSet.download` | download | Custom |
+| GET | `/api/v1/marketplace/listings/{id}/lineage/` | `ListingViewSet.lineage` | lineage | Custom |
 | GET | `/api/v1/marketplace/listings/{id}/preview/` | `ListingViewSet.preview` | preview | Custom |
 | GET | `/api/v1/marketplace/orders/` | `OrderViewSet.list` | list | Standard |
 | POST | `/api/v1/marketplace/orders/` | `OrderViewSet.create` | create | Standard |
@@ -455,6 +641,14 @@ This document inventories all API endpoints extracted from the Django codebase b
 | GET | `/api/v1/marketplace/payment-gateways/{id}/` | `PaymentGatewayViewSet.retrieve` | retrieve | Standard |
 | PATCH | `/api/v1/marketplace/payment-gateways/{id}/` | `PaymentGatewayViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/marketplace/payment-gateways/{id}/` | `PaymentGatewayViewSet.update` | update | Standard |
+| GET | `/api/v1/marketplace/saved-searches/` | `SavedSearchViewSet.list` | list | Standard |
+| POST | `/api/v1/marketplace/saved-searches/` | `SavedSearchViewSet.create` | create | Standard |
+| DELETE | `/api/v1/marketplace/saved-searches/{id}/` | `SavedSearchViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/marketplace/saved-searches/{id}/` | `SavedSearchViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/marketplace/saved-searches/{id}/` | `SavedSearchViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/marketplace/saved-searches/{id}/` | `SavedSearchViewSet.update` | update | Standard |
+| GET | `/api/v1/marketplace/webhooks/stripe/` | `stripe_marketplace_webhook` | stripe_marketplace_webhook | Function-based |
+| POST | `/api/v1/marketplace/webhooks/stripe/` | `stripe_marketplace_webhook` | stripe_marketplace_webhook | Function-based |
 
 ### Mesh (45 endpoints)
 
@@ -508,12 +702,18 @@ This document inventories all API endpoints extracted from the Django codebase b
 | PATCH | `/api/v1/mesh/topology/{id}/` | `TopologyViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/mesh/topology/{id}/` | `TopologyViewSet.update` | update | Standard |
 
-### Ml (25 endpoints)
+### Ml (32 endpoints)
 
 **Base Route**: `/api/v1/ml/`
 
 | Method | Path | View | Action | Type |
 |--------|------|------|--------|------|
+| GET | `/api/v1/ml/ab-tests/` | `ABTestViewSet.list` | list | Standard |
+| POST | `/api/v1/ml/ab-tests/` | `ABTestViewSet.create` | create | Standard |
+| DELETE | `/api/v1/ml/ab-tests/{id}/` | `ABTestViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/ml/ab-tests/{id}/` | `ABTestViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/ml/ab-tests/{id}/` | `ABTestViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/ml/ab-tests/{id}/` | `ABTestViewSet.update` | update | Standard |
 | GET | `/api/v1/ml/deployments/` | `InferenceViewSet.list` | list | Standard |
 | POST | `/api/v1/ml/deployments/` | `InferenceViewSet.create` | create | Standard |
 | POST | `/api/v1/ml/deployments/predict/` | `InferenceViewSet.predict` | predict | Custom |
@@ -538,7 +738,28 @@ This document inventories all API endpoints extracted from the Django codebase b
 | PUT | `/api/v1/ml/models/{id}/` | `MLModelViewSet.update` | update | Standard |
 | GET | `/api/v1/ml/models/{id}/datasets/` | `MLModelViewSet.get_datasets` | get_datasets | Custom |
 | POST | `/api/v1/ml/models/{id}/link-dataset/` | `MLModelViewSet.link_dataset` | link_dataset | Custom |
+| POST | `/api/v1/ml/models/{id}/predict/` | `MLModelViewSet.predict` | predict | Custom |
 | POST | `/api/v1/ml/models/{id}/sync-from-odh/` | `MLModelViewSet.sync_from_odh` | sync_from_odh | Custom |
+
+### Notifications (13 endpoints)
+
+**Base Route**: `/api/v1/notifications/`
+
+| Method | Path | View | Action | Type |
+|--------|------|------|--------|------|
+| GET | `/api/v1/notifications/unsubscribe/` | `marketing_unsubscribe` | marketing_unsubscribe | Function-based |
+| POST | `/api/v1/notifications/unsubscribe/` | `marketing_unsubscribe` | marketing_unsubscribe | Function-based |
+| GET | `/api/v1/notifications/unsubscribe/<str:token>/` | `marketing_unsubscribe` | marketing_unsubscribe | Function-based |
+| POST | `/api/v1/notifications/unsubscribe/<str:token>/` | `marketing_unsubscribe` | marketing_unsubscribe | Function-based |
+| GET | `/api/v1/notifications/user-notifications/` | `UserNotificationViewSet.list` | list | Standard |
+| POST | `/api/v1/notifications/user-notifications/` | `UserNotificationViewSet.create` | create | Standard |
+| POST | `/api/v1/notifications/user-notifications/read-all/` | `UserNotificationViewSet.mark_all_read` | mark_all_read | Custom |
+| GET | `/api/v1/notifications/user-notifications/unread-count/` | `UserNotificationViewSet.unread_count` | unread_count | Custom |
+| DELETE | `/api/v1/notifications/user-notifications/{id}/` | `UserNotificationViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/notifications/user-notifications/{id}/` | `UserNotificationViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/notifications/user-notifications/{id}/` | `UserNotificationViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/notifications/user-notifications/{id}/` | `UserNotificationViewSet.update` | update | Standard |
+| POST | `/api/v1/notifications/user-notifications/{id}/read/` | `UserNotificationViewSet.mark_read` | mark_read | Custom |
 
 ### Observability (19 endpoints)
 
@@ -566,6 +787,19 @@ This document inventories all API endpoints extracted from the Django codebase b
 | PATCH | `/api/v1/observability/observability/{id}/` | `ObservabilityViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/observability/observability/{id}/` | `ObservabilityViewSet.update` | update | Standard |
 
+### Openlineage (6 endpoints)
+
+**Base Route**: `/api/v1/openlineage/`
+
+| Method | Path | View | Action | Type |
+|--------|------|------|--------|------|
+| GET | `/api/v1/openlineage/events/` | `openlineage_events_view` | openlineage_events_view | Function-based |
+| POST | `/api/v1/openlineage/events/` | `openlineage_events_view` | openlineage_events_view | Function-based |
+| GET | `/api/v1/openlineage/keys/` | `openlineage_keys_collection_view` | openlineage_keys_collection_view | Function-based |
+| POST | `/api/v1/openlineage/keys/` | `openlineage_keys_collection_view` | openlineage_keys_collection_view | Function-based |
+| GET | `/api/v1/openlineage/keys/<uuid:pk>/` | `openlineage_keys_detail_view` | openlineage_keys_detail_view | Function-based |
+| POST | `/api/v1/openlineage/keys/<uuid:pk>/` | `openlineage_keys_detail_view` | openlineage_keys_detail_view | Function-based |
+
 ### Platform (17 endpoints)
 
 **Base Route**: `/api/v1/platform/`
@@ -589,6 +823,50 @@ This document inventories all API endpoints extracted from the Django codebase b
 | PUT | `/api/v1/platform/users/{id}/` | `PlatformUserViewSet.update` | update | Standard |
 | GET | `/api/v1/platform/users/{id}/erasure-requests/` | `PlatformUserViewSet.erasure_requests` | erasure_requests | Custom |
 | POST | `/api/v1/platform/users/{id}/request-erasure/` | `PlatformUserViewSet.request_erasure` | request_erasure | Custom |
+
+### Processor_agreements (18 endpoints)
+
+**Base Route**: `/api/v1/processor_agreements/`
+
+| Method | Path | View | Action | Type |
+|--------|------|------|--------|------|
+| GET | `/api/v1/processor_agreements/asset-processor-links/` | `AssetProcessorLinkViewSet.list` | list | Standard |
+| POST | `/api/v1/processor_agreements/asset-processor-links/` | `AssetProcessorLinkViewSet.create` | create | Standard |
+| DELETE | `/api/v1/processor_agreements/asset-processor-links/{id}/` | `AssetProcessorLinkViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/processor_agreements/asset-processor-links/{id}/` | `AssetProcessorLinkViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/processor_agreements/asset-processor-links/{id}/` | `AssetProcessorLinkViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/processor_agreements/asset-processor-links/{id}/` | `AssetProcessorLinkViewSet.update` | update | Standard |
+| GET | `/api/v1/processor_agreements/processor-agreements/` | `ProcessorAgreementViewSet.list` | list | Standard |
+| POST | `/api/v1/processor_agreements/processor-agreements/` | `ProcessorAgreementViewSet.create` | create | Standard |
+| DELETE | `/api/v1/processor_agreements/processor-agreements/{id}/` | `ProcessorAgreementViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/processor_agreements/processor-agreements/{id}/` | `ProcessorAgreementViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/processor_agreements/processor-agreements/{id}/` | `ProcessorAgreementViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/processor_agreements/processor-agreements/{id}/` | `ProcessorAgreementViewSet.update` | update | Standard |
+| GET | `/api/v1/processor_agreements/processors/` | `ProcessorViewSet.list` | list | Standard |
+| POST | `/api/v1/processor_agreements/processors/` | `ProcessorViewSet.create` | create | Standard |
+| DELETE | `/api/v1/processor_agreements/processors/{id}/` | `ProcessorViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/processor_agreements/processors/{id}/` | `ProcessorViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/processor_agreements/processors/{id}/` | `ProcessorViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/processor_agreements/processors/{id}/` | `ProcessorViewSet.update` | update | Standard |
+
+### Ropa (12 endpoints)
+
+**Base Route**: `/api/v1/ropa/`
+
+| Method | Path | View | Action | Type |
+|--------|------|------|--------|------|
+| POST | `/api/v1/ropa/generate/` | `generate_post` | generate_post | Function-based |
+| GET | `/api/v1/ropa/generations/` | `RopaGenerationViewSet.list` | list | Standard |
+| POST | `/api/v1/ropa/generations/` | `RopaGenerationViewSet.create` | create | Standard |
+| POST | `/api/v1/ropa/generations/generate/` | `RopaGenerationViewSet.generate` | generate | Custom |
+| GET | `/api/v1/ropa/generations/preview/` | `RopaGenerationViewSet.preview` | preview | Custom |
+| DELETE | `/api/v1/ropa/generations/{id}/` | `RopaGenerationViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/ropa/generations/{id}/` | `RopaGenerationViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/ropa/generations/{id}/` | `RopaGenerationViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/ropa/generations/{id}/` | `RopaGenerationViewSet.update` | update | Standard |
+| DELETE | `/api/v1/ropa/generations/{id}/delete/` | `RopaGenerationViewSet.remove` | remove | Custom |
+| GET | `/api/v1/ropa/generations/{id}/download/` | `RopaGenerationViewSet.download` | download | Custom |
+| PATCH | `/api/v1/ropa/generations/{id}/update/` | `RopaGenerationViewSet.update_metadata` | update_metadata | Custom |
 
 ### Scheduled_export (6 endpoints)
 
@@ -616,7 +894,7 @@ This document inventories all API endpoints extracted from the Django codebase b
 | PATCH | `/api/v1/scheduled_ingestion/runs/{id}/` | `ScheduledIngestionRunViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/scheduled_ingestion/runs/{id}/` | `ScheduledIngestionRunViewSet.update` | update | Standard |
 
-### Semantic (16 endpoints)
+### Semantic (49 endpoints)
 
 **Base Route**: `/api/v1/semantic/`
 
@@ -624,12 +902,43 @@ This document inventories all API endpoints extracted from the Django codebase b
 |--------|------|------|--------|------|
 | GET | `/api/v1/semantic/context.jsonld/` | `get_jsonld_context` | get_jsonld_context | Function-based |
 | POST | `/api/v1/semantic/context.jsonld/` | `get_jsonld_context` | get_jsonld_context | Function-based |
+| GET | `/api/v1/semantic/context/` | `get_jsonld_context` | get_jsonld_context | Function-based |
+| POST | `/api/v1/semantic/context/` | `get_jsonld_context` | get_jsonld_context | Function-based |
+| GET | `/api/v1/semantic/export/` | `rdf_export` | rdf_export | Function-based |
+| POST | `/api/v1/semantic/export/` | `rdf_export` | rdf_export | Function-based |
 | GET | `/api/v1/semantic/id/<str:resource_type>/<str:resource_id>/` | `resolve_uri` | resolve_uri | Function-based |
 | POST | `/api/v1/semantic/id/<str:resource_type>/<str:resource_id>/` | `resolve_uri` | resolve_uri | Function-based |
 | GET | `/api/v1/semantic/id/field/<str:asset_uuid>/<str:field_name>/` | `resolve_field_uri` | resolve_field_uri | Function-based |
 | POST | `/api/v1/semantic/id/field/<str:asset_uuid>/<str:field_name>/` | `resolve_field_uri` | resolve_field_uri | Function-based |
+| GET | `/api/v1/semantic/ldn/inbox/<str:tenant_id>/` | `ldn_inbox_list` | ldn_inbox_list | Function-based |
+| POST | `/api/v1/semantic/ldn/inbox/<str:tenant_id>/` | `ldn_inbox_list` | ldn_inbox_list | Function-based |
+| POST | `/api/v1/semantic/ldn/inbox/<str:tenant_id>/` | `ldn_inbox_post` | ldn_inbox_post | Function-based |
+| GET | `/api/v1/semantic/ldn/inbox/<str:tenant_id>/<uuid:inbox_id>/` | `ldn_inbox_detail` | ldn_inbox_detail | Function-based |
+| POST | `/api/v1/semantic/ldn/inbox/<str:tenant_id>/<uuid:inbox_id>/` | `ldn_inbox_detail` | ldn_inbox_detail | Function-based |
+| GET | `/api/v1/semantic/ldn/subscriptions/` | `LdnSubscriptionViewSet.list` | list | Standard |
+| POST | `/api/v1/semantic/ldn/subscriptions/` | `LdnSubscriptionViewSet.create` | create | Standard |
+| DELETE | `/api/v1/semantic/ldn/subscriptions/{id}/` | `LdnSubscriptionViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/semantic/ldn/subscriptions/{id}/` | `LdnSubscriptionViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/semantic/ldn/subscriptions/{id}/` | `LdnSubscriptionViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/semantic/ldn/subscriptions/{id}/` | `LdnSubscriptionViewSet.update` | update | Standard |
+| GET | `/api/v1/semantic/ontologies/` | `TenantOntologyViewSet.list` | list | Standard |
+| POST | `/api/v1/semantic/ontologies/` | `TenantOntologyViewSet.create` | create | Standard |
+| DELETE | `/api/v1/semantic/ontologies/{id}/` | `TenantOntologyViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/semantic/ontologies/{id}/` | `TenantOntologyViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/semantic/ontologies/{id}/` | `TenantOntologyViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/semantic/ontologies/{id}/` | `TenantOntologyViewSet.update` | update | Standard |
 | GET | `/api/v1/semantic/ontology/` | `get_ontology` | get_ontology | Function-based |
 | POST | `/api/v1/semantic/ontology/` | `get_ontology` | get_ontology | Function-based |
+| GET | `/api/v1/semantic/rdf/ingest/` | `rdf_ingest` | rdf_ingest | Function-based |
+| POST | `/api/v1/semantic/rdf/ingest/` | `rdf_ingest` | rdf_ingest | Function-based |
+| GET | `/api/v1/semantic/relationships/<uuid:contract_id>/` | `contract_relationships` | contract_relationships | Function-based |
+| POST | `/api/v1/semantic/relationships/<uuid:contract_id>/` | `contract_relationships` | contract_relationships | Function-based |
+| GET | `/api/v1/semantic/resource/<str:resource_type>/<str:resource_id>/` | `dereference_resource` | dereference_resource | Function-based |
+| POST | `/api/v1/semantic/resource/<str:resource_type>/<str:resource_id>/` | `dereference_resource` | dereference_resource | Function-based |
+| GET | `/api/v1/semantic/resource/<str:resource_type>/<str:resource_id>/timemap/` | `semantic_timemap` | semantic_timemap | Function-based |
+| POST | `/api/v1/semantic/resource/<str:resource_type>/<str:resource_id>/timemap/` | `semantic_timemap` | semantic_timemap | Function-based |
+| GET | `/api/v1/semantic/resource/<str:resource_type>/<str:resource_id>/version/<str:snapshot_at>/` | `dereference_versioned_resource` | dereference_versioned_resource | Function-based |
+| POST | `/api/v1/semantic/resource/<str:resource_type>/<str:resource_id>/version/<str:snapshot_at>/` | `dereference_versioned_resource` | dereference_versioned_resource | Function-based |
 | GET | `/api/v1/semantic/semantic-resources/` | `SemanticResourceViewSet.list` | list | Standard |
 | POST | `/api/v1/semantic/semantic-resources/` | `SemanticResourceViewSet.create` | create | Standard |
 | DELETE | `/api/v1/semantic/semantic-resources/{id}/` | `SemanticResourceViewSet.destroy` | destroy | Standard |
@@ -638,6 +947,8 @@ This document inventories all API endpoints extracted from the Django codebase b
 | PUT | `/api/v1/semantic/semantic-resources/{id}/` | `SemanticResourceViewSet.update` | update | Standard |
 | GET | `/api/v1/semantic/sparql/` | `sparql_query` | sparql_query | Function-based |
 | POST | `/api/v1/semantic/sparql/` | `sparql_query` | sparql_query | Function-based |
+| GET | `/api/v1/semantic/sparql/description/` | `sparql_service_description` | sparql_service_description | Function-based |
+| POST | `/api/v1/semantic/sparql/description/` | `sparql_service_description` | sparql_service_description | Function-based |
 
 ### Social (51 endpoints)
 
@@ -697,7 +1008,7 @@ This document inventories all API endpoints extracted from the Django codebase b
 | POST | `/api/v1/social/reviews/{id}/approve/` | `ReviewViewSet.approve` | approve | Custom |
 | POST | `/api/v1/social/reviews/{id}/reject/` | `ReviewViewSet.reject` | reject | Custom |
 
-### Tenants (8 endpoints)
+### Tenants (18 endpoints)
 
 **Base Route**: `/api/v1/tenants/`
 
@@ -705,12 +1016,64 @@ This document inventories all API endpoints extracted from the Django codebase b
 |--------|------|------|--------|------|
 | GET | `/api/v1/tenants/config/` | `TenantConfigViewSet.list` | list | Standard |
 | POST | `/api/v1/tenants/config/` | `TenantConfigViewSet.create` | create | Standard |
+| GET | `/api/v1/tenants/config/me/config/` | `TenantConfigViewSet.me_config` | me_config | Custom |
+| PATCH | `/api/v1/tenants/config/me/config/` | `TenantConfigViewSet.me_config` | me_config | Custom |
+| GET | `/api/v1/tenants/config/me/feature-flag-history/` | `TenantConfigViewSet.me_feature_flag_history` | me_feature_flag_history | Custom |
+| GET | `/api/v1/tenants/config/me/feature-flags/` | `TenantConfigViewSet.me_feature_flags` | me_feature_flags | Custom |
+| PATCH | `/api/v1/tenants/config/me/feature-flags/` | `TenantConfigViewSet.me_feature_flags` | me_feature_flags | Custom |
+| POST | `/api/v1/tenants/config/me/seed-sample/` | `TenantConfigViewSet.seed_sample` | seed_sample | Custom |
+| GET | `/api/v1/tenants/config/me/tax-id/` | `TenantConfigViewSet.me_tax_id` | me_tax_id | Custom |
+| POST | `/api/v1/tenants/config/me/tax-id/` | `TenantConfigViewSet.me_tax_id` | me_tax_id | Custom |
 | GET | `/api/v1/tenants/config/me/usage/` | `TenantConfigViewSet.usage` | usage | Custom |
 | POST | `/api/v1/tenants/config/onboarding/` | `TenantConfigViewSet.onboarding` | onboarding | Custom |
 | DELETE | `/api/v1/tenants/config/{id}/` | `TenantConfigViewSet.destroy` | destroy | Standard |
 | GET | `/api/v1/tenants/config/{id}/` | `TenantConfigViewSet.retrieve` | retrieve | Standard |
 | PATCH | `/api/v1/tenants/config/{id}/` | `TenantConfigViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/tenants/config/{id}/` | `TenantConfigViewSet.update` | update | Standard |
+| GET | `/api/v1/tenants/ephemeral/` | `ephemeral_tenant` | ephemeral_tenant | Function-based |
+| POST | `/api/v1/tenants/ephemeral/` | `ephemeral_tenant` | ephemeral_tenant | Function-based |
+
+### Transformation (35 endpoints)
+
+**Base Route**: `/api/v1/transformation/`
+
+| Method | Path | View | Action | Type |
+|--------|------|------|--------|------|
+| GET | `/api/v1/transformation/executions/` | `PipelineExecutionViewSet.list` | list | Standard |
+| POST | `/api/v1/transformation/executions/` | `PipelineExecutionViewSet.create` | create | Standard |
+| DELETE | `/api/v1/transformation/executions/{id}/` | `PipelineExecutionViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/transformation/executions/{id}/` | `PipelineExecutionViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/transformation/executions/{id}/` | `PipelineExecutionViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/transformation/executions/{id}/` | `PipelineExecutionViewSet.update` | update | Standard |
+| POST | `/api/v1/transformation/executions/{id}/cancel/` | `PipelineExecutionViewSet.cancel_execution` | cancel_execution | Custom |
+| GET | `/api/v1/transformation/executions/{id}/progress/` | `PipelineExecutionViewSet.get_progress` | get_progress | Custom |
+| GET | `/api/v1/transformation/executions/{id}/result/` | `PipelineExecutionViewSet.get_result` | get_result | Custom |
+| GET | `/api/v1/transformation/pipelines/` | `TransformationPipelineViewSet.list` | list | Standard |
+| POST | `/api/v1/transformation/pipelines/` | `TransformationPipelineViewSet.create` | create | Standard |
+| DELETE | `/api/v1/transformation/pipelines/{id}/` | `TransformationPipelineViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/transformation/pipelines/{id}/` | `TransformationPipelineViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/transformation/pipelines/{id}/` | `TransformationPipelineViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/transformation/pipelines/{id}/` | `TransformationPipelineViewSet.update` | update | Standard |
+| GET | `/api/v1/transformation/pipelines/{id}/contract-drift/` | `TransformationPipelineViewSet.contract_drift` | contract_drift | Custom |
+| POST | `/api/v1/transformation/pipelines/{id}/execute/` | `TransformationPipelineViewSet.execute_pipeline` | execute_pipeline | Custom |
+| GET | `/api/v1/transformation/pipelines/{id}/executions/` | `TransformationPipelineViewSet.list_executions` | list_executions | Custom |
+| GET | `/api/v1/transformation/pipelines/{id}/impact-preview/` | `TransformationPipelineViewSet.impact_preview` | impact_preview | Custom |
+| POST | `/api/v1/transformation/pipelines/{id}/preview/` | `TransformationPipelineViewSet.preview_pipeline` | preview_pipeline | Custom |
+| POST | `/api/v1/transformation/pipelines/{id}/validate/` | `TransformationPipelineViewSet.validate_pipeline` | validate_pipeline | Custom |
+| GET | `/api/v1/transformation/previews/` | `PreviewResultViewSet.list` | list | Standard |
+| POST | `/api/v1/transformation/previews/` | `PreviewResultViewSet.create` | create | Standard |
+| DELETE | `/api/v1/transformation/previews/{id}/` | `PreviewResultViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/transformation/previews/{id}/` | `PreviewResultViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/transformation/previews/{id}/` | `PreviewResultViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/transformation/previews/{id}/` | `PreviewResultViewSet.update` | update | Standard |
+| GET | `/api/v1/transformation/wrangling/` | `WranglingSessionViewSet.list` | list | Standard |
+| POST | `/api/v1/transformation/wrangling/` | `WranglingSessionViewSet.create` | create | Standard |
+| DELETE | `/api/v1/transformation/wrangling/{id}/` | `WranglingSessionViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/transformation/wrangling/{id}/` | `WranglingSessionViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/transformation/wrangling/{id}/` | `WranglingSessionViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/transformation/wrangling/{id}/` | `WranglingSessionViewSet.update` | update | Standard |
+| POST | `/api/v1/transformation/wrangling/{id}/redo/` | `WranglingSessionViewSet.redo_operation` | redo_operation | Custom |
+| POST | `/api/v1/transformation/wrangling/{id}/undo/` | `WranglingSessionViewSet.undo_operation` | undo_operation | Custom |
 
 ### Users (18 endpoints)
 
@@ -783,7 +1146,29 @@ This document inventories all API endpoints extracted from the Django codebase b
 | PATCH | `/api/v1/virtualization/topology/{id}/` | `VirtualizationTopologyViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/virtualization/topology/{id}/` | `VirtualizationTopologyViewSet.update` | update | Standard |
 
-### Webhooks (16 endpoints)
+### Warehouses (15 endpoints)
+
+**Base Route**: `/api/v1/warehouses/`
+
+| Method | Path | View | Action | Type |
+|--------|------|------|--------|------|
+| GET | `/api/v1/warehouses/acls/` | `WarehouseConnectionACLViewSet.list` | list | Standard |
+| POST | `/api/v1/warehouses/acls/` | `WarehouseConnectionACLViewSet.create` | create | Standard |
+| DELETE | `/api/v1/warehouses/acls/{id}/` | `WarehouseConnectionACLViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/warehouses/acls/{id}/` | `WarehouseConnectionACLViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/warehouses/acls/{id}/` | `WarehouseConnectionACLViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/warehouses/acls/{id}/` | `WarehouseConnectionACLViewSet.update` | update | Standard |
+| GET | `/api/v1/warehouses/connections/` | `WarehouseConnectionViewSet.list` | list | Standard |
+| POST | `/api/v1/warehouses/connections/` | `WarehouseConnectionViewSet.create` | create | Standard |
+| GET | `/api/v1/warehouses/connections/residency-mismatches/` | `WarehouseConnectionViewSet.residency_mismatches` | residency_mismatches | Custom |
+| DELETE | `/api/v1/warehouses/connections/{id}/` | `WarehouseConnectionViewSet.destroy` | destroy | Standard |
+| GET | `/api/v1/warehouses/connections/{id}/` | `WarehouseConnectionViewSet.retrieve` | retrieve | Standard |
+| PATCH | `/api/v1/warehouses/connections/{id}/` | `WarehouseConnectionViewSet.partial_update` | partial_update | Standard |
+| PUT | `/api/v1/warehouses/connections/{id}/` | `WarehouseConnectionViewSet.update` | update | Standard |
+| GET | `/api/v1/warehouses/connections/{id}/schema/` | `WarehouseConnectionViewSet.reflect_schema` | reflect_schema | Custom |
+| POST | `/api/v1/warehouses/connections/{id}/test/` | `WarehouseConnectionViewSet.test_connection` | test_connection | Custom |
+
+### Webhooks (17 endpoints)
 
 **Base Route**: `/api/v1/webhooks/`
 
@@ -804,30 +1189,31 @@ This document inventories all API endpoints extracted from the Django codebase b
 | PATCH | `/api/v1/webhooks/webhooks/{id}/` | `WebhookViewSet.partial_update` | partial_update | Standard |
 | PUT | `/api/v1/webhooks/webhooks/{id}/` | `WebhookViewSet.update` | update | Standard |
 | GET | `/api/v1/webhooks/webhooks/{id}/deliveries/` | `WebhookViewSet.deliveries` | deliveries | Custom |
+| POST | `/api/v1/webhooks/webhooks/{id}/rotate_secret/` | `WebhookViewSet.rotate_secret` | rotate_secret | Custom |
 | POST | `/api/v1/webhooks/webhooks/{id}/test/` | `WebhookViewSet.test_webhook` | test_webhook | Custom |
 
 ## Summary Statistics
 
-- **Total Endpoints**: 549
-- **Standard CRUD Actions**: 384
-- **Custom Actions**: 121
-- **Function-based Views**: 44
+- **Total Endpoints**: 884
+- **Standard CRUD Actions**: 588
+- **Custom Actions**: 186
+- **Function-based Views**: 110
 
 ### Methods Breakdown
 
-- **DELETE**: 65 endpoints
-- **GET**: 223 endpoints
-- **PATCH**: 68 endpoints
-- **POST**: 129 endpoints
-- **PUT**: 64 endpoints
+- **DELETE**: 100 endpoints
+- **GET**: 349 endpoints
+- **PATCH**: 106 endpoints
+- **POST**: 230 endpoints
+- **PUT**: 99 endpoints
 
 ## Notes
 
 ### Standardized Endpoint Patterns
 
 All endpoints follow standardized patterns:
-- Compliance runs: `/api/v1/compliance/runs/` (legacy compliance-runs path is deprecated)
-- Data quality runs: `/api/v1/dq/runs/` (legacy dq-runs path is deprecated)
+- Compliance runs: `/api/v1/compliance/runs/` (not `/compliance-runs/`)
+- Data quality runs: `/api/v1/dq/runs/` (not `/dq-runs/`)
 
 ### Extraction Methodology
 
@@ -839,4 +1225,4 @@ All endpoints follow standardized patterns:
 ---
 
 **Document Status**: ✅ Complete
-**Total Endpoints Extracted**: 568
+**Total Endpoints Extracted**: 884

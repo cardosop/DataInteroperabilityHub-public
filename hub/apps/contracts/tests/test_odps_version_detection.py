@@ -198,7 +198,7 @@ class ODPSVersionDetectionTest(TestCase):
         test_cases = [
             ("4.1", "4.1"),
             ("4.0", "4.0"),
-            ("4.2", "4.0"),  # Other 4.x -> 4.0
+            ("4.2", "4.2"),  # 4.2 is a supported exact version
             ("3.9", "3.x"),
             ("3.0", "3.x"),
             ("2.9", "2.x"),
@@ -433,13 +433,8 @@ class ODPSVersionDetectionTest(TestCase):
 
     def test_version_detection_handles_none_values(self):
         """Test that version detection handles None values correctly."""
-        try:
-            version = detect_odps_version(None)  # type: ignore
-            # Should handle None values gracefully
-            self.assertIsNotNone(version)
-        except (TypeError, ValueError):
-            # If it raises exception, that's acceptable
-            pass
+        version = detect_odps_version(None)  # type: ignore[misc]  # test: edge-case type exercise
+        self.assertEqual(version, "unknown")
 
     def test_version_detection_handles_nested_structures(self):
         """Test that version detection handles nested structures correctly."""

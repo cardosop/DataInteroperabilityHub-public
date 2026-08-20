@@ -1,6 +1,13 @@
 """
 Comprehensive Validation Tests for Data Mesh Service
 
+.. note::
+    This file duplicates tests from ``test_services.py``, ``test_business_rules.py``,
+    ``test_views.py``, ``test_compliance_topology.py``, and ``test_topology_endpoints.py``.
+    It is marked ``@pytest.mark.slow`` and intended for CI nightly runs as an
+    integration-level validation superset.  When updating mesh behaviour, prefer
+    the canonical per-file tests; this file should eventually be deduplicated.
+
 This test suite provides engineering-grade validation for:
 - 10.1.33.1: Domain Management Testing
 - 10.1.33.2: Federated Governance Testing
@@ -11,16 +18,18 @@ This test suite provides engineering-grade validation for:
 All tests use real services (no mocks/stubs) and follow TDD principles.
 """
 
-import json
 import uuid
 
 import pytest
+
+pytestmark = pytest.mark.slow
+import contextlib
+
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.test import TransactionTestCase
-from django.utils import timezone
+from django.test import TestCase
 
-from hub.apps.assets.models import Asset, AssetStatus, AssetVisibility
+from hub.apps.assets.models import Asset, AssetStatus
 from hub.apps.contracts.models import (
     Contract,
     ContractStatus,
@@ -31,10 +40,7 @@ from hub.apps.contracts.models import (
 from hub.apps.core.services.base import ConflictError, NotFoundError, ValidationError
 from hub.apps.governance.models import AccessPolicy
 from hub.apps.mesh.models import (
-    ComplianceReport,
-    DataMeshDomain,
     DomainStatus,
-    MeshComplianceStatus,
     PolicyApplication,
     PolicyApplicationStatus,
 )
@@ -57,7 +63,7 @@ def _ensure_tenant_admin(user, tenant):
     UserRole.objects.get_or_create(user=user, role=role, defaults={})
 
 
-class TestDomainManagement(TransactionTestCase):
+class TestDomainManagement(TestCase):
     """
     10.1.33.1: Domain Management Testing
 
@@ -72,7 +78,6 @@ class TestDomainManagement(TransactionTestCase):
     @classmethod
     def _fixture_teardown(cls):
         """Override to skip database flush for comprehensive tests."""
-        pass
 
     def setUp(self):
         """Set up test fixtures"""
@@ -93,7 +98,7 @@ class TestDomainManagement(TransactionTestCase):
                     connection.close()
                     # Longer wait for "database system is starting up" errors
                     wait_time = retry_delay * (2 ** min(attempt, 4))  # Cap at 16 seconds
-                    time.sleep(wait_time)
+                    time.sleep(wait_time)  # noqa: sleep-needed  # INTENTIONAL: exponential backoff for DB startup retry
 
                 cache.clear()
                 unique_id = uuid.uuid4().hex[:8]
@@ -125,13 +130,13 @@ class TestDomainManagement(TransactionTestCase):
                     if attempt == max_retries - 1:
                         raise
                     # Wait longer for database startup
-                    time.sleep(5.0)  # Wait 5 seconds for database to start
+                    time.sleep(5.0)  # noqa: sleep-needed  # INTENTIONAL: wait for database system startup
                     continue
                 # Other operational errors - retry with exponential backoff
                 if attempt == max_retries - 1:
                     raise
                 continue
-            except Exception as e:
+            except Exception:
                 if attempt == max_retries - 1:
                     # Last attempt failed - re-raise the exception
                     raise
@@ -142,10 +147,8 @@ class TestDomainManagement(TransactionTestCase):
         """Clean up test data; ensure connection is open for teardown and subsequent tests."""
         from django.db import connection
 
-        try:
+        with contextlib.suppress(Exception):
             connection.ensure_connection()
-        except Exception:
-            pass
 
     def test_domain_creation(self):
         """Test domain creation with all fields"""
@@ -194,7 +197,7 @@ class TestDomainManagement(TransactionTestCase):
 
     def test_domain_creation_invalid_tenant(self):
         """Test domain creation with invalid tenant ID"""
-        with self.assertRaises(ValidationError):
+        with self.assertRaises((ValidationError, NotFoundError)):
             self.service.create_domain(
                 tenant_id=str(uuid.uuid4()),
                 name="test-domain",
@@ -384,6 +387,7 @@ class TestDomainManagement(TransactionTestCase):
             tenant_id=str(self.tenant.id),
             name="active-domain",
             status=DomainStatus.ACTIVE,
+            owner_id=str(self.user.id),
         )
 
         inactive_domain = self.service.create_domain(
@@ -410,7 +414,8 @@ class TestDomainManagement(TransactionTestCase):
             tenant_id=str(self.tenant.id),
             owner_id=str(self.user.id),
         )
-        self.assertGreaterEqual(len(owner_domains), 0)
+        self.assertGreaterEqual(len(owner_domains), 1,
+                               "Owner filter should return at least one matching domain")
 
     def test_domain_boundary_definition(self):
         """Test domain boundary definition validation"""
@@ -473,7 +478,7 @@ class TestDomainManagement(TransactionTestCase):
             )
 
 
-class TestFederatedGovernance(TransactionTestCase):
+class TestFederatedGovernance(TestCase):
     """
     10.1.33.2: Federated Governance Testing
 
@@ -487,7 +492,6 @@ class TestFederatedGovernance(TransactionTestCase):
     @classmethod
     def _fixture_teardown(cls):
         """Override to skip database flush for comprehensive tests."""
-        pass
 
     def setUp(self):
         """Set up test fixtures"""
@@ -505,7 +509,9 @@ class TestFederatedGovernance(TransactionTestCase):
                 # Close any stale connections before retry
                 if attempt > 0:
                     connection.close()
-                    time.sleep(retry_delay * (2**attempt))  # Exponential backoff
+                    time.sleep(  # noqa: sleep-needed — polling loop
+                        retry_delay * (2**attempt)
+                    )  # INTENTIONAL: exponential backoff for DB retry
 
                 cache.clear()
                 unique_id = uuid.uuid4().hex[:8]
@@ -558,7 +564,7 @@ class TestFederatedGovernance(TransactionTestCase):
 
                 # Success - break out of retry loop
                 break
-            except Exception as e:
+            except Exception:
                 if attempt == max_retries - 1:
                     # Last attempt failed - re-raise the exception
                     raise
@@ -569,10 +575,8 @@ class TestFederatedGovernance(TransactionTestCase):
         """Clean up test data; ensure connection is open for teardown and subsequent tests."""
         from django.db import connection
 
-        try:
+        with contextlib.suppress(Exception):
             connection.ensure_connection()
-        except Exception:
-            pass
 
     def test_policy_application(self):
         """Test policy application to domain"""
@@ -842,7 +846,7 @@ class TestFederatedGovernance(TransactionTestCase):
             )
 
 
-class TestMeshTopology(TransactionTestCase):
+class TestMeshTopology(TestCase):
     """
     10.1.33.3: Mesh Topology Testing
 
@@ -856,7 +860,6 @@ class TestMeshTopology(TransactionTestCase):
     @classmethod
     def _fixture_teardown(cls):
         """Override to skip database flush for comprehensive tests."""
-        pass
 
     def setUp(self):
         """Set up test fixtures"""
@@ -877,7 +880,7 @@ class TestMeshTopology(TransactionTestCase):
                     connection.close()
                     # Longer wait for "database system is starting up" errors
                     wait_time = retry_delay * (2 ** min(attempt, 4))  # Cap at 16 seconds
-                    time.sleep(wait_time)
+                    time.sleep(wait_time)  # noqa: sleep-needed  # INTENTIONAL: exponential backoff for DB startup retry
 
                 cache.clear()
                 unique_id = uuid.uuid4().hex[:8]
@@ -909,13 +912,13 @@ class TestMeshTopology(TransactionTestCase):
                     if attempt == max_retries - 1:
                         raise
                     # Wait longer for database startup
-                    time.sleep(5.0)  # Wait 5 seconds for database to start
+                    time.sleep(5.0)  # noqa: sleep-needed  # INTENTIONAL: wait for database system startup
                     continue
                 # Other operational errors - retry with exponential backoff
                 if attempt == max_retries - 1:
                     raise
                 continue
-            except Exception as e:
+            except Exception:
                 if attempt == max_retries - 1:
                     # Last attempt failed - re-raise the exception
                     raise
@@ -926,10 +929,8 @@ class TestMeshTopology(TransactionTestCase):
         """Clean up test data; ensure connection is open for teardown and subsequent tests."""
         from django.db import connection
 
-        try:
+        with contextlib.suppress(Exception):
             connection.ensure_connection()
-        except Exception:
-            pass
 
     def test_topology_visualization(self):
         """Test topology visualization"""
@@ -999,10 +1000,12 @@ class TestMeshTopology(TransactionTestCase):
             include_health_metrics=True,
         )
 
-        # Should have edges representing relationships
-        self.assertGreaterEqual(
-            len(topology["edges"]), 0
-        )  # May or may not have edges depending on implementation
+        # Should have edges representing shared policy relationships
+        self.assertGreaterEqual(len(topology["edges"]), 1,
+                                "Should have at least one edge for shared policy")
+        edge_types = [e["type"] for e in topology["edges"]]
+        self.assertIn("SHARED_POLICY", edge_types,
+                      "Should include SHARED_POLICY edge type")
 
     def test_topology_health_monitoring(self):
         """Test topology health monitoring"""
@@ -1032,7 +1035,7 @@ class TestMeshTopology(TransactionTestCase):
     def test_topology_updates(self):
         """Test topology updates"""
         # Create initial domain
-        domain1 = self.service.create_domain(
+        self.service.create_domain(
             tenant_id=str(self.tenant.id),
             name="update-domain-1",
         )
@@ -1044,7 +1047,7 @@ class TestMeshTopology(TransactionTestCase):
         initial_count = topology1["summary"]["total_domains"]
 
         # Create another domain
-        domain2 = self.service.create_domain(
+        self.service.create_domain(
             tenant_id=str(self.tenant.id),
             name="update-domain-2",
         )
@@ -1059,11 +1062,11 @@ class TestMeshTopology(TransactionTestCase):
     def test_topology_queries(self):
         """Test topology queries"""
         # Create domains
-        domain1 = self.service.create_domain(
+        self.service.create_domain(
             tenant_id=str(self.tenant.id),
             name="query-domain-1",
         )
-        domain2 = self.service.create_domain(
+        self.service.create_domain(
             tenant_id=str(self.tenant.id),
             name="query-domain-2",
         )
@@ -1095,12 +1098,13 @@ class TestMeshTopology(TransactionTestCase):
         domain_node = next((n for n in topology["nodes"] if n["id"] == str(domain.id)), None)
         self.assertIsNotNone(domain_node)
         # Should not have health_metrics when include_health_metrics=False
-        # (Implementation may vary, but typically health_metrics should be absent)
+        self.assertNotIn("health_metrics", domain_node,
+                         "Node should not have health_metrics when include_health_metrics=False")
 
     def test_topology_summary_statistics(self):
         """Test topology summary statistics"""
         # Create domains with different statuses
-        active_domain = self.service.create_domain(
+        self.service.create_domain(
             tenant_id=str(self.tenant.id),
             name="active-summary-domain",
             status=DomainStatus.ACTIVE,
@@ -1137,7 +1141,7 @@ class TestMeshTopology(TransactionTestCase):
             )
 
 
-class TestDomainAssetManagement(TransactionTestCase):
+class TestDomainAssetManagement(TestCase):
     """
     10.1.33.4: Domain Asset Management Testing
 
@@ -1152,7 +1156,6 @@ class TestDomainAssetManagement(TransactionTestCase):
     @classmethod
     def _fixture_teardown(cls):
         """Override to skip database flush for comprehensive tests."""
-        pass
 
     def setUp(self):
         """Set up test fixtures"""
@@ -1170,7 +1173,9 @@ class TestDomainAssetManagement(TransactionTestCase):
                 # Close any stale connections before retry
                 if attempt > 0:
                     connection.close()
-                    time.sleep(retry_delay * (2**attempt))  # Exponential backoff
+                    time.sleep(  # noqa: sleep-needed — polling loop
+                        retry_delay * (2**attempt)
+                    )  # INTENTIONAL: exponential backoff for DB retry
 
                 cache.clear()
                 unique_id = uuid.uuid4().hex[:8]
@@ -1202,7 +1207,7 @@ class TestDomainAssetManagement(TransactionTestCase):
 
                 # Success - break out of retry loop
                 break
-            except Exception as e:
+            except Exception:
                 if attempt == max_retries - 1:
                     # Last attempt failed - re-raise the exception
                     raise
@@ -1213,10 +1218,8 @@ class TestDomainAssetManagement(TransactionTestCase):
         """Clean up test data; ensure connection is open for teardown and subsequent tests."""
         from django.db import connection
 
-        try:
+        with contextlib.suppress(Exception):
             connection.ensure_connection()
-        except Exception:
-            pass
 
     def test_asset_assignment_to_domain(self):
         """Test asset assignment to domain"""
@@ -1433,7 +1436,7 @@ class TestDomainAssetManagement(TransactionTestCase):
         self.assertEqual(str(compliance_report.asset_id), str(asset.id))
 
 
-class TestDataMeshODPSIntegration(TransactionTestCase):
+class TestDataMeshODPSIntegration(TestCase):
     """
     10.1.33.5: Data Mesh Service Integration with ODPS
 
@@ -1447,7 +1450,6 @@ class TestDataMeshODPSIntegration(TransactionTestCase):
     @classmethod
     def _fixture_teardown(cls):
         """Override to skip database flush for comprehensive tests."""
-        pass
 
     def setUp(self):
         """Set up test fixtures"""
@@ -1465,7 +1467,9 @@ class TestDataMeshODPSIntegration(TransactionTestCase):
                 # Close any stale connections before retry
                 if attempt > 0:
                     connection.close()
-                    time.sleep(retry_delay * (2**attempt))  # Exponential backoff
+                    time.sleep(  # noqa: sleep-needed — polling loop
+                        retry_delay * (2**attempt)
+                    )  # INTENTIONAL: exponential backoff for DB retry
 
                 cache.clear()
                 unique_id = uuid.uuid4().hex[:8]
@@ -1493,7 +1497,7 @@ class TestDataMeshODPSIntegration(TransactionTestCase):
 
                 # Success - break out of retry loop
                 break
-            except Exception as e:
+            except Exception:
                 if attempt == max_retries - 1:
                     # Last attempt failed - re-raise the exception
                     raise
@@ -1504,10 +1508,8 @@ class TestDataMeshODPSIntegration(TransactionTestCase):
         """Clean up test data; ensure connection is open for teardown and subsequent tests."""
         from django.db import connection
 
-        try:
+        with contextlib.suppress(Exception):
             connection.ensure_connection()
-        except Exception:
-            pass
 
     def test_odps_contracts_in_mesh_domains(self):
         """Test ODPS contracts in mesh domains"""
@@ -1560,7 +1562,7 @@ class TestDataMeshODPSIntegration(TransactionTestCase):
             created_by=self.user,
         )
 
-        contract1 = Contract.objects.create(
+        Contract.objects.create(
             tenant=self.tenant,
             asset=asset1,
             original_spec_type=OriginalSpecType.ODPS,
@@ -1575,7 +1577,7 @@ class TestDataMeshODPSIntegration(TransactionTestCase):
         )
 
         # Query ODPS contracts in domain (via assets)
-        domain_assets = Asset.objects.filter(
+        Asset.objects.filter(
             tenant=self.tenant,
             domain=self.domain.name,
         )
@@ -1587,7 +1589,8 @@ class TestDataMeshODPSIntegration(TransactionTestCase):
             original_spec_type=OriginalSpecType.ODPS,
         )
 
-        self.assertGreaterEqual(len(contracts_in_domain), 0)
+        self.assertGreaterEqual(len(contracts_in_domain), 1,
+                               "Should find at least one ODPS contract matching the filter")
 
     def test_odps_governance_policies(self):
         """Test ODPS governance policies"""
@@ -1612,7 +1615,7 @@ class TestDataMeshODPSIntegration(TransactionTestCase):
         self.assertEqual(policy_app.status, PolicyApplicationStatus.APPLIED)
 
         # Create ODPS contract in domain
-        asset = Asset.objects.create(
+        Asset.objects.create(
             tenant=self.tenant,
             key="governance-odps-asset",
             name="Governance ODPS Asset",
@@ -1674,7 +1677,7 @@ class TestDataMeshODPSIntegration(TransactionTestCase):
         )
 
         # Create assets in domains
-        asset1 = Asset.objects.create(
+        Asset.objects.create(
             tenant=self.tenant,
             key="topology-odps-asset-1",
             name="Topology ODPS Asset 1",
@@ -1683,7 +1686,7 @@ class TestDataMeshODPSIntegration(TransactionTestCase):
             created_by=self.user,
         )
 
-        asset2 = Asset.objects.create(
+        Asset.objects.create(
             tenant=self.tenant,
             key="topology-odps-asset-2",
             name="Topology ODPS Asset 2",

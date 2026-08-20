@@ -4,10 +4,9 @@ Migration tests for federated asset fields.
 Tests forward and backward migrations for source_type and source_metadata fields.
 """
 
-from io import StringIO
+import uuid
 
 import pytest
-from django.core.management import call_command
 from django.db import connection
 from django.test import TestCase
 
@@ -22,7 +21,8 @@ class FederatedAssetMigrationTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
-        self.tenant = Tenant.objects.create(name="Test Tenant", slug="test-tenant")
+        uid = uuid.uuid4().hex[:8]
+        self.tenant = Tenant.objects.create(name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}")
 
     def test_source_type_field_exists(self):
         """Test that source_type field exists in database"""
@@ -38,7 +38,7 @@ class FederatedAssetMigrationTest(TestCase):
             result = cursor.fetchone()
 
         self.assertIsNotNone(result, "source_type column should exist")
-        column_name, data_type, is_nullable, column_default = result
+        column_name, _data_type, _is_nullable, _column_default = result
         self.assertEqual(column_name, "source_type")
 
     def test_source_type_field_exists_has_correct_data_type(self):
@@ -54,7 +54,7 @@ class FederatedAssetMigrationTest(TestCase):
             )
             result = cursor.fetchone()
 
-        column_name, data_type, is_nullable, column_default = result
+        _column_name, data_type, _is_nullable, _column_default = result
         self.assertEqual(data_type, "character varying")
 
     def test_source_type_field_exists_is_not_nullable(self):
@@ -70,7 +70,7 @@ class FederatedAssetMigrationTest(TestCase):
             )
             result = cursor.fetchone()
 
-        column_name, data_type, is_nullable, column_default = result
+        _column_name, _data_type, is_nullable, _column_default = result
         self.assertEqual(is_nullable, "NO")
 
     def test_source_type_field_exists_has_default_value(self):
@@ -94,7 +94,7 @@ class FederatedAssetMigrationTest(TestCase):
             result = cursor.fetchone()
 
         self.assertIsNotNone(result, "source_metadata column should exist")
-        column_name, data_type, is_nullable = result
+        column_name, _data_type, _is_nullable = result
         self.assertEqual(column_name, "source_metadata")
 
     def test_source_metadata_field_exists_has_correct_data_type(self):
@@ -110,7 +110,7 @@ class FederatedAssetMigrationTest(TestCase):
             )
             result = cursor.fetchone()
 
-        column_name, data_type, is_nullable = result
+        _column_name, data_type, _is_nullable = result
         self.assertEqual(data_type, "jsonb")
 
     def test_source_metadata_field_exists_is_nullable(self):
@@ -126,7 +126,7 @@ class FederatedAssetMigrationTest(TestCase):
             )
             result = cursor.fetchone()
 
-        column_name, data_type, is_nullable = result
+        _column_name, _data_type, is_nullable = result
         self.assertEqual(is_nullable, "YES")
 
     def test_source_type_index_exists(self):
@@ -158,9 +158,9 @@ class FederatedAssetMigrationTest(TestCase):
             """
             )
             result = cursor.fetchone()
-            if result:
-                indexdef = result[0]
-                self.assertIn("tenant_id", indexdef.lower())
+        self.assertIsNotNone(result, "Index on (tenant, source_type) must exist")
+        indexdef = result[0]
+        self.assertIn("tenant_id", indexdef.lower())
 
     def test_source_type_index_includes_source_type(self):
         """Test that index on (tenant, source_type) includes source_type."""
@@ -175,9 +175,9 @@ class FederatedAssetMigrationTest(TestCase):
             """
             )
             result = cursor.fetchone()
-            if result:
-                indexdef = result[0]
-                self.assertIn("source_type", indexdef.lower())
+        self.assertIsNotNone(result, "Index on (tenant, source_type) must exist")
+        indexdef = result[0]
+        self.assertIn("source_type", indexdef.lower())
 
     def test_default_source_type_value(self):
         """Test that existing assets get default HUB_NATIVE value"""
@@ -372,15 +372,12 @@ class FederatedAssetMigrationTest(TestCase):
         with self.assertRaises(ValidationError):
             asset.full_clean()
 
-    def test_migration_failure_missing_required_field(self):
-        """Test migration failure when required field missing (failure scenario)"""
-        # source_type is required (not nullable)
-        # Try to create asset without source_type (should use default)
+    def test_source_type_defaults_to_hub_native(self):
+        """Test that source_type defaults to HUB_NATIVE when not specified"""
         asset = Asset.objects.create(
             tenant=self.tenant, key="default-source-type", name="Default Source Type"
         )
 
-        # Should default to HUB_NATIVE
         self.assertEqual(asset.source_type, AssetSourceType.HUB_NATIVE)
 
     # ========== EDGE CASES ==========

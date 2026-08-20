@@ -45,10 +45,12 @@ class SearchBusinessRulesInitializationTest(TestCase):
             pass
 
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
+            kyc_status=KYCStatus.VERIFIED,
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -179,10 +181,12 @@ class SearchQueryValidationTest(TestCase):
     def setUp(self):
         """Set up test fixtures"""
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
+            kyc_status=KYCStatus.VERIFIED,
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -252,7 +256,6 @@ class SearchQueryValidationTest(TestCase):
 
     def test_validate_query_length_too_long(self):
         """Test query length validation with query exceeding max length"""
-        from django.conf import settings
 
         max_length = getattr(settings, "SEARCH_QUERY_MAX_LENGTH", 1000)
         long_query = "a" * (max_length + 1)
@@ -312,7 +315,6 @@ class SearchQueryValidationTest(TestCase):
 
     def test_validate_query_complexity_exceeds_limit(self):
         """Test query complexity validation with query exceeding complexity limit"""
-        from django.conf import settings
 
         complexity_limit = getattr(settings, "SEARCH_QUERY_COMPLEXITY_LIMIT", 50)
 
@@ -330,19 +332,18 @@ class SearchQueryValidationTest(TestCase):
             self.assertIn("complexity", result.errors[0].lower())
 
     def test_validate_query_empty(self):
-        """Test query validation with empty query"""
+        """Empty query is valid (filter-only search)."""
         context = SearchRuleExecutionContext(tenant_id=str(self.tenant.id), query="")
         result = self.rules.validate(context)
-        self.assertFalse(result.is_valid)
-        self.assertGreater(len(result.errors), 0)
-        self.assertIn("empty", result.errors[0].lower())
+        self.assertTrue(result.is_valid)
+        self.assertEqual(len(result.errors), 0)
 
     def test_validate_query_whitespace_only(self):
-        """Test query validation with whitespace-only query"""
+        """Whitespace-only query is valid (treated as empty / filter-only search)."""
         context = SearchRuleExecutionContext(tenant_id=str(self.tenant.id), query="   ")
         result = self.rules.validate(context)
-        self.assertFalse(result.is_valid)
-        self.assertGreater(len(result.errors), 0)
+        self.assertTrue(result.is_valid)
+        self.assertEqual(len(result.errors), 0)
 
     def test_validate_query_too_long(self):
         """Test query validation with query exceeding length limit"""
@@ -376,7 +377,11 @@ class SearchQueryValidationTest(TestCase):
             )
 
     def test_validate_combined_query_and_filter_errors_error_handling(self):
-        """Error handling: validate() with invalid query and invalid filters returns combined errors."""
+        """Error handling: validate() with empty query and invalid filters returns filter errors.
+
+        Empty queries are valid (filter-only search), so only the filter
+        validation error for the disallowed tenant_id key should appear.
+        """
         context = SearchRuleExecutionContext(
             tenant_id=str(self.tenant.id),
             query="",
@@ -386,10 +391,6 @@ class SearchQueryValidationTest(TestCase):
         self.assertFalse(result.is_valid)
         self.assertGreater(len(result.errors), 0)
         errors_lower = " ".join(result.errors).lower()
-        self.assertTrue(
-            "empty" in errors_lower or "query" in errors_lower,
-            f"Expected query-related error in: {result.errors}",
-        )
         self.assertTrue(
             "tenant_id" in errors_lower,
             f"Expected filter tenant_id error in: {result.errors}",
@@ -402,13 +403,16 @@ class SearchIndexValidationTest(TestCase):
     def setUp(self):
         """Set up test fixtures"""
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
+            kyc_status=KYCStatus.VERIFIED,
         )
+        _uid = uuid.uuid4().hex[:8]
         self.other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -485,7 +489,7 @@ class SearchIndexValidationTest(TestCase):
             resource_type="CONTRACT",
             resource_id=uuid.uuid4(),
             title="Test Contract",
-            schema_fields="not a list",  # type: ignore
+            schema_fields="not a list",  # type: ignore[misc]  # test: edge-case type exercise
         )
         context = SearchRuleExecutionContext(tenant_id=str(self.tenant.id), index=index)
         result = self.rules._validate_index_structure(index, context)
@@ -500,7 +504,7 @@ class SearchIndexValidationTest(TestCase):
             resource_type="CONTRACT",
             resource_id=uuid.uuid4(),
             title="Test Contract",
-            tags="not a list",  # type: ignore
+            tags="not a list",  # type: ignore[misc]  # test: edge-case type exercise
         )
         context = SearchRuleExecutionContext(tenant_id=str(self.tenant.id), index=index)
         result = self.rules._validate_index_structure(index, context)
@@ -526,8 +530,6 @@ class SearchIndexValidationTest(TestCase):
     def test_validate_index_update_timestamp_inconsistency(self):
         """Test index update validation with timestamp inconsistency"""
         from datetime import timedelta
-
-        from django.utils import timezone
 
         # Create a real contract first
         from hub.apps.contracts.models import Contract
@@ -718,10 +720,12 @@ class SearchFilterValidationTest(TestCase):
     def setUp(self):
         """Set up test fixtures"""
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
+            kyc_status=KYCStatus.VERIFIED,
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -746,7 +750,8 @@ class SearchFilterValidationTest(TestCase):
     def test_validate_filters_invalid_type(self):
         """Test filter validation with invalid filter type"""
         context = SearchRuleExecutionContext(
-            tenant_id=str(self.tenant.id), filters="not a dict"  # type: ignore
+            tenant_id=str(self.tenant.id),
+            filters="not a dict",  # type: ignore[misc]  # test: edge-case type exercise
         )
         result = self.rules.validate(context)
         self.assertFalse(result.is_valid)
@@ -788,10 +793,12 @@ class SearchFilterExpressionValidationTest(TestCase):
     def setUp(self):
         """Set up test fixtures"""
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
+            kyc_status=KYCStatus.VERIFIED,
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -801,7 +808,7 @@ class SearchFilterExpressionValidationTest(TestCase):
     def test_validate_filter_expressions_valid_resource_type(self):
         """Test filter expression validation with valid resource_type"""
         filters = {"resource_type": "CONTRACT"}
-        context = SearchRuleExecutionContext(tenant_id=str(self.tenant.id), filters=filters)
+        SearchRuleExecutionContext(tenant_id=str(self.tenant.id), filters=filters)
         result = self.rules._validate_filter_expressions(filters)
         self.assertTrue(result.is_valid)
         self.assertEqual(len(result.errors), 0)
@@ -899,19 +906,22 @@ class SearchFilterSecurityValidationTest(TestCase):
     def setUp(self):
         """Set up test fixtures"""
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
+            kyc_status=KYCStatus.VERIFIED,
         )
+        _uid = uuid.uuid4().hex[:8]
         self.other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
         )
         self.other_user = User.objects.create_user(
-            email="other@example.com",
+            email=f"other-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.other_tenant,
             status=UserStatus.ACTIVE,
@@ -978,10 +988,12 @@ class SearchFilterPerformanceValidationTest(TestCase):
     def setUp(self):
         """Set up test fixtures"""
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
+            kyc_status=KYCStatus.VERIFIED,
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -1057,10 +1069,12 @@ class SearchFilterValidationIntegrationTest(TestCase):
     def setUp(self):
         """Set up test fixtures"""
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
+            kyc_status=KYCStatus.VERIFIED,
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -1161,7 +1175,7 @@ class SearchFilterValidationIntegrationTest(TestCase):
         self.assertEqual(len(validation_result.errors), 0)
 
         # Use validated filters with SearchService
-        results, total = self.search_service.search(
+        _results, total = self.search_service.search(
             tenant_id=str(self.tenant.id),
             query="test",
             resource_type=filters.get("resource_type"),
@@ -1184,10 +1198,12 @@ class SearchQueryValidationIntegrationTest(TestCase):
     def setUp(self):
         """Set up test fixtures"""
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
+            kyc_status=KYCStatus.VERIFIED,
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -1271,8 +1287,9 @@ class SearchQueryValidationIntegrationTest(TestCase):
     def test_search_service_tenant_isolation(self):
         """Test that SearchService enforces tenant isolation"""
         # Create another tenant
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", kyc_status=KYCStatus.VERIFIED
         )
 
         # Create index for other tenant
@@ -1285,7 +1302,7 @@ class SearchQueryValidationIntegrationTest(TestCase):
 
         # Search should only return results for current tenant
         query = "contract"
-        results, total = self.search_service.search(
+        results, _total = self.search_service.search(
             tenant_id=str(self.tenant.id), query=query, limit=10
         )
 
@@ -1304,10 +1321,12 @@ class SearchIndexValidationIntegrationTest(TestCase):
     def setUp(self):
         """Set up test fixtures"""
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
+            kyc_status=KYCStatus.VERIFIED,
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,

@@ -34,7 +34,7 @@ from hub.apps.scheduled_ingestion.tests.connector_fakes import (
 from hub.apps.tenants.models import Tenant
 from hub.apps.users.models import User, UserStatus
 
-pytestmark = pytest.mark.django_db
+pytestmark = pytest.mark.django_db(transaction=True)
 
 
 # Force MinIO endpoint and credentials in tests so we never hit real AWS.
@@ -116,9 +116,14 @@ class ScheduledIngestionProcessorTest(TestCase):
                 client.client.head_bucket(Bucket=client.bucket_name)
             except Exception as access_err:
                 from botocore.exceptions import ClientError
+
                 if isinstance(access_err, ClientError):
                     code = (access_err.response.get("Error") or {}).get("Code", "")
-                    if code in ("InvalidAccessKeyId", "AccessDenied") or access_err.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 403:
+                    if (
+                        code in ("InvalidAccessKeyId", "AccessDenied")
+                        or access_err.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                        == 403
+                    ):
                         client = None
                     else:
                         raise
@@ -128,10 +133,17 @@ class ScheduledIngestionProcessorTest(TestCase):
         except Exception as e:
             err = str(e).lower()
             # Pointing at real AWS, or MinIO unreachable; skip storage-dependent tests
-            if "invalidaccesskeyid" in err or "access key" in err:
-                pass
-            elif "connection" in err or "could not connect" in err or "name resolution" in err:
-                pass
+            if (
+                "invalidaccesskeyid" in err
+                or "access key" in err
+                or "connection" in err
+                or "could not connect" in err
+                or "name resolution" in err
+            ):
+                logging.getLogger(__name__).warning(
+                    "MinIO storage unavailable — storage-dependent tests "
+                    "will be skipped: %s", e
+                )
             # any other exception: leave storage_client None
 
     def test_discover_files_success(self):
@@ -185,8 +197,9 @@ class ScheduledIngestionProcessorTest(TestCase):
 
     def test_filter_files_timestamp_incremental(self):
         """Test file filtering with timestamp-based incremental ingestion."""
-        self.scheduled_ingestion.incremental_enabled = True
-        self.scheduled_ingestion.incremental_strategy = "TIMESTAMP"
+        # last_processed_timestamp controls incremental filtering behaviour.
+        # incremental_enabled / incremental_strategy are NOT model fields —
+        # incremental mode is determined by the timestamp field alone.
         self.scheduled_ingestion.last_processed_timestamp = timezone.now() - timedelta(days=1)
         self.scheduled_ingestion.save()
         connector = InMemoryConnector(
@@ -205,7 +218,9 @@ class ScheduledIngestionProcessorTest(TestCase):
 
     def test_filter_files_size_limit(self):
         """Test file filtering with size limits."""
-        self.scheduled_ingestion.source_config["max_file_size_bytes"] = 1000
+        cfg = self.scheduled_ingestion.get_source_config()
+        cfg["max_file_size_bytes"] = 1000
+        self.scheduled_ingestion.source_config = cfg
         self.scheduled_ingestion.save()
         connector = InMemoryConnector(
             metadata={"last_modified": timezone.now(), "size": 2000},

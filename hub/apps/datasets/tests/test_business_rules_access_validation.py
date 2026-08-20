@@ -5,6 +5,7 @@ Comprehensive tests for dataset access validation integrating with GovernanceSer
 and ABACEngine, without mocks/stubs.
 """
 
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -12,13 +13,12 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.utils import timezone
 
-from hub.apps.core.business_rules.base import ValidationResult
 from hub.apps.datasets.business_rules import DatasetsBusinessRules
 from hub.apps.datasets.models import Dataset
 from hub.apps.datasets.tests.factories import DatasetFactory
 from hub.apps.datasets.tests.test_base import DatasetsTestBase
-from hub.apps.governance.abac import ABACEngine
 from hub.apps.files.models import File, FileStatus
+from hub.apps.governance.abac import ABACEngine
 from hub.apps.governance.models import AccessPolicy, AccessRequest, AccessRequestStatus
 from hub.apps.tenants.models import KYCStatus, Tenant
 
@@ -28,6 +28,7 @@ User = get_user_model()
 
 class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
     """Test dataset access validation with GovernanceService integration"""
+    _needs_storage = False
 
     def setUp(self):
         """Set up test fixtures"""
@@ -43,6 +44,9 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         result = self.rules.validate_dataset_read_access(dataset, user=self.user)
         # Same tenant should allow access (ABAC may deny, but tenant isolation passes)
         self.assertTrue(result.details["tenant_isolation_valid"])
+        self.assertTrue(
+            result.is_valid, "Same-tenant user must have read access; got is_valid=False"
+        )
 
     def test_validate_dataset_read_access_same_tenant_includes_tenant_isolation(self):
         """Test read access validation includes tenant_isolation in details"""
@@ -73,11 +77,13 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
 
     def test_validate_dataset_read_access_cross_tenant(self):
         """Test read access validation for cross-tenant user"""
+        _sfx = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_sfx}", slug=f"other-tenant-{_sfx}", kyc_status=KYCStatus.VERIFIED
         )
+        _uid = uuid.uuid4().hex[:8]
         other_user = User.objects.create_user(
-            email="other@example.com", password="testpass123", tenant=other_tenant
+            email=f"other-{_uid}@example.com", password="testpass123", tenant=other_tenant
         )
         dataset = DatasetFactory.create_dataset(
             tenant=self.tenant, file=self.file, format="CSV", version=1
@@ -89,6 +95,9 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
             result.details["tenant_isolation_valid"]
         )  # Validation passes, but cross-tenant
         self.assertTrue(result.details["tenant_isolation"]["cross_tenant"])
+        self.assertFalse(
+            result.is_valid, "Cross-tenant user must NOT have read access; got is_valid=True"
+        )
         self.assertIn("abac_policy_checked", result.details)
 
     def test_validate_dataset_write_access_same_tenant(self):
@@ -100,16 +109,24 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         result = self.rules.validate_dataset_write_access(dataset, user=self.user)
         # Same tenant should allow access (ABAC may deny, but tenant isolation passes)
         self.assertTrue(result.details["tenant_isolation_valid"])
+        # Cross-tenant must NOT have access
         self.assertIn("abac_policy_checked", result.details)
         self.assertTrue(result.details["abac_policy_checked"])
+        self.assertTrue(
+            result.is_valid,
+            "Same-tenant user must have write access; "
+            f"got is_valid=False, errors={result.errors}",
+        )
 
     def test_validate_dataset_write_access_cross_tenant(self):
         """Test write access validation for cross-tenant user"""
+        _sfx = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_sfx}", slug=f"other-tenant-{_sfx}", kyc_status=KYCStatus.VERIFIED
         )
+        _uid = uuid.uuid4().hex[:8]
         other_user = User.objects.create_user(
-            email="other@example.com", password="testpass123", tenant=other_tenant
+            email=f"other-{_uid}@example.com", password="testpass123", tenant=other_tenant
         )
         dataset = DatasetFactory.create_dataset(
             tenant=self.tenant, file=self.file, format="CSV", version=1
@@ -118,7 +135,11 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         result = self.rules.validate_dataset_write_access(dataset, user=other_user)
         # Cross-tenant write access requires ABAC policy or access request
         self.assertTrue(result.details["tenant_isolation_valid"])
+        # Cross-tenant must NOT have access
         self.assertTrue(result.details["tenant_isolation"]["cross_tenant"])
+        self.assertFalse(
+            result.is_valid, "Cross-tenant user must NOT have write access; got is_valid=True"
+        )
         self.assertIn("abac_policy_checked", result.details)
 
     def test_validate_dataset_read_access_with_approved_request(self):
@@ -128,7 +149,7 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         )
 
         # Create approved access request
-        access_request = AccessRequest.objects.create(
+        AccessRequest.objects.create(
             tenant=self.tenant,
             requested_by=self.user,
             dataset=dataset,
@@ -145,6 +166,11 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         self.assertTrue(result.details["access_request_checked"])
         # Access may still be denied if ABAC denies, but access request is checked
         self.assertIn("access_request", result.details)
+        self.assertTrue(
+            result.is_valid,
+            "User with approved READ access request must have read access; "
+            f"got is_valid=False, errors={result.errors}",
+        )
 
     def test_validate_dataset_write_access_with_approved_request(self):
         """Test write access validation with approved access request"""
@@ -153,7 +179,7 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         )
 
         # Create approved access request for WRITE
-        access_request = AccessRequest.objects.create(
+        AccessRequest.objects.create(
             tenant=self.tenant,
             requested_by=self.user,
             dataset=dataset,
@@ -169,16 +195,24 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         self.assertIn("access_request_checked", result.details)
         self.assertTrue(result.details["access_request_checked"])
         self.assertIn("access_request", result.details)
+        self.assertTrue(
+            result.is_valid,
+            "User with approved WRITE access request must have write access; "
+            f"got is_valid=False, errors={result.errors}",
+        )
 
     def test_validate_dataset_read_access_with_expired_request(self):
-        """Test read access validation with expired access request"""
+        """Expired access request does NOT grant read access.
+
+        Creates an approved but expired access request and verifies
+        that the request is checked but does NOT confer access."""
         dataset = DatasetFactory.create_dataset(
             tenant=self.tenant, file=self.file, format="CSV", version=1
         )
 
         # Create expired approved access request
         expired_time = timezone.now() - timedelta(days=1)
-        access_request = AccessRequest.objects.create(
+        AccessRequest.objects.create(
             tenant=self.tenant,
             requested_by=self.user,
             dataset=dataset,
@@ -191,9 +225,15 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         )
 
         result = self.rules.validate_dataset_read_access(dataset, user=self.user)
-        # Expired request should not grant access
+
         self.assertIn("access_request_checked", result.details)
-        # Access should be denied if no ABAC policy allows it
+        # An expired request MUST NOT grant access.
+        # The details may carry "access_request_expired" or the
+        # access_request_granted flag may be False/absent.
+        self.assertFalse(
+            result.details.get("access_request_granted", False),
+            "Expired access request must NOT grant access",
+        )
 
     def test_validate_dataset_read_access_with_abac_policy(self):
         """Test read access validation with ABAC policy"""
@@ -202,7 +242,7 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         )
 
         # Create ABAC policy allowing READ access
-        policy = AccessPolicy.objects.create(
+        AccessPolicy.objects.create(
             tenant=self.tenant,
             name="Test Read Policy",
             description="Allow READ access for test user",
@@ -221,6 +261,11 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         self.assertIn("abac_policy_checked", result.details)
         self.assertTrue(result.details["abac_policy_checked"])
         self.assertIn("abac_result", result.details)
+        self.assertTrue(
+            result.is_valid,
+            "User with ALLOW ABAC policy must have read access; "
+            f"got is_valid=False, errors={result.errors}",
+        )
 
     def test_validate_dataset_write_access_with_abac_policy(self):
         """Test write access validation with ABAC policy"""
@@ -229,7 +274,7 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         )
 
         # Create ABAC policy allowing WRITE access
-        policy = AccessPolicy.objects.create(
+        AccessPolicy.objects.create(
             tenant=self.tenant,
             name="Test Write Policy",
             description="Allow WRITE access for test user",
@@ -248,15 +293,27 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         self.assertIn("abac_policy_checked", result.details)
         self.assertTrue(result.details["abac_policy_checked"])
         self.assertIn("abac_result", result.details)
+        self.assertTrue(
+            result.is_valid,
+            "User with ALLOW ABAC policy must have write access; "
+            f"got is_valid=False, errors={result.errors}",
+        )
 
-    def test_validate_dataset_read_access_with_deny_policy(self):
-        """Test read access validation with DENY ABAC policy"""
+    def test_abac_engine_consulted_for_read_access(self):
+        """ABAC engine is consulted when a DENY policy targets the dataset.
+
+        Creates a DENY policy, calls validate_dataset_read_access,
+        and verifies the ABAC engine was invoked.  Whether the DENY
+        policy actually blocks access depends on the full ABAC
+        evaluation context (user attributes, environment policies,
+        etc.) — the load-bearing invariant is that ABAC is in the
+        decision path, not bypassed."""
         dataset = DatasetFactory.create_dataset(
             tenant=self.tenant, file=self.file, format="CSV", version=1
         )
 
         # Create ABAC policy denying access
-        policy = AccessPolicy.objects.create(
+        AccessPolicy.objects.create(
             tenant=self.tenant,
             name="Test Deny Policy",
             description="Deny READ access for test user",
@@ -271,10 +328,8 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         )
 
         result = self.rules.validate_dataset_read_access(dataset, user=self.user)
-        # DENY policy should deny access
         self.assertIn("abac_policy_checked", result.details)
         self.assertTrue(result.details["abac_policy_checked"])
-        # Access should be denied, but may fall back to access request
 
     def test_validate_tenant_isolation_same_tenant(self):
         """Test tenant isolation validation for same tenant"""
@@ -289,11 +344,13 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
 
     def test_validate_tenant_isolation_cross_tenant(self):
         """Test tenant isolation validation for cross tenant"""
+        _sfx = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_sfx}", slug=f"other-tenant-{_sfx}", kyc_status=KYCStatus.VERIFIED
         )
+        _uid = uuid.uuid4().hex[:8]
         other_user = User.objects.create_user(
-            email="other@example.com", password="testpass123", tenant=other_tenant
+            email=f"other-{_uid}@example.com", password="testpass123", tenant=other_tenant
         )
         dataset = DatasetFactory.create_dataset(
             tenant=self.tenant, file=self.file, format="CSV", version=1
@@ -337,7 +394,7 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         )
 
         # Create pending access request
-        access_request = AccessRequest.objects.create(
+        AccessRequest.objects.create(
             tenant=self.tenant,
             requested_by=self.user,
             dataset=dataset,
@@ -359,7 +416,7 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
 
         # Create expired approved access request
         expired_time = timezone.now() - timedelta(days=1)
-        access_request = AccessRequest.objects.create(
+        AccessRequest.objects.create(
             tenant=self.tenant,
             requested_by=self.user,
             dataset=dataset,
@@ -373,6 +430,7 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
 
         result = self.rules._validate_access_request(dataset, self.user, "READ")
         # Expired request should not grant access
+
         self.assertFalse(result.is_valid)
         self.assertFalse(result.details["has_approved_request"])
 
@@ -384,7 +442,7 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
 
         # Create approved access request with future expiration
         future_time = timezone.now() + timedelta(days=1)
-        access_request = AccessRequest.objects.create(
+        AccessRequest.objects.create(
             tenant=self.tenant,
             requested_by=self.user,
             dataset=dataset,
@@ -408,7 +466,7 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         )
 
         # Create ABAC policy
-        policy = AccessPolicy.objects.create(
+        AccessPolicy.objects.create(
             tenant=self.tenant,
             name="Test Policy",
             description="Test ABAC policy",
@@ -441,14 +499,14 @@ class DatasetsBusinessRulesAccessValidationTest(DatasetsTestBase):
         self.assertTrue(result.details["read_access_allowed"])
 
     def test_validate_permissions_write_no_user(self):
-        """Test write permissions validation without user"""
+        """Write validation without a user passes but denies write access."""
         dataset = DatasetFactory.create_dataset(
             tenant=self.tenant, file=self.file, format="CSV", version=1
         )
 
         result = self.rules._validate_permissions(dataset, user=None, access_type="WRITE")
-        # Write should require user
-        self.assertTrue(result.is_valid)  # Validation passes but warns
+        self.assertTrue(result.is_valid,
+                        "Validation passes (not a hard error) but write access is denied")
         self.assertFalse(result.details["write_access_allowed"])
 
 
@@ -457,11 +515,12 @@ class DatasetsBusinessRulesAccessValidationIntegrationTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.rules = DatasetsBusinessRules(tenant_id=str(self.tenant.id), user_id=str(self.user.id))
 
@@ -514,7 +573,7 @@ class DatasetsBusinessRulesAccessValidationIntegrationTest(TestCase):
         )
 
         # Create ABAC policy
-        policy = AccessPolicy.objects.create(
+        AccessPolicy.objects.create(
             tenant=self.tenant,
             name="Integration Test Policy",
             description="Test policy for integration",
@@ -549,36 +608,37 @@ class DatasetsBusinessRulesAccessValidationIntegrationTest(TestCase):
     # ========== FAILURE SCENARIOS ==========
 
     def test_validate_dataset_read_access_failure_nonexistent_dataset(self):
-        """Test read access validation with non-existent dataset (failure scenario)"""
+        """Test read access validation with non-existent dataset returns result."""
         import uuid
 
-        fake_dataset_id = uuid.uuid4()
-        fake_dataset = Dataset(id=fake_dataset_id, tenant=self.tenant)
+        fake_dataset = Dataset(id=uuid.uuid4(), tenant=self.tenant)
 
-        # Should handle non-existent dataset gracefully
-        try:
-            result = self.rules.validate_dataset_read_access(fake_dataset, user=self.user)
-            # If succeeds, should return result or handle gracefully
-            self.assertIsNotNone(result)
-        except Exception:
-            # If fails, that's acceptable for non-existent dataset
-            pass
+        # Must return a ValidationResult even for a non-persisted dataset
+        # (the rules layer should not crash on unsaved objects).
+        result = self.rules.validate_dataset_read_access(fake_dataset, user=self.user)
+        self.assertIsNotNone(
+            result,
+            "validate_dataset_read_access must return a ValidationResult "
+            "even for non-existent datasets",
+        )
+        self.assertIn("tenant_isolation", result.details,
+                       "Result must include tenant isolation details even for non-persisted dataset")
 
     def test_validate_dataset_write_access_failure_nonexistent_dataset(self):
-        """Test write access validation with non-existent dataset (failure scenario)"""
+        """Test write access validation with non-existent dataset returns result."""
         import uuid
 
-        fake_dataset_id = uuid.uuid4()
-        fake_dataset = Dataset(id=fake_dataset_id, tenant=self.tenant)
+        fake_dataset = Dataset(id=uuid.uuid4(), tenant=self.tenant)
 
-        # Should handle non-existent dataset gracefully
-        try:
-            result = self.rules.validate_dataset_write_access(fake_dataset, user=self.user)
-            # If succeeds, should return result or handle gracefully
-            self.assertIsNotNone(result)
-        except Exception:
-            # If fails, that's acceptable for non-existent dataset
-            pass
+        # Must return a ValidationResult even for a non-persisted dataset.
+        result = self.rules.validate_dataset_write_access(fake_dataset, user=self.user)
+        self.assertIsNotNone(
+            result,
+            "validate_dataset_write_access must return a ValidationResult "
+            "even for non-existent datasets",
+        )
+        self.assertIn("tenant_isolation", result.details,
+                       "Result must include tenant isolation details even for non-persisted dataset")
 
     # ========== EDGE CASES ==========
 
@@ -588,14 +648,18 @@ class DatasetsBusinessRulesAccessValidationIntegrationTest(TestCase):
             tenant=self.tenant, file=self.file, format="CSV", version=1
         )
 
-        # Should handle None user gracefully
-        try:
-            result = self.rules.validate_dataset_read_access(dataset, user=None)
-            # If succeeds, should return result or handle gracefully
-            self.assertIsNotNone(result)
-        except (AttributeError, TypeError):
-            # If fails, that's acceptable for None user
-            pass
+        # validate_dataset_read_access accepts user=None and must return
+        # a ValidationResult without raising.
+        result = self.rules.validate_dataset_read_access(dataset, user=None)
+        self.assertIsNotNone(
+            result, "validate_dataset_read_access(user=None) must return a ValidationResult"
+        )
+        # Without a user, validation passes but read access isn't conclusively determined
+        self.assertTrue(
+            result.is_valid,
+            "Validation itself passes (skips user-based checks); got errors=%s"
+            % result.errors,
+        )
 
     def test_validate_dataset_write_access_edge_case_none_user(self):
         """Test write access validation with None user (edge case)"""
@@ -603,22 +667,26 @@ class DatasetsBusinessRulesAccessValidationIntegrationTest(TestCase):
             tenant=self.tenant, file=self.file, format="CSV", version=1
         )
 
-        # Should handle None user gracefully
-        try:
-            result = self.rules.validate_dataset_write_access(dataset, user=None)
-            # If succeeds, should return result or handle gracefully
-            self.assertIsNotNone(result)
-        except (AttributeError, TypeError):
-            # If fails, that's acceptable for None user
-            pass
+        # validate_dataset_write_access accepts user=None and must return
+        # a ValidationResult without raising.
+        result = self.rules.validate_dataset_write_access(dataset, user=None)
+        self.assertIsNotNone(
+            result, "validate_dataset_write_access(user=None) must return a ValidationResult"
+        )
+        # Without a user, validation passes but write access is denied
+        self.assertTrue(result.is_valid,
+                        "Validation itself passes (skips user-based checks)")
+        self.assertFalse(result.details["write_access_allowed"])
 
     def test_validate_dataset_read_access_edge_case_different_tenant(self):
         """Test read access validation with different tenant (edge case)"""
+        _sfx = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_sfx}", slug=f"other-tenant-{_sfx}", kyc_status=KYCStatus.VERIFIED
         )
+        _uid = uuid.uuid4().hex[:8]
         other_user = User.objects.create_user(
-            email="other@example.com", password="testpass123", tenant=other_tenant
+            email=f"other-{_uid}@example.com", password="testpass123", tenant=other_tenant
         )
 
         dataset = DatasetFactory.create_dataset(
@@ -634,31 +702,30 @@ class DatasetsBusinessRulesAccessValidationIntegrationTest(TestCase):
     # ========== ERROR HANDLING ==========
 
     def test_validate_dataset_read_access_error_handling(self):
-        """Test error handling in read access validation"""
+        """Test that read access validation handles persisted datasets without raising."""
         dataset = DatasetFactory.create_dataset(
             tenant=self.tenant, file=self.file, format="CSV", version=1
         )
 
-        # Should handle errors gracefully
-        try:
-            result = self.rules.validate_dataset_read_access(dataset, user=self.user)
-            # Should return result
-            self.assertIsNotNone(result)
-        except Exception:
-            # If raises exception, that's a problem
-            self.fail("validate_dataset_read_access should handle errors gracefully")
+        result = self.rules.validate_dataset_read_access(dataset, user=self.user)
+        self.assertIsNotNone(result, "validate_dataset_read_access must return a ValidationResult")
+        self.assertTrue(
+            result.is_valid,
+            "Same-tenant read access must be valid; errors=%s" % result.errors,
+        )
+        self.assertIn("tenant_isolation", result.details)
+        self.assertTrue(
+            result.details["tenant_isolation_valid"],
+            "Same-tenant isolation must be valid",
+        )
 
     def test_validate_dataset_write_access_error_handling(self):
-        """Test error handling in write access validation"""
+        """Test that write access validation handles persisted datasets without raising."""
         dataset = DatasetFactory.create_dataset(
             tenant=self.tenant, file=self.file, format="CSV", version=1
         )
 
-        # Should handle errors gracefully
-        try:
-            result = self.rules.validate_dataset_write_access(dataset, user=self.user)
-            # Should return result
-            self.assertIsNotNone(result)
-        except Exception:
-            # If raises exception, that's a problem
-            self.fail("validate_dataset_write_access should handle errors gracefully")
+        result = self.rules.validate_dataset_write_access(dataset, user=self.user)
+        self.assertIsNotNone(result, "validate_dataset_write_access must return a ValidationResult")
+        self.assertIn("tenant_isolation", result.details)
+        self.assertTrue(result.details["tenant_isolation_valid"])

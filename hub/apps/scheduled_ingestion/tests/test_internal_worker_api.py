@@ -185,6 +185,7 @@ class InternalWorkerAPITest(TestCase):
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertTrue(response.content, f"Response body must be non-empty for {response.status_code}")
 
     def test_reject_invalid_token(self):
         self.client.credentials(HTTP_AUTHORIZATION="ApiKey invalid-key-12345")
@@ -194,6 +195,7 @@ class InternalWorkerAPITest(TestCase):
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertTrue(response.content, f"Response body must be non-empty for {response.status_code}")
 
     def test_reject_token_without_scope(self):
         plaintext = APIKey.generate_key()
@@ -211,16 +213,18 @@ class InternalWorkerAPITest(TestCase):
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertTrue(response.content, f"Response body must be non-empty for {response.status_code}")
 
     def test_reject_run_from_different_tenant(self):
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant",
-            slug="other-tenant",
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-{_uid}",
             status="ACTIVE",
             kyc_status="UNVERIFIED",
         )
         other_user = User.objects.create_user(
-            email="other@example.com",
+            email=f"other-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=other_tenant,
             status=UserStatus.ACTIVE,
@@ -233,6 +237,7 @@ class InternalWorkerAPITest(TestCase):
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertTrue(response.content, f"Response body must be non-empty for {response.status_code}")
 
     # --- Config and internal job ---
 
@@ -345,6 +350,7 @@ class InternalWorkerAPITest(TestCase):
             f"/api/v1/scheduled-ingestions/internal/config/{uuid.uuid4()}/",
         )
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertTrue(response.content, f"Response body must be non-empty for {response.status_code}")
 
     def test_patch_run_invalid_status_returns_400(self):
         """PATCH run with invalid status value returns 400."""

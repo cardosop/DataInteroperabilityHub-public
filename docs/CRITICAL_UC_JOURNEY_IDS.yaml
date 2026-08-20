@@ -44,6 +44,20 @@ critical_use_cases:
   - UC-GOV-ADV-004  # Configure Automated Retention
   # Billing / Cost (Tenant Admin)
   - UC-TA-007    # Monitor Cost Tracking
+  # Authentication — net-new (Phase 217.1.4)
+  - UC-AUTH-005  # Invitation Accept
+  - UC-AUTH-006  # SSO Login
+  - UC-AUTH-007  # Tenant Switch
+  # Billing — net-new (Phase 217.1.4)
+  - UC-BILL-002  # Billing Upgrade
+  # Transformation Pipeline (implemented Phase 115A)
+  - UC-TRANS-001   # Create Transformation Pipeline
+  - UC-TRANS-002   # Execute Transformation Pipeline
+  - UC-TRANS-003   # Monitor Pipeline Execution
+  # Scheduled Ingestion (critical flow)
+  - UC-INGEST-001  # Create Scheduled Ingestion
+  - UC-INGEST-002  # Configure Ingestion Source
+  - UC-INGEST-003  # Monitor Ingestion Runs
   # Scheduled Export (critical flow)
   - UC-EXPORT-001  # Schedule Recurring Export
   - UC-EXPORT-002  # Configure Export Destination
@@ -73,7 +87,7 @@ critical_journeys:
   - JOURNEY-CPO-007   # Execute GDPR Right to be Forgotten
   - JOURNEY-CPO-008   # Manage Consent Tracking
   - JOURNEY-CPO-009   # Configure Automated Retention
-  - JOURNEY-CPO-010   # Review Retention Reports
+  - JOURNEY-CPO-010   # Review AI Auto-Classification Results
   # Data Consumer (marketplace)
   - JOURNEY-DC-001   # Discover and Purchase Asset
   # Tenant Admin (billing / cost)
@@ -82,12 +96,60 @@ critical_journeys:
   # Platform Admin / Marketplace
   - JOURNEY-PA-001   # Onboard Marketplace Instance
   - JOURNEY-MPA-005  # (Marketplace Admin journey)
+  # Scheduled Ingestion
+  - JOURNEY-INGESTION-001  # Create and Run Scheduled Ingestion
+  - JOURNEY-INGESTION-003  # Edit and Delete Scheduled Ingestion
   # Scheduled Export
   - JOURNEY-EXPORT-001  # Create and Run Scheduled Export
   - JOURNEY-EXPORT-002  # Monitor and Troubleshoot Export Runs
+
+# MVP-scope decisions (Phase 226.G6)
+#
+# These flags drive the traceability gate's interpretation of capability-area
+# coverage. When a capability is in scope, missing tests = gate failure. When
+# out of scope, the traceability report tags affected specs `@post-mvp` and
+# does not count them against the threshold.
+#
+# Decisions — recorded 2026-04-25 (Phase 226.G6 resolution of OQ §6):
+#   ml_mvp_in_scope=false        → /ml routes are MvpGatedRoute-gated in
+#                                  frontend/src/app/routes/routes.tsx:1095-1180.
+#                                  ML training and inference specs ship under
+#                                  the @post-mvp tag and don't count against
+#                                  critical-coverage. Re-enable by flipping
+#                                  this flag + un-gating the routes.
+#   semantic_mvp_in_scope=true   → /semantic IS in MVP scope (per repo
+#                                  CLAUDE.md memory note: "/semantic is in-
+#                                  scope for MVP — do NOT gate it in sidebar/
+#                                  routes/backend"). SPARQL UI + URI lookup
+#                                  specs ship as critical.
+mvp_scope:
+  ml_mvp_in_scope: false
+  semantic_mvp_in_scope: true
 
 # Optional: coverage thresholds (used by --ci-mode when thresholds enabled)
 # Phase 1: report only; Phase 2: critical-list gate; Phase 3: coverage threshold
 thresholds:
   uc_coverage_percent: 70
   journey_coverage_percent: 60
+
+# Phase 313.2 — paid-layer IDs (marketplace/semantic/billing/social personas).
+# Excluded from core-scope gate runs (--scope core); docs stay full.
+paid_ids:
+  # Marketplace / social / billing (paid SaaS layer)
+  - UC-AM-002
+  - UC-CM-001
+  - UC-CM-002
+  - UC-CM-003
+  - UC-CM-004
+  - UC-MKT-ADV-001
+  - UC-MKT-ADV-002
+  - UC-BILL-002
+  # Personas whose journeys live in the paid surface
+  - JOURNEY-CPO-001
+  - JOURNEY-CPO-006
+  - JOURNEY-CPO-007
+  - JOURNEY-CPO-008
+  - JOURNEY-CPO-009
+  - JOURNEY-CPO-010
+  - JOURNEY-DC-001
+  - JOURNEY-MPA-005

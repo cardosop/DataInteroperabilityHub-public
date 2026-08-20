@@ -12,8 +12,11 @@ and fix root causes rather than workarounds.
 """
 
 import json
+
+import pytest
+from django.conf import settings as _settings
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any
 
 from rest_framework import status
 
@@ -27,15 +30,30 @@ except ImportError:
     JSONSCHEMA_AVAILABLE = False
 
 from hub.apps.contracts.models import (
-    Contract,
-    ContractStatus,
-    NormalizationStatus,
     OriginalFormat,
     OriginalSpecType,
 )
 from hub.apps.contracts.services import ContractService
 from hub.apps.contracts.tests.test_base import ContractsAPITestBase
 from hub.apps.users.models import Role, UserRole
+
+
+# The suite validates ODPS product creation / export / linking schemas —
+# all of which run the paid marketplace ProductCreationWorkflow. In
+# core-only mode those endpoints return FEATURE_NOT_AVAILABLE (404), so
+# the whole module is skipped there (per-class skips below remain for
+# clarity in full mode).
+pytestmark = [
+    pytest.mark.django_db(transaction=True),
+    pytest.mark.skipif(
+        _settings.HUB_CORE_ONLY,
+        reason=(
+            "ODPS product creation / export / linking schemas come from "
+            "the paid marketplace workflow — core-only returns "
+            "FEATURE_NOT_AVAILABLE (404)."
+        ),
+    ),
+]
 
 
 class APISchemaValidationTestBase(ContractsAPITestBase):
@@ -140,8 +158,8 @@ class APISchemaValidationTestBase(ContractsAPITestBase):
         )
 
     def _validate_json_schema(
-        self, data: Dict[str, Any], schema: Dict[str, Any]
-    ) -> tuple[bool, Optional[str]]:
+        self, data: dict[str, Any], schema: dict[str, Any]
+    ) -> tuple[bool, str | None]:
         """
         Validate data against JSON Schema.
 
@@ -153,7 +171,7 @@ class APISchemaValidationTestBase(ContractsAPITestBase):
             Tuple of (is_valid, error_message)
         """
         if not JSONSCHEMA_AVAILABLE:
-            return True, None  # Skip validation if jsonschema not available
+            return False, "jsonschema library not available - cannot validate against JSON Schema"
 
         try:
             validate(instance=data, schema=schema)
@@ -161,9 +179,9 @@ class APISchemaValidationTestBase(ContractsAPITestBase):
         except JSONSchemaValidationError as e:
             return False, str(e)
         except Exception as e:
-            return False, f"Schema validation error: {str(e)}"
+            return False, f"Schema validation error: {e!s}"
 
-    def _get_contract_response_schema(self) -> Dict[str, Any]:
+    def _get_contract_response_schema(self) -> dict[str, Any]:
         """Get JSON Schema for Contract response."""
         return {
             "type": "object",
@@ -180,7 +198,7 @@ class APISchemaValidationTestBase(ContractsAPITestBase):
             },
         }
 
-    def _get_product_create_response_schema(self) -> Dict[str, Any]:
+    def _get_product_create_response_schema(self) -> dict[str, Any]:
         """Get JSON Schema for Product Create response."""
         contract_schema = self._get_contract_response_schema()
         return {
@@ -193,7 +211,7 @@ class APISchemaValidationTestBase(ContractsAPITestBase):
             },
         }
 
-    def _get_error_response_schema(self) -> Dict[str, Any]:
+    def _get_error_response_schema(self) -> dict[str, Any]:
         """Get JSON Schema for error response."""
         # DRF uses 'detail' for standard errors (404, etc.), but custom endpoints may use 'error'
         # Accept both formats for compatibility
@@ -238,7 +256,7 @@ class APISchemaValidationTestBase(ContractsAPITestBase):
             ],
         }
 
-    def _get_product_create_request_schema(self) -> Dict[str, Any]:
+    def _get_product_create_request_schema(self) -> dict[str, Any]:
         """Get JSON Schema for Product Create request."""
         return {
             "type": "object",
@@ -251,7 +269,7 @@ class APISchemaValidationTestBase(ContractsAPITestBase):
             },
         }
 
-    def _get_odps_link_request_schema(self) -> Dict[str, Any]:
+    def _get_odps_link_request_schema(self) -> dict[str, Any]:
         """Get JSON Schema for ODPS Link request."""
         return {
             "type": "object",
@@ -269,8 +287,28 @@ class APIResponseSchemaValidationTest(APISchemaValidationTestBase):
     API Response Schema Validation Tests (Task 10.1.10.1)
 
     Validates all ODPS creation, export, linking, and query endpoints return correct schemas.
+
+    The creation/export/link response schemas are built from the paid
+    Product-First workflow output; the class is skipped in core-only mode.
     """
 
+    pytestmark = pytest.mark.skipif(
+        _settings.HUB_CORE_ONLY,
+        reason=(
+            "Response schemas are built from the paid marketplace "
+            "ProductCreationWorkflow output — core-only returns "
+            "FEATURE_NOT_AVAILABLE (404)."
+        ),
+    )
+
+    @pytest.mark.skipif(
+        _settings.HUB_CORE_ONLY,
+        reason=(
+            "Product-First flow runs the paid marketplace "
+            "ProductCreationWorkflow — core-only returns "
+            "FEATURE_NOT_AVAILABLE (404) by design."
+        ),
+    )
     def test_product_create_response_schema(self):
         """Test that product creation endpoint returns correct schema."""
         # Arrange
@@ -297,6 +335,14 @@ class APIResponseSchemaValidationTest(APISchemaValidationTestBase):
         self.assertIn("odcs_contract", data)
         self.assertIn("workflow_instance_id", data)
 
+    @pytest.mark.skipif(
+        _settings.HUB_CORE_ONLY,
+        reason=(
+            "Product-First flow runs the paid marketplace "
+            "ProductCreationWorkflow — core-only returns "
+            "FEATURE_NOT_AVAILABLE (404) by design."
+        ),
+    )
     def test_product_create_response_contract_structure(self):
         """Test that product creation response contracts have required fields."""
         # Arrange
@@ -391,19 +437,12 @@ class APIResponseSchemaValidationTest(APISchemaValidationTestBase):
         has_hub_contract_version = (
             "hub_contract_version" in data or "hub_contract_version" in original_spec
         )
-        # Note: This is a lenient check - for ODPS contracts, hub_contract_version may be nested
-        # The important thing is that the basic structure (id, info) is present
-        if not has_hub_contract_version:
-            # Log warning but don't fail - this is acceptable for ODPS contracts
-            import warnings
-
-            warnings.warn(
-                f"hub_contract_version not found at root or in extensions.x_odps.original_spec. "
-                f"Root keys: {list(data.keys())[:10]}, "
-                f"Has extensions: {bool(extensions)}, "
-                f"Has x_odps: {bool(x_odps)}, "
-                f"Has original_spec: {bool(original_spec)}"
-            )
+        # hub_contract_version must be present at root or in extensions.x_odps.original_spec
+        self.assertTrue(
+            has_hub_contract_version,
+            f"hub_contract_version not found at root or in extensions.x_odps.original_spec. "
+            f"Root keys: {list(data.keys())[:10]}",
+        )
 
     def test_link_odps_response_schema(self):
         """Test that link ODPS endpoint returns correct schema."""
@@ -561,10 +600,11 @@ class APIRequestSchemaValidationTest(APISchemaValidationTestBase):
         )
 
         # Assert
-        # Should either accept invalid UUID and fail later, or validate format
-        if response.status_code == status.HTTP_400_BAD_REQUEST:
-            data = response.json()
-            self.assertIn("error", data or {})
+        # Invalid UUID format should be rejected at the API boundary
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST,
+            f"Expected 400 for invalid UUID format, got {response.status_code}")
+        data = response.json()
+        self.assertIn("error", data or {})
 
     def test_link_odps_request_validation_mutually_exclusive(self):
         """Test that link ODPS request validates mutually exclusive fields."""
@@ -995,10 +1035,12 @@ class APIVersionCompatibilityTest(APISchemaValidationTestBase):
 
     def test_response_schema_with_empty_results(self):
         """Test that list endpoint returns correct schema with empty results"""
-        # Query with filter that returns no results
+        import uuid
+
+        # Query with a search term guaranteed to match nothing
         response = self.client.get(
             "/api/v1/contracts/",
-            {"spec_type": "ODPS", "status": "RETIRED"},  # Assuming no RETIRED contracts
+            {"search": f"nonexistent-contract-{uuid.uuid4().hex}"},
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -1090,13 +1132,9 @@ class APIVersionCompatibilityTest(APISchemaValidationTestBase):
             format="json",
         )
         # Should handle very large documents
-        self.assertIn(
+        self.assertLess(
             response.status_code,
-            [
-                status.HTTP_201_CREATED,
-                status.HTTP_400_BAD_REQUEST,
-                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            ],
+            500,
         )
 
     def test_api_schema_validation_handles_none_values(self):

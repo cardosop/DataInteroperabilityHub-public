@@ -4,12 +4,16 @@ Unit tests for Virtualization Service.
 Comprehensive tests without mocks/stubs, following engineering best practices.
 """
 
+import uuid
+
 import pytest
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.utils import timezone
 
+from hub.apps.billing.models import Subscription, SubscriptionStatus
 from hub.apps.core.services.base import NotFoundError, PermissionError, ValidationError
-from hub.apps.tenants.models import KYCStatus, Tenant
+from hub.apps.tenants.models import KYCStatus, PlanTier, Tenant, TenantPlan
 from hub.apps.virtualization.models import (
     QueryExecution,
     QueryExecutionMode,
@@ -23,17 +27,23 @@ from hub.apps.virtualization.services import VirtualizationService
 pytestmark = pytest.mark.django_db(transaction=True)
 User = get_user_model()
 
+from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription as _ensure_tenant_has_active_subscription
+
+# Default sources for SQL queries (sources are required for non-SPARQL query types)
+_DEFAULT_SQL_SOURCES = [{"type": "postgresql", "host": "localhost", "database": "testdb"}]
+
 
 class VirtualizationServiceInitializationTest(TestCase):
     """Test VirtualizationService initialization"""
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
 
     def test_service_initialization_with_tenant_and_user(self):
@@ -69,11 +79,12 @@ class VirtualizationServiceEventPublishingTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.service = VirtualizationService(
             tenant_id=str(self.tenant.id), user_id=str(self.user.id)
@@ -84,6 +95,7 @@ class VirtualizationServiceEventPublishingTest(TestCase):
             name="Test Virtual Dataset",
             query="SELECT * FROM source",
             query_type=QueryType.SQL,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
     def test_publish_virtual_dataset_created_event(self):
@@ -182,6 +194,10 @@ class VirtualizationServiceEventPublishingTest(TestCase):
 
         event_id = service.publish_virtual_dataset_created(
             virtual_dataset_id=str(self.virtual_dataset.id),
+            name=self.virtual_dataset.name,
+            query_type=self.virtual_dataset.query_type,
+            status=self.virtual_dataset.status,
+            version=self.virtual_dataset.version or "1.0.0",
         )
 
         self.assertIsNotNone(event_id)
@@ -196,12 +212,14 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
         """Set up test fixtures"""
         from hub.apps.users.models import Role, UserRole
 
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
+        _ensure_tenant_has_active_subscription(self.tenant)
 
         # Create DATA_PROVIDER role and assign to user
         provider_role, _ = Role.objects.get_or_create(
@@ -222,6 +240,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
             query="SELECT id, name FROM users WHERE status = 'active'",
             query_type=QueryType.SQL,
             description="Test SQL virtual dataset",
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         self.assertIsNotNone(dataset)
@@ -276,6 +295,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
             query="SELECT id, name, created_at FROM users",
             query_type=QueryType.SQL,
             schema=schema,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         self.assertIsNotNone(dataset)
@@ -291,6 +311,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
             query="SELECT * FROM source",
             query_type=QueryType.SQL,
             version="2.1.3",
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         self.assertEqual(dataset.version, "2.1.3")
@@ -304,6 +325,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
             query="SELECT * FROM source",
             query_type=QueryType.SQL,
             status=VirtualDatasetStatus.ACTIVE,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         self.assertEqual(dataset.status, VirtualDatasetStatus.ACTIVE)
@@ -329,7 +351,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
         )
 
         self.assertIsNotNone(dataset)
-        self.assertEqual(dataset.sources, sources)
+        self.assertEqual(dataset.get_sources(), sources)
         self.assertEqual(dataset.get_source_count(), 1)
 
     def test_create_virtual_dataset_with_invalid_sql_query(self):
@@ -341,9 +363,10 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
                 name="Test Invalid SQL",
                 query="INVALID SQL QUERY",
                 query_type=QueryType.SQL,
+                sources=_DEFAULT_SQL_SOURCES,
             )
 
-        self.assertIn("SQL query should contain SQL keywords", str(cm.exception))
+        self.assertIn("SQL query must contain at least one of", str(cm.exception))
 
     def test_create_virtual_dataset_with_dangerous_sql_operation(self):
         """Test creating virtual dataset with dangerous SQL operation (INSERT, UPDATE, DELETE)"""
@@ -354,6 +377,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
                 name="Test Dangerous SQL",
                 query="INSERT INTO users (name) VALUES ('test')",
                 query_type=QueryType.SQL,
+                sources=_DEFAULT_SQL_SOURCES,
             )
 
         self.assertIn("dangerous operation", str(cm.exception).lower())
@@ -369,7 +393,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
                 query_type=QueryType.SPARQL,
             )
 
-        self.assertIn("SPARQL query should contain SPARQL keywords", str(cm.exception))
+        self.assertIn("SPARQL query must contain at least one of", str(cm.exception))
 
     def test_create_virtual_dataset_with_sparql_update_operation(self):
         """Test creating virtual dataset with SPARQL Update operation (not allowed)"""
@@ -382,7 +406,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
                 query_type=QueryType.SPARQL,
             )
 
-        self.assertIn("SPARQL Update operation", str(cm.exception))
+        self.assertIn("SPARQL query contains forbidden keyword", str(cm.exception))
 
     def test_create_virtual_dataset_with_invalid_schema(self):
         """Test creating virtual dataset with invalid schema"""
@@ -395,6 +419,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
                 query="SELECT * FROM source",
                 query_type=QueryType.SQL,
                 schema=invalid_schema,
+                sources=_DEFAULT_SQL_SOURCES,
             )
 
         self.assertIn("Schema must be a JSON object", str(cm.exception))
@@ -410,6 +435,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
                 query="SELECT * FROM source",
                 query_type=QueryType.SQL,
                 schema=invalid_schema,
+                sources=_DEFAULT_SQL_SOURCES,
             )
 
         self.assertIn("Schema 'fields' must be an array", str(cm.exception))
@@ -423,6 +449,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
                 name="Test Empty Query",
                 query="",
                 query_type=QueryType.SQL,
+                sources=_DEFAULT_SQL_SOURCES,
             )
 
         self.assertIn("Query cannot be empty", str(cm.exception))
@@ -437,6 +464,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
             query="SELECT * FROM source1",
             query_type=QueryType.SQL,
             version="1.0.0",
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         # Try to create duplicate
@@ -450,6 +478,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
                 query="SELECT * FROM source2",
                 query_type=QueryType.SQL,
                 version="1.0.0",
+                sources=_DEFAULT_SQL_SOURCES,
             )
 
         self.assertIn("already exists", str(cm.exception))
@@ -464,6 +493,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
             query="SELECT * FROM source1",
             query_type=QueryType.SQL,
             version="1.0.0",
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         # Create second dataset with same name but different version
@@ -474,6 +504,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
             query="SELECT * FROM source2",
             query_type=QueryType.SQL,
             version="2.0.0",
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         self.assertNotEqual(dataset1.id, dataset2.id)
@@ -552,6 +583,7 @@ class VirtualizationServiceCreateVirtualDatasetTest(TestCase):
             name="Test Audit Log",
             query="SELECT * FROM source",
             query_type=QueryType.SQL,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         # Check audit log was created
@@ -576,14 +608,28 @@ class VirtualizationServiceCreateVirtualDatasetIntegrationTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        from hub.apps.users.models import Role, UserRole
+
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Integration Test Tenant",
-            slug="integration-test-tenant",
+            name=f"Integration Test Tenant {uid}",
+            slug=f"integration-test-tenant-{uid}",
             kyc_status=KYCStatus.VERIFIED,
         )
         self.user = User.objects.create_user(
-            email="integration@example.com", password="testpass123", tenant=self.tenant
+            email=f"integration-{uid}@example.com",
+            password="testpass123",
+            tenant=self.tenant,
         )
+        _ensure_tenant_has_active_subscription(self.tenant)
+
+        provider_role, _ = Role.objects.get_or_create(
+            tenant=self.tenant,
+            name="DATA_PROVIDER",
+            defaults={"description": "Data Provider"},
+        )
+        UserRole.objects.get_or_create(user=self.user, role=provider_role)
+
         self.service = VirtualizationService(
             tenant_id=str(self.tenant.id), user_id=str(self.user.id)
         )
@@ -620,7 +666,7 @@ class VirtualizationServiceCreateVirtualDatasetIntegrationTest(TestCase):
         self.assertEqual(dataset.query, "SELECT id, name, value FROM test_table")
         self.assertEqual(dataset.query_type, QueryType.SQL)
         self.assertEqual(dataset.schema, schema)
-        self.assertEqual(dataset.sources, sources)
+        self.assertEqual(dataset.get_sources(), sources)
         self.assertEqual(dataset.version, "1.0.0")
         self.assertEqual(dataset.status, VirtualDatasetStatus.DRAFT)
 
@@ -636,10 +682,14 @@ class VirtualizationServiceCreateVirtualDatasetIntegrationTest(TestCase):
 
         audit_event = AuditEvent.objects.filter(
             resource_type="VIRTUAL_DATASET",
-            action="VIRTUAL_DATASET_CREATED",
+            action="CREATED",
             resource_id=str(dataset.id),
         ).first()
-        self.assertIsNotNone(audit_event)
+        self.assertIsNotNone(
+            audit_event,
+            f"No audit event found for dataset {dataset.id}. "
+            f"Existing: {list(AuditEvent.objects.filter(resource_id=str(dataset.id)).values_list('action', flat=True))}",
+        )
 
     def test_create_virtual_dataset_with_federated_query(self):
         """Test creating virtual dataset with federated query type"""
@@ -649,6 +699,7 @@ class VirtualizationServiceCreateVirtualDatasetIntegrationTest(TestCase):
             name="Federated Query Dataset",
             query="SELECT * FROM SERVICE <http://sparql.endpoint.org> { SELECT ?s ?p ?o WHERE { ?s ?p ?o } }",
             query_type=QueryType.FEDERATED,
+            sources=[{"type": "sparql", "endpoint": "http://sparql.endpoint.org"}],
         )
 
         self.assertIsNotNone(dataset)
@@ -670,6 +721,7 @@ class VirtualizationServiceCreateVirtualDatasetIntegrationTest(TestCase):
             name="WITH Clause Dataset",
             query=query.strip(),
             query_type=QueryType.SQL,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         self.assertIsNotNone(dataset)
@@ -687,6 +739,7 @@ class VirtualizationServiceCreateVirtualDatasetIntegrationTest(TestCase):
                 name="Should Not Exist",
                 query="INVALID QUERY",
                 query_type=QueryType.SQL,
+                sources=_DEFAULT_SQL_SOURCES,
             )
 
         # Verify no dataset was created
@@ -710,7 +763,7 @@ class VirtualizationServiceCreateVirtualDatasetIntegrationTest(TestCase):
         )
 
         self.assertIsNotNone(dataset)
-        self.assertEqual(len(dataset.sources), 2)
+        self.assertEqual(len(dataset.get_sources()), 2)
         self.assertEqual(dataset.get_source_count(), 2)
 
     def test_create_virtual_dataset_with_complex_schema(self):
@@ -738,6 +791,7 @@ class VirtualizationServiceCreateVirtualDatasetIntegrationTest(TestCase):
             query="SELECT id, metadata, scores FROM complex_table",
             query_type=QueryType.SQL,
             schema=schema,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         self.assertIsNotNone(dataset)
@@ -757,8 +811,11 @@ class VirtualizationServiceSearchIntegrationTest(TestCase):
             name="Search Test Tenant", slug="search-test-tenant", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="search@example.com", password="testpass123", tenant=self.tenant
+            email=f"search-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=self.tenant,
         )
+        _ensure_tenant_has_active_subscription(self.tenant)
 
         # Create DATA_PROVIDER role and assign to user
         provider_role, _ = Role.objects.get_or_create(
@@ -785,6 +842,7 @@ class VirtualizationServiceSearchIntegrationTest(TestCase):
             schema={
                 "fields": [{"name": "id", "type": "integer"}, {"name": "name", "type": "string"}]
             },
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         # Verify search index was created
@@ -818,6 +876,7 @@ class VirtualizationServiceSearchIntegrationTest(TestCase):
             query="SELECT id, name, email FROM users",
             query_type=QueryType.SQL,
             schema=schema,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         search_index = SearchIndex.objects.get(
@@ -840,6 +899,7 @@ class VirtualizationServiceSearchIntegrationTest(TestCase):
             name="Owner Dataset",
             query="SELECT * FROM source",
             query_type=QueryType.SQL,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         search_index = SearchIndex.objects.get(
@@ -861,6 +921,7 @@ class VirtualizationServiceSearchIntegrationTest(TestCase):
             query="SELECT * FROM source",
             query_type=QueryType.SQL,
             description="Original description",
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         # Update dataset description
@@ -888,6 +949,7 @@ class VirtualizationServiceSearchIntegrationTest(TestCase):
             name="Delete Test Dataset",
             query="SELECT * FROM source",
             query_type=QueryType.SQL,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         # Verify search index exists
@@ -921,6 +983,7 @@ class VirtualizationServiceSearchIntegrationTest(TestCase):
             query="SELECT * FROM source",
             query_type=QueryType.SQL,
             description="This dataset should be findable via search",
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         # Search for it
@@ -945,23 +1008,25 @@ class VirtualizationServiceSearchIntegrationTest(TestCase):
             found, f"Virtual dataset should be found in search results. Results: {results}"
         )
 
-    def test_search_index_handles_indexing_failure_gracefully(self):
-        """Test success path: dataset creation succeeds; indexing failure handling is structural."""
-        # Verifies create_virtual_dataset succeeds. Indexing failure path would require
-        # external failure injection (no mocks); this test asserts the happy path only.
+    def test_create_virtual_dataset_succeeds_with_sources(self):
+        """Test that create_virtual_dataset succeeds with valid SQL sources.
 
-        # Create dataset - should succeed even if indexing has issues
+        NOTE: The indexing failure-gracefulness path (search indexer unavailable)
+        is structural in the service layer (try/except around indexing calls) and
+        would require external error injection to test directly. This test verifies
+        the success path — the dataset is created and returned correctly.
+        """
         dataset = self.service.create_virtual_dataset(
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
-            name="Graceful Failure Test",
+            name="Success Path Dataset",
             query="SELECT * FROM source",
             query_type=QueryType.SQL,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
-        # Dataset should be created successfully
         self.assertIsNotNone(dataset)
-        self.assertEqual(dataset.name, "Graceful Failure Test")
+        self.assertEqual(dataset.name, "Success Path Dataset")
 
     def test_search_index_with_empty_schema(self):
         """Test search indexing with empty schema"""
@@ -974,6 +1039,7 @@ class VirtualizationServiceSearchIntegrationTest(TestCase):
             query="SELECT * FROM source",
             query_type=QueryType.SQL,
             schema=None,  # No schema
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         search_index = SearchIndex.objects.get(
@@ -986,16 +1052,16 @@ class VirtualizationServiceSearchIntegrationTest(TestCase):
         self.assertEqual(search_index.schema_fields, [])
 
     def test_search_index_with_empty_sources(self):
-        """Test search indexing with empty sources list"""
+        """Test search indexing with empty sources list (SPARQL allows empty sources)"""
         from hub.apps.search.models import SearchIndex
 
         dataset = self.service.create_virtual_dataset(
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             name="No Sources Dataset",
-            query="SELECT * FROM source",
-            query_type=QueryType.SQL,
-            sources=[],  # Empty sources
+            query="PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\nSELECT ?s ?p ?o WHERE { ?s ?p ?o }",
+            query_type=QueryType.SPARQL,
+            sources=[],  # Empty sources (allowed for SPARQL)
         )
 
         search_index = SearchIndex.objects.get(
@@ -1016,6 +1082,7 @@ class VirtualizationServiceSearchIntegrationTest(TestCase):
             name="SQL Query Dataset",
             query="SELECT * FROM users",
             query_type=QueryType.SQL,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         sql_index = SearchIndex.objects.get(
@@ -1053,6 +1120,7 @@ class VirtualizationServiceSearchIntegrationTest(TestCase):
             query="SELECT * FROM source",
             query_type=QueryType.SQL,
             description="Original description",
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         # Get initial search index
@@ -1087,6 +1155,7 @@ class VirtualizationServiceSearchIntegrationTest(TestCase):
             name="To Be Deleted",
             query="SELECT * FROM source",
             query_type=QueryType.SQL,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         # Verify search index exists
@@ -1139,6 +1208,7 @@ class VirtualizationServiceSearchIntegrationTest(TestCase):
             query="SELECT id, metadata FROM complex_table",
             query_type=QueryType.SQL,
             schema=complex_schema,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         search_index = SearchIndex.objects.get(
@@ -1189,15 +1259,35 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        from hub.apps.users.models import Role, UserRole
+
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
+            kyc_status=KYCStatus.VERIFIED,
         )
+        _uid = uuid.uuid4().hex[:8]
         self.other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-{_uid}",
+            kyc_status=KYCStatus.VERIFIED,
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com",
+            password="testpass123",
+            tenant=self.tenant,
         )
+        _ensure_tenant_has_active_subscription(self.tenant)
+        _ensure_tenant_has_active_subscription(self.other_tenant)
+
+        provider_role, _ = Role.objects.get_or_create(
+            tenant=self.tenant,
+            name="DATA_PROVIDER",
+            defaults={"description": "Data Provider"},
+        )
+        UserRole.objects.get_or_create(user=self.user, role=provider_role)
+
         self.service = VirtualizationService(
             tenant_id=str(self.tenant.id), user_id=str(self.user.id)
         )
@@ -1217,7 +1307,11 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
 
         # Create asset with compliant dataset
         asset = Asset.objects.create(
-            tenant=self.tenant, key="test-asset", name="Test Asset", compliance_status="PASS"
+            tenant=self.tenant,
+            key="test-asset",
+            name="Test Asset",
+            source_type="FEDERATED",
+            compliance_status="PASS",
         )
 
         # Create test CSV content (compliant - no PII)
@@ -1258,7 +1352,7 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
         )
 
         # Create source with asset_id
-        sources = [{"type": "asset", "asset_id": str(asset.id), "name": "test-source"}]
+        sources = [{"type": "federated_asset", "asset_id": str(asset.id), "name": "test-source"}]
 
         # Use real compliance service
         dataset = self.service.create_virtual_dataset(
@@ -1291,6 +1385,7 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
             tenant=self.tenant,
             key="non-compliant-asset",
             name="Non-Compliant Asset",
+            source_type="FEDERATED",
             compliance_status="FAIL",
         )
 
@@ -1323,7 +1418,7 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
             status="ACTIVE",
         )
 
-        dataset = Dataset.objects.create(
+        Dataset.objects.create(
             tenant=self.tenant,
             asset=asset,
             file=file_obj,
@@ -1333,7 +1428,9 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
             },
         )
 
-        sources = [{"type": "asset", "asset_id": str(asset.id), "name": "non-compliant-source"}]
+        sources = [
+            {"type": "federated_asset", "asset_id": str(asset.id), "name": "non-compliant-source"}
+        ]
 
         # Use real compliance service - should block creation
         with self.assertRaises(ValidationError) as cm:
@@ -1351,19 +1448,22 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
     def test_create_virtual_dataset_blocks_cross_tenant_source_without_entitlement(self):
         """Test that cross-tenant source access is blocked without entitlement"""
         from hub.apps.assets.models import Asset
-        from hub.apps.datasets.models import Dataset
-        from hub.apps.files.models import File
 
         # Create asset in other tenant
         other_asset = Asset.objects.create(
             tenant=self.other_tenant,
             key="other-asset",
             name="Other Asset",
+            source_type="FEDERATED",
             compliance_status="PASS",
         )
 
         sources = [
-            {"type": "asset", "asset_id": str(other_asset.id), "name": "cross-tenant-source"}
+            {
+                "type": "federated_asset",
+                "asset_id": str(other_asset.id),
+                "name": "cross-tenant-source",
+            }
         ]
 
         with self.assertRaises(ValidationError) as cm:
@@ -1376,7 +1476,7 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
                 sources=sources,
             )
 
-        self.assertIn("cross-tenant", str(cm.exception).lower())
+        self.assertIn("entitlement", str(cm.exception).lower())
 
     @pytest.mark.skipif(
         not compliance_service_available() or not storage_service_available(),
@@ -1397,6 +1497,7 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
             tenant=self.other_tenant,
             key="other-asset",
             name="Other Asset",
+            source_type="FEDERATED",
             compliance_status="PASS",
             status=AssetStatus.ACTIVE,
         )
@@ -1446,12 +1547,16 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
             metadata_json={"title": "Other Asset Listing"},
         )
 
-        entitlement = Entitlement.objects.create(
+        Entitlement.objects.create(
             tenant=self.tenant, listing=listing, asset=other_asset, status=EntitlementStatus.ACTIVE
         )
 
         sources = [
-            {"type": "asset", "asset_id": str(other_asset.id), "name": "cross-tenant-source"}
+            {
+                "type": "federated_asset",
+                "asset_id": str(other_asset.id),
+                "name": "cross-tenant-source",
+            }
         ]
 
         # Use real compliance service
@@ -1482,11 +1587,19 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
 
         # Create two assets
         asset1 = Asset.objects.create(
-            tenant=self.tenant, key="asset1", name="Asset 1", compliance_status="PASS"
+            tenant=self.tenant,
+            key="asset1",
+            name="Asset 1",
+            source_type="FEDERATED",
+            compliance_status="PASS",
         )
 
         asset2 = Asset.objects.create(
-            tenant=self.tenant, key="asset2", name="Asset 2", compliance_status="PASS"
+            tenant=self.tenant,
+            key="asset2",
+            name="Asset 2",
+            source_type="FEDERATED",
+            compliance_status="PASS",
         )
 
         # Create test CSV content for both assets
@@ -1515,7 +1628,7 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
             status="ACTIVE",
         )
 
-        dataset1 = Dataset.objects.create(
+        Dataset.objects.create(
             tenant=self.tenant,
             asset=asset1,
             file=file_obj1,
@@ -1543,7 +1656,7 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
             status="ACTIVE",
         )
 
-        dataset2 = Dataset.objects.create(
+        Dataset.objects.create(
             tenant=self.tenant,
             asset=asset2,
             file=file_obj2,
@@ -1552,8 +1665,8 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
         )
 
         sources = [
-            {"type": "asset", "asset_id": str(asset1.id), "name": "source1"},
-            {"type": "asset", "asset_id": str(asset2.id), "name": "source2"},
+            {"type": "federated_asset", "asset_id": str(asset1.id), "name": "source1"},
+            {"type": "federated_asset", "asset_id": str(asset2.id), "name": "source2"},
         ]
 
         # Use real compliance service - should validate both sources
@@ -1579,7 +1692,11 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
         from hub.apps.files.storage import S3StorageClient
 
         asset = Asset.objects.create(
-            tenant=self.tenant, key="test-asset", name="Test Asset", compliance_status="PASS"
+            tenant=self.tenant,
+            key="test-asset",
+            name="Test Asset",
+            source_type="FEDERATED",
+            compliance_status="PASS",
         )
 
         # Create test CSV content
@@ -1618,7 +1735,7 @@ class VirtualizationServiceComplianceIntegrationTest(TestCase):
             schema_json={"fields": [{"name": "id", "type": "integer"}]},
         )
 
-        sources = [{"type": "asset", "asset_id": str(asset.id), "name": "test-source"}]
+        sources = [{"type": "federated_asset", "asset_id": str(asset.id), "name": "test-source"}]
 
         # Create dataset with sources (real compliance service; may succeed or degrade)
         dataset = self.service.create_virtual_dataset(
@@ -1640,12 +1757,14 @@ class VirtualizationServiceGovernanceIntegrationTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
+        _ensure_tenant_has_active_subscription(self.tenant)
         self.service = VirtualizationService(
             tenant_id=str(self.tenant.id), user_id=str(self.user.id)
         )
@@ -1654,13 +1773,14 @@ class VirtualizationServiceGovernanceIntegrationTest(TestCase):
         """Test that user permissions are checked for virtual dataset creation"""
         # Create user without required role
         regular_user = User.objects.create_user(
-            email="regular@example.com", password="testpass123", tenant=self.tenant
+            email=f"regular-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=self.tenant,
         )
 
         service = VirtualizationService(tenant_id=str(self.tenant.id), user_id=str(regular_user.id))
 
         # Should fail without required role
-        from hub.apps.core.services.base import PermissionError
 
         with self.assertRaises(PermissionError) as cm:
             service.create_virtual_dataset(
@@ -1669,6 +1789,7 @@ class VirtualizationServiceGovernanceIntegrationTest(TestCase):
                 name="Test Dataset",
                 query="SELECT * FROM source",
                 query_type=QueryType.SQL,
+                sources=_DEFAULT_SQL_SOURCES,
             )
 
         self.assertIn("required role", str(cm.exception).lower())
@@ -1692,6 +1813,7 @@ class VirtualizationServiceGovernanceIntegrationTest(TestCase):
             name="Test Dataset",
             query="SELECT * FROM source",
             query_type=QueryType.SQL,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         self.assertIsNotNone(dataset)
@@ -1699,7 +1821,6 @@ class VirtualizationServiceGovernanceIntegrationTest(TestCase):
 
     def test_create_virtual_dataset_validates_resource_quota(self):
         """Test that resource quota is validated for virtual dataset creation"""
-        from hub.apps.governance.services import GovernanceService
         from hub.apps.users.models import Role, UserRole
 
         # Create DATA_PROVIDER role
@@ -1757,6 +1878,7 @@ class VirtualizationServiceGovernanceIntegrationTest(TestCase):
             name="Test Dataset ABAC",
             query="SELECT * FROM source",
             query_type=QueryType.SQL,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         self.assertIsNotNone(dataset)
@@ -1790,7 +1912,6 @@ class VirtualizationServiceGovernanceIntegrationTest(TestCase):
         )
 
         # Should fail with ABAC policy denying access
-        from hub.apps.core.services.base import PermissionError
 
         with self.assertRaises(PermissionError) as cm:
             self.service.create_virtual_dataset(
@@ -1799,13 +1920,13 @@ class VirtualizationServiceGovernanceIntegrationTest(TestCase):
                 name="Test Dataset Denied",
                 query="SELECT * FROM source",
                 query_type=QueryType.SQL,
+                sources=_DEFAULT_SQL_SOURCES,
             )
 
         self.assertIn("ABAC policy", str(cm.exception))
 
     def test_create_virtual_dataset_enforces_tenant_resource_limits(self):
         """Test that tenant-level resource limits are enforced"""
-        from hub.apps.governance.services import GovernanceService
         from hub.apps.users.models import Role, UserRole
 
         # Create DATA_PROVIDER role
@@ -1840,6 +1961,7 @@ class VirtualizationServiceGovernanceIntegrationTest(TestCase):
             name="Test Dataset Limits",
             query="SELECT * FROM source",
             query_type=QueryType.SQL,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         self.assertIsNotNone(dataset)
@@ -1856,8 +1978,11 @@ class VirtualizationServiceAuditLoggingTest(TestCase):
             name="Audit Test Tenant", slug="audit-test-tenant", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="audit@example.com", password="testpass123", tenant=self.tenant
+            email=f"audit-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=self.tenant,
         )
+        _ensure_tenant_has_active_subscription(self.tenant)
 
         # Create DATA_PROVIDER role and assign to user
         provider_role, _ = Role.objects.get_or_create(
@@ -1874,8 +1999,8 @@ class VirtualizationServiceAuditLoggingTest(TestCase):
         from hub.apps.audit.models import AuditEvent
 
         sources = [
-            {"type": "postgres", "connection": "postgresql://localhost:5432/db"},
-            {"type": "mysql", "connection": "mysql://localhost:3306/db"},
+            {"type": "postgresql", "host": "localhost", "database": "db", "port": 5432},
+            {"type": "mysql", "host": "localhost", "database": "db", "port": 3306},
         ]
 
         dataset = self.service.create_virtual_dataset(
@@ -1915,7 +2040,7 @@ class VirtualizationServiceAuditLoggingTest(TestCase):
         """Test that audit event includes dataset_id, query_type, and sources"""
         from hub.apps.audit.models import AuditEvent
 
-        sources = [{"type": "postgres", "connection": "postgresql://localhost:5432/db"}]
+        sources = [{"type": "postgresql", "host": "localhost", "database": "db", "port": 5432}]
 
         dataset = self.service.create_virtual_dataset(
             tenant_id=str(self.tenant.id),
@@ -1955,7 +2080,7 @@ class VirtualizationServiceAuditLoggingTest(TestCase):
             name="Update Test Dataset",
             query="SELECT * FROM users",
             query_type=QueryType.SQL,
-            sources=[{"type": "postgres", "connection": "postgresql://localhost:5432/db"}],
+            sources=[{"type": "postgresql", "host": "localhost", "database": "db", "port": 5432}],
         )
 
         initial_audit_count = AuditEvent.objects.filter(
@@ -1963,7 +2088,7 @@ class VirtualizationServiceAuditLoggingTest(TestCase):
         ).count()
 
         # Update the dataset
-        updated_dataset = self.service.update_virtual_dataset(
+        self.service.update_virtual_dataset(
             virtual_dataset_id=str(dataset.id),
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
@@ -1996,7 +2121,7 @@ class VirtualizationServiceAuditLoggingTest(TestCase):
         """Test that update audit event includes change tracking"""
         from hub.apps.audit.models import AuditEvent
 
-        sources = [{"type": "postgres", "connection": "postgresql://localhost:5432/db"}]
+        sources = [{"type": "postgresql", "host": "localhost", "database": "db", "port": 5432}]
 
         dataset = self.service.create_virtual_dataset(
             tenant_id=str(self.tenant.id),
@@ -2011,7 +2136,7 @@ class VirtualizationServiceAuditLoggingTest(TestCase):
         )
 
         # Update multiple fields
-        updated_dataset = self.service.update_virtual_dataset(
+        self.service.update_virtual_dataset(
             virtual_dataset_id=str(dataset.id),
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
@@ -2046,7 +2171,7 @@ class VirtualizationServiceAuditLoggingTest(TestCase):
         """Test that deleting virtual dataset creates audit event with action=DELETED"""
         from hub.apps.audit.models import AuditEvent
 
-        sources = [{"type": "postgres", "connection": "postgresql://localhost:5432/db"}]
+        sources = [{"type": "postgresql", "host": "localhost", "database": "db", "port": 5432}]
 
         # Create a dataset
         dataset = self.service.create_virtual_dataset(
@@ -2094,8 +2219,8 @@ class VirtualizationServiceAuditLoggingTest(TestCase):
         from hub.apps.audit.models import AuditEvent
 
         sources = [
-            {"type": "postgres", "connection": "postgresql://localhost:5432/db"},
-            {"type": "mysql", "connection": "mysql://localhost:3306/db"},
+            {"type": "postgresql", "host": "localhost", "database": "db", "port": 5432},
+            {"type": "mysql", "host": "localhost", "database": "db", "port": 3306},
         ]
 
         dataset = self.service.create_virtual_dataset(
@@ -2103,7 +2228,7 @@ class VirtualizationServiceAuditLoggingTest(TestCase):
             user_id=str(self.user.id),
             name="Delete Fields Test",
             query="SELECT id, name FROM users",
-            query_type=QueryType.SPARQL,
+            query_type=QueryType.SQL,
             sources=sources,
         )
 
@@ -2127,33 +2252,36 @@ class VirtualizationServiceAuditLoggingTest(TestCase):
 
         # Verify values
         self.assertEqual(details["dataset_id"], dataset_id)
-        self.assertEqual(details["query_type"], QueryType.SPARQL)
+        self.assertEqual(details["query_type"], QueryType.SQL)
         self.assertIsInstance(details["sources"], list)
         self.assertEqual(len(details["sources"]), 2)
 
-    def test_audit_logging_handles_failure_gracefully(self):
-        """Test success path: dataset creation succeeds; audit failure handling is structural."""
-        # Verifies create_virtual_dataset succeeds. Audit failure path would require
-        # external failure injection (no mocks); this test asserts the happy path only.
+    def test_create_virtual_dataset_succeeds(self):
+        """Test that create_virtual_dataset succeeds with valid SQL query and sources.
 
-        # Create dataset - should succeed even if audit logging fails
+        NOTE: The audit-logging failure-gracefulness path (audit DB unavailable)
+        is structural in the service layer (try/except around audit_event creation)
+        and would require external failure injection to test directly. This test
+        verifies the success path — the dataset is created and returned correctly.
+        For full audit lifecycle coverage, see test_audit_event_creation_integration.
+        """
         dataset = self.service.create_virtual_dataset(
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
-            name="Graceful Failure Test",
+            name="Audit Success Path Dataset",
             query="SELECT * FROM users",
             query_type=QueryType.SQL,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
-        # Dataset should be created successfully
         self.assertIsNotNone(dataset)
-        self.assertEqual(dataset.name, "Graceful Failure Test")
+        self.assertEqual(dataset.name, "Audit Success Path Dataset")
 
     def test_audit_event_creation_integration(self):
         """Integration test for complete audit logging workflow"""
         from hub.apps.audit.models import AuditEvent
 
-        sources = [{"type": "postgres", "connection": "postgresql://localhost:5432/db"}]
+        sources = [{"type": "postgresql", "host": "localhost", "database": "db", "port": 5432}]
 
         # Create
         dataset = self.service.create_virtual_dataset(
@@ -2213,12 +2341,14 @@ class VirtualizationServiceGetQueryResultTest(TestCase):
         """Set up test fixtures"""
         from django.core.cache import cache
 
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
+        _ensure_tenant_has_active_subscription(self.tenant)
         self.service = VirtualizationService(
             tenant_id=str(self.tenant.id), user_id=str(self.user.id)
         )
@@ -2231,6 +2361,7 @@ class VirtualizationServiceGetQueryResultTest(TestCase):
             query="SELECT * FROM test_table",
             query_type=QueryType.SQL,
             status=VirtualDatasetStatus.ACTIVE,
+            sources=_DEFAULT_SQL_SOURCES,
         )
 
         # Clear cache
@@ -2506,7 +2637,6 @@ class VirtualizationServiceGetQueryResultTest(TestCase):
 
     def test_get_query_result_execution_not_completed(self):
         """Test retrieving result from execution that is not completed"""
-        from django.utils import timezone
 
         # Create pending execution
         execution = QueryExecution.objects.create(
@@ -2679,8 +2809,11 @@ class VirtualizationServiceODBCTest(TestCase):
             name="ODBC Test Tenant", slug="odbc-test-tenant", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="odbc@example.com", password="testpass123", tenant=self.tenant
+            email=f"odbc-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=self.tenant,
         )
+        _ensure_tenant_has_active_subscription(self.tenant)
         self.service = VirtualizationService(
             tenant_id=str(self.tenant.id), user_id=str(self.user.id)
         )

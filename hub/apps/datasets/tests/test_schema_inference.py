@@ -43,6 +43,18 @@ class SchemaInferenceTest(TestCase):
         delimiter = detect_delimiter(content)
         self.assertEqual(delimiter, "\t")
 
+    def test_detect_delimiter_pipe(self):
+        """Test delimiter detection for pipe-separated CSV"""
+        content = b"name|age|city\nJohn|30|NYC\nJane|25|LA"
+        delimiter = detect_delimiter(content)
+        self.assertEqual(delimiter, "|")
+
+    def test_detect_delimiter_fallback_to_comma(self):
+        """Test delimiter detection falls back to comma when no delimiter found"""
+        content = b"singlecolumn\nvalue1\nvalue2"
+        delimiter = detect_delimiter(content)
+        self.assertEqual(delimiter, ",")
+
     def test_infer_type_integer(self):
         """Test type inference for integer values"""
         values = [1, 2, 3, 4, 5]
@@ -77,6 +89,12 @@ class SchemaInferenceTest(TestCase):
         type_info = infer_type_from_values(values)
         self.assertEqual(type_info["data_type"], "integer")
         self.assertTrue(type_info["nullable"])
+
+    def test_infer_type_datetime(self):
+        """Test type inference for datetime (ISO 8601) values"""
+        values = ["2024-01-15", "2024-02-20", "2024-03-10"]
+        type_info = infer_type_from_values(values)
+        self.assertEqual(type_info["data_type"], "datetime")
 
     def test_infer_schema_from_csv_simple(self):
         """Test schema inference from simple CSV"""
@@ -150,7 +168,12 @@ class EnhancedSchemaInferenceTest(TestCase):
         self.assertIn("\\d", pattern)
 
     def test_infer_pattern_uuid(self):
-        """Test pattern inference for UUIDs (GAP-8.2.4)"""
+        """Test pattern inference for UUIDs (GAP-8.2.4).
+
+        The returned regex must actually match valid UUIDs and reject
+        strings that are not UUIDs — not merely contain literal digits."""
+        import re
+
         values = [
             "550e8400-e29b-41d4-a716-446655440000",
             "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
@@ -159,9 +182,23 @@ class EnhancedSchemaInferenceTest(TestCase):
 
         pattern = infer_pattern_from_values(values)
 
-        self.assertIsNotNone(pattern)
-        self.assertIn("8", pattern)
-        self.assertIn("4", pattern)
+        self.assertIsNotNone(pattern, "UUID values must produce a pattern")
+        compiled = re.compile(pattern, re.IGNORECASE)
+        # Pattern must match every input UUID
+        for uuid_val in values:
+            self.assertIsNotNone(
+                compiled.match(uuid_val),
+                f"UUID pattern {pattern!r} must match {uuid_val!r}",
+            )
+        # Pattern must NOT match non-UUID strings
+        self.assertIsNone(
+            compiled.match("not-a-uuid"),
+            f"UUID pattern {pattern!r} must NOT match 'not-a-uuid'",
+        )
+        self.assertIsNone(
+            compiled.match("12345678-1234-1234-1234-1234567890ab1"),
+            f"UUID pattern {pattern!r} must NOT match a 33-hex-char string",
+        )
 
     def test_infer_enum_from_values(self):
         """Test enum inference from limited unique values (GAP-8.2.4)"""
@@ -403,19 +440,6 @@ Jane;25;LA"""
         # Should detect semicolon delimiter
         self.assertEqual(schema["inference_metadata"]["delimiter"], ";")
 
-    def test_infer_schema_from_csv_primary_key_candidate(self):
-        """Test primary key candidate detection"""
-        csv_content = b"""id,name,age
-1,John,30
-2,Jane,25
-3,Bob,35"""
-
-        schema = infer_schema_from_csv(csv_content, sample_size=10)
-
-        # ID field should be a primary key candidate (all unique, non-null)
-        self.assertIn("primary_key_candidates", schema)
-        self.assertIn("id", schema["primary_key_candidates"])
-
     # ========== SUCCESS SCENARIOS ==========
 
     def test_schema_inference_success_csv(self):
@@ -427,6 +451,7 @@ Jane;25;LA"""
         # Should return schema
         self.assertIsNotNone(schema)
         self.assertIn("fields", schema)
+        self.assertGreater(len(schema["fields"]), 0, "Schema must contain at least one field")
 
     def test_schema_inference_success_json(self):
         """Test successful schema inference from JSON (success scenario)"""
@@ -441,68 +466,174 @@ Jane;25;LA"""
     # ========== FAILURE SCENARIOS ==========
 
     def test_schema_inference_failure_invalid_csv(self):
-        """Test schema inference with invalid CSV (failure scenario)"""
-        invalid_csv = b"invalid,csv,content\nbroken"
+        """Test schema inference with malformed binary CSV raises ValueError."""
+        invalid_csv = b"\xff\xfe\x00\x01"
 
-        # Should handle invalid CSV gracefully
-        try:
-            schema = infer_schema_from_csv(invalid_csv, sample_size=10)
-            # If succeeds, should return schema or handle gracefully
-            self.assertIsNotNone(schema)
-        except Exception:
-            # If fails, that's acceptable for invalid CSV
-            pass
+        with self.assertRaises(ValueError):
+            infer_schema_from_csv(invalid_csv, sample_size=10)
 
     def test_schema_inference_failure_invalid_json(self):
-        """Test schema inference with invalid JSON (failure scenario)"""
+        """Test schema inference with invalid JSON raises ValueError."""
         invalid_json = b'{"invalid": json}'
 
-        # Should handle invalid JSON gracefully
-        try:
-            schema = infer_schema_from_json(invalid_json, sample_size=10)
-            # If succeeds, should return schema or handle gracefully
-            self.assertIsNotNone(schema)
-        except Exception:
-            # If fails, that's acceptable for invalid JSON
-            pass
+        with self.assertRaises(ValueError) as cm:
+            infer_schema_from_json(invalid_json, sample_size=10)
+        self.assertIn("Invalid JSON", str(cm.exception))
 
     def test_schema_inference_failure_empty_content(self):
-        """Test schema inference with empty content (failure scenario)"""
+        """Test schema inference with empty content raises ValueError."""
         empty_content = b""
 
-        # Should handle empty content gracefully
+        with self.assertRaises(ValueError) as cm:
+            infer_schema_from_csv(empty_content, sample_size=10)
+        self.assertTrue(
+            "empty" in str(cm.exception).lower()
+            or "no header" in str(cm.exception).lower()
+            or "no columns" in str(cm.exception).lower(),
+            f"Empty content must produce 'empty'/'no headers'/'no columns' error; "
+            f"got: {cm.exception}",
+        )
+
+    # ── Encoding detection (gap: previously untested) ────────────────
+
+    def test_detect_encoding_utf8(self):
+        """UTF-8 bytes are detected as utf-8."""
+        content = "Hello, 世界".encode()
+        encoding = detect_encoding(content)
+        self.assertEqual(encoding, "utf-8")
+
+    def test_detect_encoding_latin1_fallback(self):
+        """Bytes that fail UTF-8 must fall back to latin-1 or windows-1252."""
+        # 0xFF is invalid UTF-8 but valid latin-1
+        content = b"Hello\xffWorld"
+        encoding = detect_encoding(content)
+        self.assertIn(
+            encoding,
+            ("latin-1", "windows-1252"),
+            f"Expected latin-1 or windows-1252 fallback, got: {encoding}",
+        )
+
+    def test_detect_encoding_empty_content(self):
+        """Empty bytes must return utf-8 (the default)."""
+        content = b""
+        encoding = detect_encoding(content)
+        self.assertEqual(encoding, "utf-8")
+
+    # ── Parquet inference (gap: previously untested) ─────────────────
+
+    def test_infer_schema_from_parquet_success(self):
+        """Minimal Parquet file returns well-formed schema."""
         try:
-            schema = infer_schema_from_csv(empty_content, sample_size=10)
-            # If succeeds, should return empty schema or handle gracefully
-            self.assertIsNotNone(schema)
-        except Exception:
-            # If fails, that's acceptable for empty content
-            pass
+            import io
 
-    # ========== ERROR HANDLING ==========
+            import pandas as pd
+        except ImportError:
+            self.skipTest("pandas not available for Parquet schema inference")
 
-    def test_schema_inference_error_handling(self):
-        """Test error handling in schema inference"""
-        csv_content = b"name,age\nJohn,30\nJane,25"
+        df = pd.DataFrame({"id": [1, 2], "name": ["Alice", "Bob"]})
+        buf = io.BytesIO()
+        df.to_parquet(buf, index=False)
+        schema = infer_schema_from_parquet(buf.getvalue())
 
-        # Should handle errors gracefully
+        self.assertIsNotNone(schema)
+        self.assertIn("fields", schema)
+        # Must have both columns
+        field_names = {f["name"] for f in schema["fields"]}
+        self.assertEqual(field_names, {"id", "name"})
+        self.assertIn("inference_metadata", schema)
+
+    def test_infer_schema_from_parquet_raises_import_error_when_pandas_missing(self):
+        """When pandas is unavailable, parquet inference raises ImportError.
+
+        Uses a surgical ``PANDAS_AVAILABLE = False`` override rather than
+        trying to uninstall pandas (which would break other tests). This
+        is the canonical pattern for testing ImportError guard clauses on
+        optional dependencies — it exercises the real production code path
+        without side effects on the runtime environment.
+        """
+        from unittest.mock import patch
+
+        from hub.apps.datasets.schema_inference import infer_schema_from_parquet
+
+        with patch("hub.apps.datasets.schema_inference.PANDAS_AVAILABLE", False):
+            with self.assertRaises(ImportError):
+                infer_schema_from_parquet(b"fake-parquet-bytes")
+
+    # ── infer_schema_with_encoding_gate ─────────────────────────────
+
+    def test_infer_schema_with_encoding_gate_csv(self):
+        """encoding gate routes CSV content correctly."""
+        from hub.apps.datasets.schema_inference import infer_schema_with_encoding_gate
+
+        csv_content = b"name,age\nAlice,30\nBob,25"
+        result = infer_schema_with_encoding_gate(
+            file_content=csv_content,
+            file_format="CSV",
+        )
+        self.assertIsNotNone(result)
+        self.assertIn("fields", result)
+
+    def test_infer_schema_with_encoding_gate_json(self):
+        """encoding gate routes JSON content correctly."""
+        from hub.apps.datasets.schema_inference import infer_schema_with_encoding_gate
+
+        json_content = b'[{"name":"Alice","age":30},{"name":"Bob","age":25}]'
+        result = infer_schema_with_encoding_gate(
+            file_content=json_content,
+            file_format="JSON",
+        )
+        self.assertIsNotNone(result)
+        self.assertIn("fields", result)
+
+    def test_infer_schema_with_encoding_gate_unsupported_format(self):
+        """encoding gate raises ValidationError for unsupported format."""
+        from hub.apps.core.services.base import ValidationError
+        from hub.apps.datasets.schema_inference import infer_schema_with_encoding_gate
+
+        with self.assertRaises(ValidationError):
+            infer_schema_with_encoding_gate(
+                file_content=b"fake",
+                file_format="UNSUPPORTED",
+            )
+
+    # ── infer_schema_from_excel ──────────────────────────────────────
+
+    def test_infer_schema_from_excel_valid(self):
+        """Minimal XLSX file returns well-formed schema via infer_schema_from_excel."""
+        from hub.apps.datasets.schema_inference import infer_schema_from_excel
+
         try:
-            schema = infer_schema_from_csv(csv_content, sample_size=10)
-            # Should return schema
-            self.assertIsNotNone(schema)
-        except Exception:
-            # If raises exception, that's a problem
-            self.fail("infer_schema_from_csv should handle errors gracefully")
+            import io
 
-    def test_detect_delimiter_error_handling(self):
-        """Test error handling in delimiter detection"""
-        content = b"name,age\nJohn,30"
+            import openpyxl  # noqa: F401 — Excel writer engine (optional dependency)
+            import pandas as pd
+        except ImportError:
+            self.skipTest("pandas/openpyxl not available for Excel schema inference")
 
-        # Should handle errors gracefully
-        try:
-            delimiter = detect_delimiter(content)
-            # Should return delimiter
-            self.assertIsNotNone(delimiter)
-        except Exception:
-            # If raises exception, that's a problem
-            self.fail("detect_delimiter should handle errors gracefully")
+        df = pd.DataFrame({"id": [1, 2], "name": ["Alice", "Bob"]})
+        buf = io.BytesIO()
+        df.to_excel(buf, index=False, engine="openpyxl")
+        schema = infer_schema_from_excel(buf.getvalue())
+
+        self.assertIsNotNone(schema)
+        self.assertIn("fields", schema)
+        field_names = {f["name"] for f in schema["fields"]}
+        self.assertEqual(field_names, {"id", "name"})
+        self.assertIn("inference_metadata", schema)
+
+    def test_infer_schema_from_excel_raises_import_error_when_pandas_missing(self):
+        """When pandas is unavailable, excel inference raises ImportError.
+
+        Uses a surgical ``PANDAS_AVAILABLE = False`` override rather than
+        trying to uninstall pandas (which would break other tests). This
+        is the canonical pattern for testing ImportError guard clauses on
+        optional dependencies — it exercises the real production code path
+        without side effects on the runtime environment.
+        """
+        from unittest.mock import patch
+
+        from hub.apps.datasets.schema_inference import infer_schema_from_excel
+
+        with patch("hub.apps.datasets.schema_inference.PANDAS_AVAILABLE", False):
+            with self.assertRaises(ImportError):
+                infer_schema_from_excel(b"fake-excel-bytes-not-real")

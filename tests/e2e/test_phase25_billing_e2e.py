@@ -12,15 +12,19 @@ Coverage:
 """
 
 import pytest
+
+pytestmark = pytest.mark.slow
+import uuid
+
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from hub.apps.assets.models import Asset, AssetStatus
+from hub.apps.assets.models import AssetStatus
 from hub.apps.billing.models import Invoice, Subscription, SubscriptionStatus
 from hub.apps.tenants.models import Tenant, TenantPlan, TenantStatus
-from hub.apps.users.models import User, UserStatus, Role, UserRole
+from hub.apps.users.models import Role, User, UserRole, UserStatus
 
 from .conftest import get_response_data
 
@@ -40,14 +44,14 @@ class Phase25BillingE2ETest(TestCase):
 
         # Create tenant
         self.tenant = Tenant.objects.create(
-            name="Billing E2E Tenant",
-            slug="billing-e2e-tenant",
+            name=f"Billing E2E Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"billing-e2e-tenant-{uuid.uuid4().hex[:8]}",
             status=TenantStatus.ACTIVE,
         )
 
         # Create user
         self.user = User.objects.create_user(
-            email="billinge2e@example.com",
+            email=f"billinge2e-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -131,8 +135,8 @@ class Phase25BillingE2ETest(TestCase):
             format="json",
         )
 
-        # Should succeed (may be 400 if missing required fields, but not 403 subscription error)
-        self.assertNotEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        # Should succeed with ACTIVE subscription
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
     def test_past_due_subscription_blocks_mutations(self):
         """Test that PAST_DUE subscription blocks non-read mutations"""
@@ -151,12 +155,20 @@ class Phase25BillingE2ETest(TestCase):
             format="json",
         )
 
-        # Should return 403 with subscription_inactive
+        # Should return 403 with subscription-related billing block.
+        # Must contain a keyword implying restriction, not just "subscription."
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         data = get_response_data(response) or {}
         error_str = str(data.get("error", "")).lower()
         self.assertTrue(
-            "subscription" in error_str or "inactive" in error_str or "past_due" in error_str
+            any(
+                phrase in error_str
+                for phrase in [
+                    "inactive", "past_due", "canceled", "subscription_inactive",
+                    "subscription_required", "no active subscription",
+                ]
+            ),
+            f"Expected billing-related block error, got: {data.get('error', '')}",
         )
 
         # Read operations should still work
@@ -180,13 +192,22 @@ class Phase25BillingE2ETest(TestCase):
             format="json",
         )
 
-        # Should return 403 with tenant_suspended
+        # Should return 403 with tenant-suspension block.
+        # Must contain a keyword implying suspension, not just "tenant."
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         data = get_response_data(response) or {}
         error_str = str(data.get("error", "")).lower()
-        self.assertTrue("tenant" in error_str or "suspended" in error_str)
+        self.assertTrue(
+            any(
+                phrase in error_str
+                for phrase in [
+                    "suspended", "tenant_disabled", "tenant_inactive",
+                    "account suspended", "tenant_suspended",
+                ]
+            ),
+            f"Expected tenant-suspension block error, got: {data.get('error', '')}",
+        )
 
-        # Read operations should still work (or be blocked depending on implementation)
+        # Read operations should still work even for suspended tenants
         response = self.client.get("/api/v1/assets/")
-        # May return 403 or 200 depending on implementation
-        self.assertIn(response.status_code, [status.HTTP_200_OK, status.HTTP_403_FORBIDDEN])
+        self.assertEqual(response.status_code, status.HTTP_200_OK)

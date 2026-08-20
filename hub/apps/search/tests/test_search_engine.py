@@ -4,16 +4,16 @@ Unit tests for Search Engine
 Tests for full-text search, ranking, suggestions, and analytics.
 """
 
+import uuid
+
 import pytest
 from django.test import TestCase
-from django.utils import timezone
 
-from hub.apps.assets.models import Asset, AssetStatus
-from hub.apps.contracts.models import Contract
+from hub.apps.assets.models import AssetStatus
 from hub.apps.datasets.models import Dataset
 from hub.apps.files.models import File, FileStatus
 from hub.apps.search.indexing import SearchIndexer
-from hub.apps.search.models import SearchAnalytics, SearchIndex
+from hub.apps.search.models import SearchAnalytics
 from hub.apps.search.search_engine import SearchEngine
 from hub.apps.tenants.models import Tenant
 from hub.apps.users.models import User, UserStatus
@@ -39,12 +39,16 @@ class SearchEngineTest(TestCase):
         except (ImportError, AttributeError):
             pass
 
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
 
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"user-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -80,8 +84,19 @@ class SearchEngineTest(TestCase):
             created_by=self.user,
         )
 
+        # Second asset to ensure pagination tests have 2+ results
+        self.asset2 = Asset.objects.create(
+            tenant=self.tenant,
+            key="test-asset-2",
+            name="Test Report Asset",
+            description="Another test asset for pagination",
+            status=AssetStatus.ACTIVE,
+            created_by=self.user,
+        )
+
         # Index resources
         SearchIndexer.index_asset(self.asset)
+        SearchIndexer.index_asset(self.asset2)
         SearchIndexer.index_dataset(self.dataset)
 
     def test_search_basic(self):
@@ -103,14 +118,10 @@ class SearchEngineTest(TestCase):
 
     def test_search_pagination(self):
         """Test search pagination"""
-        # First, ensure we have at least 2 results
-        all_results, total = SearchEngine.search(
+        _all_results, total = SearchEngine.search(
             tenant_id=str(self.tenant.id), query="test", limit=100, offset=0
         )
-
-        # Skip pagination test if we don't have enough results
-        if total < 2:
-            self.skipTest(f"Need at least 2 results for pagination test, got {total}")
+        self.assertGreaterEqual(total, 2, "setUp must create 2+ searchable resources")
 
         results_page1, total = SearchEngine.search(
             tenant_id=str(self.tenant.id), query="test", limit=1, offset=0
@@ -121,20 +132,34 @@ class SearchEngineTest(TestCase):
         )
 
         self.assertEqual(len(results_page1), 1)
-        # Page 2 might be empty if total is exactly 1, or might have 1 result if total >= 2
+        # Page 2 should have results if total >= 2
         if total >= 2:
-            self.assertGreaterEqual(len(results_page2), 0)  # Allow 0 if offset exceeds results
-            if len(results_page2) > 0:
-                self.assertNotEqual(results_page1[0]["id"], results_page2[0]["id"])
+            self.assertGreater(
+                len(results_page2),
+                0,
+                "Page 2 should have results when total >= 2",
+            )
+            self.assertNotEqual(
+                results_page1[0]["id"],
+                results_page2[0]["id"],
+                "Pages should return different results",
+            )
 
     def test_search_sorting(self):
         """Test search sorting"""
-        results, total = SearchEngine.search(
+        results, _total = SearchEngine.search(
             tenant_id=str(self.tenant.id), query="test", sort_by="indexed_at", sort_order="desc"
         )
 
         self.assertGreater(len(results), 0)
-        # Results should be sorted by indexed_at descending
+        # Verify descending order by indexed_at
+        if len(results) >= 2:
+            for i in range(len(results) - 1):
+                self.assertGreaterEqual(
+                    results[i].get("indexed_at", ""),
+                    results[i + 1].get("indexed_at", ""),
+                    "Results should be sorted by indexed_at desc",
+                )
 
     def test_get_suggestions(self):
         """Test search suggestions"""
@@ -201,8 +226,6 @@ class SearchEngineTest(TestCase):
     def test_track_click_analytics_not_found_raises(self):
         """track_click with non-existent analytics_id raises SearchAnalytics.DoesNotExist."""
         import uuid
-
-        from hub.apps.search.models import SearchAnalytics
 
         fake_id = uuid.uuid4()
         self.assertFalse(SearchAnalytics.objects.filter(id=fake_id).exists())

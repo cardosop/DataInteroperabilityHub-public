@@ -8,7 +8,7 @@ Tests verify:
 4. Version check (only ODPS 4.1+)
 """
 
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase
 
 from hub.apps.contracts.odps_errors import ODPSExportError
 from hub.apps.contracts.odps_generator import generate_odps_from_hubcontract
@@ -566,8 +566,8 @@ class ODPSGeneratorProductStrategyIntegrationTest(SimpleTestCase):
         self.assertIn("productStrategy", result)
         strategy = result["productStrategy"]
         self.assertIn("objectives", strategy)
-        if len(strategy["objectives"]) > 0:
-            self.assertEqual(strategy["objectives"][0], "提高数据质量")
+        self.assertGreater(len(strategy["objectives"]), 0)
+        self.assertEqual(strategy["objectives"][0], "提高数据质量")
 
     def test_product_strategy_generation_handles_special_characters(self):
         """Test that product strategy generation handles special characters correctly."""
@@ -595,8 +595,8 @@ class ODPSGeneratorProductStrategyIntegrationTest(SimpleTestCase):
         self.assertIn("productStrategy", result)
         strategy = result["productStrategy"]
         self.assertIn("objectives", strategy)
-        if len(strategy["objectives"]) > 0:
-            self.assertEqual(strategy["objectives"][0], "Increase <data> quality & more")
+        self.assertGreater(len(strategy["objectives"]), 0)
+        self.assertEqual(strategy["objectives"][0], "Increase <data> quality & more")
 
     def test_product_strategy_generation_handles_very_large_documents(self):
         """Test that product strategy generation handles very large documents correctly."""
@@ -616,16 +616,9 @@ class ODPSGeneratorProductStrategyIntegrationTest(SimpleTestCase):
             },
         }
 
-        # Should handle large documents gracefully
-        try:
-            result = generate_odps_from_hubcontract(hub_contract, target_version="4.1")
-            # If generation succeeds, verify structure
-            self.assertIn("productStrategy", result)
-        except Exception as e:
-            # If generation fails, it should fail gracefully
-            self.assertIsInstance(
-                e, ODPSExportError, "Should raise ODPSExportError for very large documents"
-            )
+        # Valid data (large strategy text) must succeed — must include productStrategy
+        result = generate_odps_from_hubcontract(hub_contract, target_version="4.1")
+        self.assertIn("productStrategy", result)
 
     def test_product_strategy_generation_handles_none_values(self):
         """Test that product strategy generation handles None values correctly."""
@@ -644,16 +637,11 @@ class ODPSGeneratorProductStrategyIntegrationTest(SimpleTestCase):
             },
         }
 
-        # Should handle None values gracefully
-        try:
-            result = generate_odps_from_hubcontract(hub_contract, target_version="4.1")
-            # If generation succeeds, None values may be omitted or handled
-            self.assertIsNotNone(result)
-        except Exception as e:
-            # If generation fails, it should fail gracefully
-            self.assertIsInstance(
-                e, ODPSExportError, "Should raise ODPSExportError for None values"
-            )
+        # All-None product_strategy fields should result in productStrategy being omitted
+        result = generate_odps_from_hubcontract(hub_contract, target_version="4.1")
+        self.assertIsNotNone(result)
+        # When all product_strategy sub-fields are None, productStrategy should be absent
+        self.assertNotIn("productStrategy", result)
 
     def test_product_strategy_generation_handles_nested_structures(self):
         """Test that product strategy generation handles nested structures correctly."""
@@ -684,9 +672,10 @@ class ODPSGeneratorProductStrategyIntegrationTest(SimpleTestCase):
         self.assertIn("productStrategy", result)
         strategy = result["productStrategy"]
         self.assertIn("strategicAlignment", strategy)
-        if len(strategy["strategicAlignment"]) > 0:
-            alignment = strategy["strategicAlignment"][0]
-            if isinstance(alignment, dict) and "nested" in alignment:
-                self.assertIn(
-                    "level1", alignment["nested"], "Nested structures should be preserved"
-                )
+        self.assertGreater(len(strategy["strategicAlignment"]), 0)
+        alignment = strategy["strategicAlignment"][0]
+        self.assertIsInstance(alignment, dict)
+        self.assertIn("nested", alignment)
+        self.assertIn(
+            "level1", alignment["nested"], "Nested structures should be preserved"
+        )

@@ -32,7 +32,7 @@ from hub.apps.files.models import File, FileStatus
 from hub.apps.governance.models import AccessRequest, AccessRequestStatus
 from hub.apps.tenants.models import Tenant
 from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
-from hub.apps.users.models import UserStatus
+from hub.apps.users.models import Role, UserRole, UserStatus
 
 pytestmark = pytest.mark.django_db(transaction=True)
 User = get_user_model()
@@ -46,13 +46,17 @@ class AccessRequestViewSetTest(TestCase):
         self.client = APIClient()
 
         # Create tenant
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
 
         # Create user
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"user-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -60,28 +64,39 @@ class AccessRequestViewSetTest(TestCase):
 
         # Create approver
         self.approver = User.objects.create_user(
-            email="approver@example.com",
+            email=f"approver-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
         )
+        # Grant TENANT_ADMIN role so approver can approve/reject
+        admin_role, _ = Role.objects.get_or_create(
+            tenant=self.tenant,
+            name="TENANT_ADMIN",
+            defaults={"description": "Tenant Administrator"},
+        )
+        UserRole.objects.get_or_create(user=self.approver, role=admin_role)
 
         # Create platform admin user
         self.platform_admin = User.objects.create_user(
-            email="admin@example.com",
+            email=f"admin-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             is_platform_admin=True,
         )
 
         # Create another tenant and user for isolation tests
+        _uid = uuid.uuid4().hex[:8]
         self.other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-{_uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
         ensure_tenant_has_active_subscription(self.tenant)
         ensure_tenant_has_active_subscription(self.other_tenant)
 
         self.other_user = User.objects.create_user(
-            email="other@example.com",
+            email=f"other-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.other_tenant,
             status=UserStatus.ACTIVE,
@@ -233,7 +248,7 @@ class AccessRequestViewSetTest(TestCase):
             requested_access_type="READ",
             status=AccessRequestStatus.PENDING,
         )
-        approved_request = AccessRequest.objects.create(
+        AccessRequest.objects.create(
             tenant=self.tenant,
             requested_by=self.user,
             asset=self.asset,
@@ -272,7 +287,7 @@ class AccessRequestViewSetTest(TestCase):
             requested_access_type="READ",
             status=AccessRequestStatus.PENDING,
         )
-        request2 = AccessRequest.objects.create(
+        AccessRequest.objects.create(
             tenant=self.tenant,
             requested_by=self.user,
             asset=asset2,
@@ -401,13 +416,11 @@ class AccessRequestViewSetTest(TestCase):
         self.client.force_authenticate(user=self.user)
 
         # Check if workflow is available
-        workflow_available = True
         try:
-            from hub.apps.orchestration.workflows.access_request import AccessRequestWorkflow
-        except Exception:
-            workflow_available = False
-
-        if not workflow_available:
+            from hub.apps.orchestration.workflows.access_request import (
+                AccessRequestWorkflow,  # noqa: F401
+            )
+        except ImportError:
             self.skipTest("Workflow engine not available - skipping test that requires workflow")
 
         response = self.client.post(
@@ -420,48 +433,39 @@ class AccessRequestViewSetTest(TestCase):
             format="json",
         )
 
-        # Should succeed (201) or fail gracefully (400/500)
-        self.assertIn(
+        self.assertEqual(
             response.status_code,
-            [
-                status.HTTP_201_CREATED,
-                status.HTTP_400_BAD_REQUEST,
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-            ],
+            status.HTTP_201_CREATED,
+            f"Expected 201 CREATED, got {response.status_code}: {response.content}",
         )
 
-        if response.status_code == status.HTTP_201_CREATED:
-            self.assertIn("id", response.data)
-            self.assertEqual(response.data["reason"], "Need access for analysis")
+        self.assertIn("id", response.data)
+        self.assertEqual(response.data["reason"], "Need access for analysis")
 
-            # Verify request was created
-            request_id = response.data["id"]
-            request = AccessRequest.objects.get(id=request_id)
-            self.assertEqual(request.tenant, self.tenant)
-            self.assertEqual(request.requested_by, self.user)
+        # Verify request was created
+        request_id = response.data["id"]
+        request = AccessRequest.objects.get(id=request_id)
+        self.assertEqual(request.tenant, self.tenant)
+        self.assertEqual(request.requested_by, self.user)
 
-            # Verify audit event was created
-            audit_events = AuditEvent.objects.filter(
-                resource_type="ACCESS_REQUEST",
-                action="ACCESS_REQUEST_CREATED",
-                resource_id=request_id,
-            )
-            self.assertGreaterEqual(
-                audit_events.count(), 0
-            )  # May or may not be created by workflow
+        # Verify audit event was created
+        audit_events = AuditEvent.objects.filter(
+            resource_type="ACCESS_REQUEST",
+            action="ACCESS_REQUEST_CREATED",
+            resource_id=request_id,
+        )
+        self.assertGreater(audit_events.count(), 0)
 
     def test_create_access_request_success_with_dataset(self):
         """Test creating access request successfully with dataset"""
         self.client.force_authenticate(user=self.user)
 
         # Check if workflow is available
-        workflow_available = True
         try:
-            from hub.apps.orchestration.workflows.access_request import AccessRequestWorkflow
-        except Exception:
-            workflow_available = False
-
-        if not workflow_available:
+            from hub.apps.orchestration.workflows.access_request import (
+                AccessRequestWorkflow,  # noqa: F401
+            )
+        except ImportError:
             self.skipTest("Workflow engine not available - skipping test that requires workflow")
 
         response = self.client.post(
@@ -474,14 +478,10 @@ class AccessRequestViewSetTest(TestCase):
             format="json",
         )
 
-        # Should succeed (201) or fail gracefully (400/500)
-        self.assertIn(
+        self.assertEqual(
             response.status_code,
-            [
-                status.HTTP_201_CREATED,
-                status.HTTP_400_BAD_REQUEST,
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-            ],
+            status.HTTP_201_CREATED,
+            f"Expected 201 CREATED, got {response.status_code}: {response.content}",
         )
 
     def test_create_access_request_success_with_file(self):
@@ -489,13 +489,11 @@ class AccessRequestViewSetTest(TestCase):
         self.client.force_authenticate(user=self.user)
 
         # Check if workflow is available
-        workflow_available = True
         try:
-            from hub.apps.orchestration.workflows.access_request import AccessRequestWorkflow
-        except Exception:
-            workflow_available = False
-
-        if not workflow_available:
+            from hub.apps.orchestration.workflows.access_request import (
+                AccessRequestWorkflow,  # noqa: F401
+            )
+        except ImportError:
             self.skipTest("Workflow engine not available - skipping test that requires workflow")
 
         response = self.client.post(
@@ -508,14 +506,10 @@ class AccessRequestViewSetTest(TestCase):
             format="json",
         )
 
-        # Should succeed (201) or fail gracefully (400/500)
-        self.assertIn(
+        self.assertEqual(
             response.status_code,
-            [
-                status.HTTP_201_CREATED,
-                status.HTTP_400_BAD_REQUEST,
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-            ],
+            status.HTTP_201_CREATED,
+            f"Expected 201 CREATED, got {response.status_code}: {response.content}",
         )
 
     def test_create_access_request_missing_reason(self):
@@ -562,7 +556,7 @@ class AccessRequestViewSetTest(TestCase):
         """Test creating access request by user without tenant returns error"""
         # Create user without tenant
         user_no_tenant = User.objects.create_user(
-            email="notenant@example.com",
+            email=f"notenant-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             status=UserStatus.ACTIVE,
         )
@@ -619,28 +613,24 @@ class AccessRequestViewSetTest(TestCase):
             format="json",
         )
 
-        # Should succeed (200) or fail gracefully (400/500)
-        self.assertIn(
+        # Approve does NOT use workflow — it should always succeed with proper setup
+        self.assertEqual(
             response.status_code,
-            [
-                status.HTTP_200_OK,
-                status.HTTP_400_BAD_REQUEST,
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-            ],
+            status.HTTP_200_OK,
+            f"Expected 200 OK, got {response.status_code}: {response.content}",
         )
 
-        if response.status_code == status.HTTP_200_OK:
-            request.refresh_from_db()
-            self.assertEqual(request.status, AccessRequestStatus.APPROVED)
-            self.assertEqual(request.approved_by, self.approver)
+        request.refresh_from_db()
+        self.assertEqual(request.status, AccessRequestStatus.APPROVED)
+        self.assertEqual(request.approved_by, self.approver)
 
-            # Verify audit event was created
-            audit_events = AuditEvent.objects.filter(
-                resource_type="ACCESS_REQUEST",
-                action="ACCESS_REQUEST_APPROVED",
-                resource_id=str(request.id),
-            )
-            self.assertGreaterEqual(audit_events.count(), 0)
+        # Verify audit event was created
+        audit_events = AuditEvent.objects.filter(
+            resource_type="ACCESS_REQUEST",
+            action="ACCESS_REQUEST_APPROVED",
+            resource_id=str(request.id),
+        )
+        self.assertGreater(audit_events.count(), 0)
 
     def test_approve_access_request_not_pending(self):
         """Test approving non-pending access request returns error"""
@@ -706,29 +696,25 @@ class AccessRequestViewSetTest(TestCase):
             format="json",
         )
 
-        # Should succeed (200) or fail gracefully (400/500)
-        self.assertIn(
+        # Reject does NOT use workflow — it should always succeed with proper setup
+        self.assertEqual(
             response.status_code,
-            [
-                status.HTTP_200_OK,
-                status.HTTP_400_BAD_REQUEST,
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-            ],
+            status.HTTP_200_OK,
+            f"Expected 200 OK, got {response.status_code}: {response.content}",
         )
 
-        if response.status_code == status.HTTP_200_OK:
-            request.refresh_from_db()
-            self.assertEqual(request.status, AccessRequestStatus.REJECTED)
-            self.assertEqual(request.rejected_by, self.approver)
-            self.assertEqual(request.rejection_reason, "Not approved")
+        request.refresh_from_db()
+        self.assertEqual(request.status, AccessRequestStatus.REJECTED)
+        self.assertEqual(request.rejected_by, self.approver)
+        self.assertEqual(request.rejection_reason, "Not approved")
 
-            # Verify audit event was created
-            audit_events = AuditEvent.objects.filter(
-                resource_type="ACCESS_REQUEST",
-                action="ACCESS_REQUEST_REJECTED",
-                resource_id=str(request.id),
-            )
-            self.assertGreaterEqual(audit_events.count(), 0)
+        # Verify audit event was created
+        audit_events = AuditEvent.objects.filter(
+            resource_type="ACCESS_REQUEST",
+            action="ACCESS_REQUEST_REJECTED",
+            resource_id=str(request.id),
+        )
+        self.assertGreater(audit_events.count(), 0)
 
     def test_reject_access_request_missing_reason(self):
         """Test rejecting access request without reason returns error"""
@@ -830,13 +816,11 @@ class AccessRequestViewSetTest(TestCase):
         expires_at = (timezone.now() + timezone.timedelta(days=30)).isoformat()
 
         # Check if workflow is available
-        workflow_available = True
         try:
-            from hub.apps.orchestration.workflows.access_request import AccessRequestWorkflow
-        except Exception:
-            workflow_available = False
-
-        if not workflow_available:
+            from hub.apps.orchestration.workflows.access_request import (
+                AccessRequestWorkflow,  # noqa: F401
+            )
+        except ImportError:
             self.skipTest("Workflow engine not available - skipping test that requires workflow")
 
         response = self.client.post(
@@ -850,14 +834,10 @@ class AccessRequestViewSetTest(TestCase):
             format="json",
         )
 
-        # Should succeed (201) or fail gracefully
-        self.assertIn(
+        self.assertEqual(
             response.status_code,
-            [
-                status.HTTP_201_CREATED,
-                status.HTTP_400_BAD_REQUEST,
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-            ],
+            status.HTTP_201_CREATED,
+            f"Expected 201 CREATED, got {response.status_code}: {response.content}",
         )
 
     # ========== ERROR HANDLING TESTS ==========
@@ -878,10 +858,11 @@ class AccessRequestViewSetTest(TestCase):
             format="json",
         )
 
-        # Should return error (400 or 500)
-        self.assertIn(
+        # Service raises ValidationError for nonexistent asset, view returns 400
+        self.assertEqual(
             response.status_code,
-            [status.HTTP_400_BAD_REQUEST, status.HTTP_500_INTERNAL_SERVER_ERROR],
+            status.HTTP_400_BAD_REQUEST,
+            f"Expected 400 BAD_REQUEST, got {response.status_code}: {response.content}",
         )
 
     def test_approve_access_request_nonexistent(self):
@@ -936,17 +917,16 @@ class AccessRequestViewSetTest(TestCase):
             format="json",
         )
 
-        # ModelViewSet allows update if serializer allows it
-        # Since some fields are read-only, this might return 400 or 200
-        self.assertIn(
+        # PUT with valid writable fields (reason, requested_access_type) — all
+        # required fields are provided; optional fields retain current values.
+        self.assertEqual(
             response.status_code,
-            [status.HTTP_200_OK, status.HTTP_400_BAD_REQUEST],
+            status.HTTP_200_OK,
+            f"Expected 200 OK, got {response.status_code}: {response.content}",
         )
-
-        if response.status_code == status.HTTP_200_OK:
-            request.refresh_from_db()
-            # Verify update if allowed
-            self.assertEqual(response.data["reason"], "Updated reason")
+        request.refresh_from_db()
+        self.assertEqual(response.data["reason"], "Updated reason")
+        self.assertEqual(response.data["requested_access_type"], "WRITE")
 
     def test_partial_update_access_request_success(self):
         """Test partial updating access request successfully (PATCH)"""
@@ -969,16 +949,14 @@ class AccessRequestViewSetTest(TestCase):
             format="json",
         )
 
-        # ModelViewSet allows partial update if serializer allows it
-        # Since some fields are read-only, this might return 400 or 200
-        self.assertIn(
+        # PATCH is partial — no fields are required; sending just "reason" is always valid.
+        self.assertEqual(
             response.status_code,
-            [status.HTTP_200_OK, status.HTTP_400_BAD_REQUEST],
+            status.HTTP_200_OK,
+            f"Expected 200 OK, got {response.status_code}: {response.content}",
         )
-
-        if response.status_code == status.HTTP_200_OK:
-            request.refresh_from_db()
-            self.assertEqual(response.data["reason"], "Partially updated reason")
+        request.refresh_from_db()
+        self.assertEqual(response.data["reason"], "Partially updated reason")
 
     def test_update_access_request_tenant_isolation(self):
         """Test that users can only update access requests in their tenant"""
@@ -1109,4 +1087,311 @@ class AccessRequestViewSetTest(TestCase):
 
         response = self.client.delete(f"/api/v1/governance/access-requests/{request.id}/")
 
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+class AccessRequestPendingCountTest(TestCase):
+    """Tests for the AccessRequestViewSet.pending_count action.
+
+    Admin-only endpoint that surfaces the number of PENDING access requests in
+    the caller's tenant (or across all tenants for platform admins) so the UI
+    can render a Governance badge without polling the paginated list.
+    """
+
+    PENDING_COUNT_URL = "/api/v1/governance/access-requests/pending-count/"
+
+    def setUp(self):
+        from hub.apps.users.models import Role, UserRole
+
+        self.client = APIClient()
+        uid = uuid.uuid4().hex[:8]
+        self.tenant = Tenant.objects.create(
+            name=f"Tenant {uid}",
+            slug=f"tenant-{uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
+        )
+        other_uid = uuid.uuid4().hex[:8]
+        self.other_tenant = Tenant.objects.create(
+            name=f"Other {other_uid}",
+            slug=f"other-{other_uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
+        )
+        ensure_tenant_has_active_subscription(self.tenant)
+        ensure_tenant_has_active_subscription(self.other_tenant)
+
+        self.regular_user = User.objects.create_user(
+            email=f"regular-{uid}@example.com",
+            password="testpass123",
+            tenant=self.tenant,
+            status=UserStatus.ACTIVE,
+        )
+        self.tenant_admin = User.objects.create_user(
+            email=f"admin-{uid}@example.com",
+            password="testpass123",
+            tenant=self.tenant,
+            status=UserStatus.ACTIVE,
+        )
+        admin_role, _ = Role.objects.get_or_create(
+            tenant=self.tenant,
+            name="TENANT_ADMIN",
+            defaults={"description": "Tenant Administrator"},
+        )
+        UserRole.objects.create(user=self.tenant_admin, tenant=self.tenant, role=admin_role)
+
+        self.other_admin = User.objects.create_user(
+            email=f"otheradmin-{other_uid}@example.com",
+            password="testpass123",
+            tenant=self.other_tenant,
+            status=UserStatus.ACTIVE,
+        )
+        other_admin_role, _ = Role.objects.get_or_create(
+            tenant=self.other_tenant,
+            name="TENANT_ADMIN",
+            defaults={"description": "Tenant Administrator"},
+        )
+        UserRole.objects.create(
+            user=self.other_admin, tenant=self.other_tenant, role=other_admin_role
+        )
+
+        self.platform_admin = User.objects.create_user(
+            email=f"platform-{uid}@example.com",
+            password="testpass123",
+            is_platform_admin=True,
+        )
+
+        self.asset = Asset.objects.create(
+            tenant=self.tenant,
+            key=f"asset-{uid}",
+            name="Asset",
+            status=AssetStatus.ACTIVE,
+            created_by=self.regular_user,
+        )
+        self.other_asset = Asset.objects.create(
+            tenant=self.other_tenant,
+            key=f"asset-{other_uid}",
+            name="Other Asset",
+            status=AssetStatus.ACTIVE,
+            created_by=self.other_admin,
+        )
+
+    def _make_request(self, tenant, asset, requested_by, status_value):
+        return AccessRequest.objects.create(
+            tenant=tenant,
+            requested_by=requested_by,
+            asset=asset,
+            reason="r",
+            requested_access_type="READ",
+            status=status_value,
+        )
+
+    def test_pending_count_requires_authentication(self):
+        response = self.client.get(self.PENDING_COUNT_URL)
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_pending_count_forbidden_for_regular_user(self):
+        self._make_request(self.tenant, self.asset, self.regular_user, AccessRequestStatus.PENDING)
+        self.client.force_authenticate(user=self.regular_user)
+        response = self.client.get(self.PENDING_COUNT_URL)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_pending_count_zero_when_no_requests(self):
+        self.client.force_authenticate(user=self.tenant_admin)
+        response = self.client.get(self.PENDING_COUNT_URL)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, {"count": 0})
+
+    def test_pending_count_tenant_admin_sees_only_own_tenant(self):
+        self._make_request(self.tenant, self.asset, self.regular_user, AccessRequestStatus.PENDING)
+        self._make_request(self.tenant, self.asset, self.regular_user, AccessRequestStatus.PENDING)
+        self._make_request(self.tenant, self.asset, self.regular_user, AccessRequestStatus.APPROVED)
+        self._make_request(
+            self.other_tenant,
+            self.other_asset,
+            self.other_admin,
+            AccessRequestStatus.PENDING,
+        )
+
+        self.client.force_authenticate(user=self.tenant_admin)
+        response = self.client.get(self.PENDING_COUNT_URL)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, {"count": 2})
+
+    def test_pending_count_ignores_non_pending_statuses(self):
+        for non_pending in (
+            AccessRequestStatus.APPROVED,
+            AccessRequestStatus.REJECTED,
+            AccessRequestStatus.REVOKED,
+        ):
+            self._make_request(self.tenant, self.asset, self.regular_user, non_pending)
+        self.client.force_authenticate(user=self.tenant_admin)
+        response = self.client.get(self.PENDING_COUNT_URL)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, {"count": 0})
+
+    def test_pending_count_platform_admin_sees_all_tenants(self):
+        # Capture baseline to account for stale data from --keepdb runs.
+        self.client.force_authenticate(user=self.platform_admin)
+        baseline = self.client.get(self.PENDING_COUNT_URL)
+        self.assertEqual(baseline.status_code, status.HTTP_200_OK)
+        baseline_count = baseline.data["count"]
+
+        self._make_request(self.tenant, self.asset, self.regular_user, AccessRequestStatus.PENDING)
+        self._make_request(
+            self.other_tenant,
+            self.other_asset,
+            self.other_admin,
+            AccessRequestStatus.PENDING,
+        )
+        response = self.client.get(self.PENDING_COUNT_URL)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], baseline_count + 2)
+
+
+class AccessRequestBulkActionsTest(TestCase):
+    """223.3.3 — bulk-approve / bulk-reject.
+
+    Per-id atomicity: a single failing row must not abort the others.
+    The response must surface both successes and per-id failures.
+    """
+
+    URL_BULK_APPROVE = "/api/v1/governance/access-requests/bulk-approve/"
+    URL_BULK_REJECT = "/api/v1/governance/access-requests/bulk-reject/"
+
+    def setUp(self):
+        from hub.apps.users.models import Role, UserRole
+
+        self.client = APIClient()
+        uid = uuid.uuid4().hex[:8]
+        self.tenant = Tenant.objects.create(
+            name=f"T {uid}",
+            slug=f"t-{uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
+        )
+        ensure_tenant_has_active_subscription(self.tenant)
+        self.requester = User.objects.create_user(
+            email=f"req-{uid}@example.com",
+            password="x",
+            tenant=self.tenant,
+            status=UserStatus.ACTIVE,
+        )
+        self.admin = User.objects.create_user(
+            email=f"adm-{uid}@example.com",
+            password="x",
+            tenant=self.tenant,
+            status=UserStatus.ACTIVE,
+        )
+        admin_role, _ = Role.objects.get_or_create(
+            tenant=self.tenant,
+            name="TENANT_ADMIN",
+            defaults={"description": "Tenant Admin"},
+        )
+        UserRole.objects.create(user=self.admin, tenant=self.tenant, role=admin_role)
+        self.asset = Asset.objects.create(
+            tenant=self.tenant,
+            key=f"asset-{uid}",
+            name="A",
+            status=AssetStatus.ACTIVE,
+            created_by=self.requester,
+        )
+
+    def _make(self, status_value=AccessRequestStatus.PENDING):
+        return AccessRequest.objects.create(
+            tenant=self.tenant,
+            requested_by=self.requester,
+            asset=self.asset,
+            reason="r",
+            requested_access_type="READ",
+            status=status_value,
+        )
+
+    def test_bulk_approve_rejects_empty_ids(self):
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.post(self.URL_BULK_APPROVE, {"ids": []}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_bulk_approve_requires_ids_list(self):
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.post(self.URL_BULK_APPROVE, {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_bulk_approve_all_pending(self):
+        a = self._make()
+        b = self._make()
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.post(
+            self.URL_BULK_APPROVE,
+            {"ids": [str(a.id), str(b.id)]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            sorted(response.data["succeeded"]),
+            sorted([str(a.id), str(b.id)]),
+        )
+        self.assertEqual(response.data["failed"], [])
+        a.refresh_from_db()
+        b.refresh_from_db()
+        self.assertEqual(a.status, AccessRequestStatus.APPROVED)
+        self.assertEqual(b.status, AccessRequestStatus.APPROVED)
+
+    def test_bulk_approve_partial_failure_reports_per_id_error(self):
+        # ``b`` is already APPROVED and should fail; ``a`` must still succeed.
+        a = self._make()
+        b = self._make(status_value=AccessRequestStatus.APPROVED)
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.post(
+            self.URL_BULK_APPROVE,
+            {"ids": [str(a.id), str(b.id)]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn(str(a.id), response.data["succeeded"])
+        failed_ids = [row["id"] for row in response.data["failed"]]
+        self.assertIn(str(b.id), failed_ids)
+        a.refresh_from_db()
+        b.refresh_from_db()
+        self.assertEqual(a.status, AccessRequestStatus.APPROVED)
+        # `b` was already APPROVED and stays that way.
+        self.assertEqual(b.status, AccessRequestStatus.APPROVED)
+
+    def test_bulk_approve_unknown_id_returns_failed_entry(self):
+        unknown = str(uuid.uuid4())
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.post(self.URL_BULK_APPROVE, {"ids": [unknown]}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["succeeded"], [])
+        self.assertEqual(len(response.data["failed"]), 1)
+        self.assertEqual(response.data["failed"][0]["id"], unknown)
+
+    def test_bulk_reject_requires_reason(self):
+        a = self._make()
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.post(self.URL_BULK_REJECT, {"ids": [str(a.id)]}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_bulk_reject_all_pending(self):
+        a = self._make()
+        b = self._make()
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.post(
+            self.URL_BULK_REJECT,
+            {"ids": [str(a.id), str(b.id)], "reason": "nope"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            sorted(response.data["succeeded"]),
+            sorted([str(a.id), str(b.id)]),
+        )
+        a.refresh_from_db()
+        b.refresh_from_db()
+        self.assertEqual(a.status, AccessRequestStatus.REJECTED)
+        self.assertEqual(b.status, AccessRequestStatus.REJECTED)
+        self.assertEqual(a.rejection_reason, "nope")
+
+    def test_bulk_endpoints_require_authentication(self):
+        response = self.client.post(self.URL_BULK_APPROVE, {"ids": ["x"]}, format="json")
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)

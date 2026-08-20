@@ -9,7 +9,7 @@ import uuid
 
 import pytest
 from django.http import HttpResponse
-from django.test import Client, RequestFactory, TestCase
+from django.test import Client, RequestFactory, TestCase, override_settings
 
 from hub.apps.api.middleware import RequestIDMiddleware
 from hub.apps.auth.middleware import TenantScopingMiddleware
@@ -34,9 +34,13 @@ class MiddlewareIntegrationTest(TestCase):
         """Set up test fixtures"""
         self.factory = RequestFactory()
         self.client = Client()
-        self.tenant = Tenant.objects.create(name="Test Tenant", slug="test-tenant")
+        self.tenant = Tenant.objects.create(
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}", slug=f"test-tenant-{uuid.uuid4().hex[:8]}"
+        )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=self.tenant,
         )
 
     def test_middleware_execution_order(self):
@@ -125,9 +129,13 @@ class MiddlewareIntegrationTest(TestCase):
 
     def test_middleware_tenant_isolation(self):
         """Test that middleware maintains tenant isolation"""
-        tenant2 = Tenant.objects.create(name="Test Tenant 2", slug="test-tenant-2")
+        tenant2 = Tenant.objects.create(
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}", slug=f"test-tenant-{uuid.uuid4().hex[:8]}"
+        )
         user2 = User.objects.create_user(
-            email="test2@example.com", password="testpass123", tenant=tenant2
+            email=f"test2-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=tenant2,
         )
 
         tenant_scoping = TenantScopingMiddleware(_real_get_response)
@@ -147,13 +155,9 @@ class MiddlewareIntegrationTest(TestCase):
         self.assertEqual(str(request2.tenant_id), str(tenant2.id))
         self.assertNotEqual(request1.tenant_id, request2.tenant_id)
 
+    @override_settings(RATE_LIMIT_ENABLED=True)
     def test_middleware_rate_limiting_integration(self):
         """Test rate limiting middleware with other middleware (real check_rate_limit, no mocks)."""
-        from django.conf import settings
-
-        # Skip if rate limiting is disabled in test mode
-        if not getattr(settings, "RATE_LIMIT_ENABLED", True):
-            self.skipTest("Rate limiting is disabled in test mode")
 
         rate_limit = RateLimitMiddleware(_real_get_response)
         request_id = RequestIDMiddleware(rate_limit)

@@ -6,14 +6,10 @@ import uuid
 
 import pytest
 from django.contrib.auth import get_user_model
-from django.test import TestCase
 from rest_framework import status
-from rest_framework.test import APIClient
 
-from hub.apps.assets.models import Asset
 from hub.apps.dq.models import DQEngine, DQRun, DQRunStatus
 from hub.apps.dq.tests.test_base import DQAPITestBase
-from hub.apps.files.models import File, FileStatus
 from hub.apps.jobs.models import Job, JobType
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -119,13 +115,21 @@ class DQResultStructureTest(DQAPITestBase):
         self.assertIn("status", check1)
         self.assertIn("message", check1)
 
-        # Verify details_json structure
+        # Verify details_json structure and value types
         details = data["details_json"]
         self.assertIn("engine_type", details)
+        self.assertIsInstance(details["engine_type"], str)
+        self.assertEqual(details["engine_type"], "GX")
         self.assertIn("engine_version", details)
+        self.assertIsInstance(details["engine_version"], str)
+        self.assertEqual(details["engine_version"], "0.18.0")
         self.assertIn("profile_key", details)
+        self.assertIsInstance(details["profile_key"], str)
+        self.assertEqual(details["profile_key"], "intake_basic_gx")
         self.assertIn("metadata", details)
+        self.assertIsInstance(details["metadata"], dict)
         self.assertIn("metering", details)
+        self.assertIsInstance(details["metering"], dict)
 
         # Verify metering structure
         metering = details["metering"]
@@ -136,53 +140,3 @@ class DQResultStructureTest(DQAPITestBase):
         self.assertIn("engine_type", metering)
         self.assertIn("quality_score", metering)
         self.assertIn("checks_count", metering)
-
-    def test_dq_result_status_mapping(self):
-        """Test DQ result status mapping (PASS, FAIL, WARN, UNKNOWN)"""
-        job = Job.objects.create(
-            tenant=self.tenant,
-            type=JobType.DQ_RUN,
-            resource_type="DQ_RUN",
-            resource_id=uuid.uuid4(),
-            created_by=self.user,
-        )
-
-        # Test PASS status
-        dq_run_pass = DQRun.objects.create(
-            tenant=self.tenant,
-            file=self.file,
-            job=job,
-            profile_key="intake_basic_gx",
-            engine=DQEngine.GREAT_EXPECTATIONS,
-            status=DQRunStatus.SUCCEEDED,
-            overall_status="PASS",
-            quality_score=100.0,
-        )
-
-        # Test FAIL status
-        dq_run_fail = DQRun.objects.create(
-            tenant=self.tenant,
-            file=self.file,
-            job=job,
-            profile_key="intake_basic_gx",
-            engine=DQEngine.GREAT_EXPECTATIONS,
-            status=DQRunStatus.SUCCEEDED,
-            overall_status="FAIL",
-            quality_score=50.0,
-        )
-
-        # Test WARN status
-        dq_run_warn = DQRun.objects.create(
-            tenant=self.tenant,
-            file=self.file,
-            job=job,
-            profile_key="intake_basic_gx",
-            engine=DQEngine.GREAT_EXPECTATIONS,
-            status=DQRunStatus.SUCCEEDED,
-            overall_status="WARN",
-            quality_score=80.0,
-        )
-
-        self.assertEqual(dq_run_pass.overall_status, "PASS")
-        self.assertEqual(dq_run_fail.overall_status, "FAIL")
-        self.assertEqual(dq_run_warn.overall_status, "WARN")

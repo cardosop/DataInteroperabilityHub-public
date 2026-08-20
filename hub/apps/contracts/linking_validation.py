@@ -6,9 +6,11 @@ Validates contract linking operations to ensure:
 2. Contract compatibility
 3. No circular references
 """
+
+from typing import Any
+
 import structlog
-from typing import Dict, Any, Optional, Set, List
-from django.db import transaction
+from django.core.exceptions import ValidationError
 
 from hub.apps.contracts.models import Contract, OriginalSpecType
 from hub.apps.contracts.odps_errors import ODPSLinkingError
@@ -18,16 +20,16 @@ logger = structlog.get_logger(__name__)
 
 class LinkingValidationError(ODPSLinkingError):
     """Exception raised when linking validation fails."""
-    pass
 
 
-def validate_contract_exists(contract_id: str, tenant_id: Optional[str] = None) -> Contract:
+def validate_contract_exists(contract_id: str, tenant_id: str | None = None) -> Contract:
     """
-    Validate that a contract exists and optionally belongs to a tenant.
+    Validate that a contract exists and belongs to the given tenant.
 
     Args:
         contract_id: Contract UUID
-        tenant_id: Optional tenant ID to verify ownership
+        tenant_id: Tenant ID to verify ownership (strongly recommended;
+                   raises LinkingValidationError if omitted)
 
     Returns:
         Contract instance
@@ -35,33 +37,37 @@ def validate_contract_exists(contract_id: str, tenant_id: Optional[str] = None) 
     Raises:
         LinkingValidationError: If contract doesn't exist or doesn't belong to tenant
     """
+    if not tenant_id:
+        raise LinkingValidationError(
+            message="tenant_id is required for contract validation",
+            error_code="TENANT_ID_REQUIRED",
+            context={"contract_id": contract_id},
+        )
+
     try:
         contract = Contract.objects.get(id=contract_id)
-    except Contract.DoesNotExist:
+    except (Contract.DoesNotExist, ValueError, ValidationError):
         raise LinkingValidationError(
             message=f"Contract not found: {contract_id}",
             error_code="CONTRACT_NOT_FOUND",
-            context={"contract_id": contract_id}
+            context={"contract_id": contract_id},
         )
 
-    if tenant_id and str(contract.tenant_id) != str(tenant_id):
+    if str(contract.tenant_id) != str(tenant_id):
         raise LinkingValidationError(
             message=f"Contract {contract_id} does not belong to tenant {tenant_id}",
             error_code="TENANT_MISMATCH",
             context={
                 "contract_id": contract_id,
                 "contract_tenant_id": str(contract.tenant_id),
-                "expected_tenant_id": tenant_id
-            }
+                "expected_tenant_id": tenant_id,
+            },
         )
 
     return contract
 
 
-def validate_contract_compatibility(
-    odps_contract: Contract,
-    odcs_contract: Contract
-) -> None:
+def validate_contract_compatibility(odps_contract: Contract, odcs_contract: Contract) -> None:
     """
     Validate that ODPS and ODCS contracts are compatible for linking.
 
@@ -76,14 +82,10 @@ def validate_contract_compatibility(
 
     # Validate spec types
     if odps_contract.original_spec_type != OriginalSpecType.ODPS:
-        errors.append(
-            f"First contract must be ODPS type, got {odps_contract.original_spec_type}"
-        )
+        errors.append(f"First contract must be ODPS type, got {odps_contract.original_spec_type}")
 
     if odcs_contract.original_spec_type != OriginalSpecType.ODCS:
-        errors.append(
-            f"Second contract must be ODCS type, got {odcs_contract.original_spec_type}"
-        )
+        errors.append(f"Second contract must be ODCS type, got {odcs_contract.original_spec_type}")
 
     # Validate same tenant
     if odps_contract.tenant_id != odcs_contract.tenant_id:
@@ -101,9 +103,10 @@ def validate_contract_compatibility(
 
     # Validate normalization status (should be normalized)
     from hub.apps.contracts.models import NormalizationStatus
+
     if odps_contract.normalization_status not in [
         NormalizationStatus.NORMALIZED_OK,
-        NormalizationStatus.NORMALIZED_WITH_WARNINGS
+        NormalizationStatus.NORMALIZED_WITH_WARNINGS,
     ]:
         errors.append(
             f"ODPS contract must be normalized. Current status: {odps_contract.normalization_status}"
@@ -111,7 +114,7 @@ def validate_contract_compatibility(
 
     if odcs_contract.normalization_status not in [
         NormalizationStatus.NORMALIZED_OK,
-        NormalizationStatus.NORMALIZED_WITH_WARNINGS
+        NormalizationStatus.NORMALIZED_WITH_WARNINGS,
     ]:
         errors.append(
             f"ODCS contract must be normalized. Current status: {odcs_contract.normalization_status}"
@@ -124,12 +127,12 @@ def validate_contract_compatibility(
             context={
                 "odps_contract_id": str(odps_contract.id),
                 "odcs_contract_id": str(odcs_contract.id),
-                "errors": errors
-            }
+                "errors": errors,
+            },
         )
 
 
-def _get_linked_contract_ids(contract: Contract) -> Set[str]:
+def _get_linked_contract_ids(contract: Contract) -> set[str]:
     """
     Get all contract IDs linked to the given contract (both ODPS and ODCS links).
 
@@ -163,8 +166,8 @@ def _get_linked_contract_ids(contract: Contract) -> Set[str]:
 def _check_circular_reference(
     start_contract_id: str,
     target_contract_id: str,
-    visited: Optional[Set[str]] = None,
-    max_depth: int = 10
+    visited: set[str] | None = None,
+    max_depth: int = 10,
 ) -> bool:
     """
     Check if linking would create a circular reference using DFS.
@@ -202,7 +205,9 @@ def _check_circular_reference(
 
         # Recursively check all linked contracts
         for linked_id in linked_ids:
-            if _check_circular_reference(linked_id, target_contract_id, visited.copy(), max_depth - 1):
+            if _check_circular_reference(
+                linked_id, target_contract_id, visited.copy(), max_depth - 1
+            ):
                 return True
 
     except Contract.DoesNotExist:
@@ -212,10 +217,7 @@ def _check_circular_reference(
     return False
 
 
-def validate_no_circular_reference(
-    odps_contract_id: str,
-    odcs_contract_id: str
-) -> None:
+def validate_no_circular_reference(odps_contract_id: str, odcs_contract_id: str) -> None:
     """
     Validate that linking would not create a circular reference.
 
@@ -226,6 +228,18 @@ def validate_no_circular_reference(
     Raises:
         LinkingValidationError: If linking would create a circular reference
     """
+    # Self-reference is always circular
+    if odps_contract_id == odcs_contract_id:
+        raise LinkingValidationError(
+            message="Cannot link a contract to itself",
+            error_code="CIRCULAR_REFERENCE",
+            context={
+                "odps_contract_id": odps_contract_id,
+                "odcs_contract_id": odcs_contract_id,
+                "description": "Self-reference detected",
+            },
+        )
+
     # Check if linking ODPS -> ODCS would create a cycle
     if _check_circular_reference(odcs_contract_id, odps_contract_id):
         raise LinkingValidationError(
@@ -234,8 +248,8 @@ def validate_no_circular_reference(
             context={
                 "odps_contract_id": odps_contract_id,
                 "odcs_contract_id": odcs_contract_id,
-                "description": "Linking ODPS -> ODCS would create a cycle"
-            }
+                "description": "Linking ODPS -> ODCS would create a cycle",
+            },
         )
 
     # Check if linking ODCS -> ODPS would create a cycle
@@ -246,15 +260,13 @@ def validate_no_circular_reference(
             context={
                 "odps_contract_id": odps_contract_id,
                 "odcs_contract_id": odcs_contract_id,
-                "description": "Linking ODCS -> ODPS would create a cycle"
-            }
+                "description": "Linking ODCS -> ODPS would create a cycle",
+            },
         )
 
 
 def validate_linking(
-    odps_contract_id: str,
-    odcs_contract_id: str,
-    tenant_id: Optional[str] = None
+    odps_contract_id: str, odcs_contract_id: str, tenant_id: str | None = None
 ) -> tuple[Contract, Contract]:
     """
     Comprehensive linking validation.
@@ -282,6 +294,28 @@ def validate_linking(
     # Validate compatibility
     validate_contract_compatibility(odps_contract, odcs_contract)
 
+    # Validate asset consistency: both must reference the same asset
+    # (or both be unlinked). Cross-asset linking breaks governance chain.
+    odps_asset = getattr(odps_contract, "asset", None)
+    odcs_asset = getattr(odcs_contract, "asset", None)
+    if (
+        odps_asset is not None
+        and odcs_asset is not None
+        and str(odps_asset.id) != str(odcs_asset.id)
+    ):
+        raise LinkingValidationError(
+            message=(
+                f"ODPS contract is linked to asset {odps_asset.id} "
+                f"but ODCS contract is linked to asset {odcs_asset.id}. "
+                f"Both must reference the same asset."
+            ),
+            error_code="ASSET_MISMATCH",
+            context={
+                "odps_asset_id": str(odps_asset.id),
+                "odcs_asset_id": str(odcs_asset.id),
+            },
+        )
+
     # Check if contracts are already correctly linked (idempotent behavior)
     odps_already_linked = False
     odcs_already_linked = False
@@ -305,7 +339,7 @@ def validate_linking(
         logger.info(
             "Contracts already correctly linked, validation passes (idempotent)",
             odps_contract_id=odps_contract_id,
-            odcs_contract_id=odcs_contract_id
+            odcs_contract_id=odcs_contract_id,
         )
     else:
         # Validate no circular references (only if not already correctly linked)
@@ -315,13 +349,13 @@ def validate_linking(
         "Linking validation passed",
         odps_contract_id=odps_contract_id,
         odcs_contract_id=odcs_contract_id,
-        tenant_id=tenant_id
+        tenant_id=tenant_id,
     )
 
     return odps_contract, odcs_contract
 
 
-def validate_odps_to_odcs_link(odps_contract: Contract) -> Optional[Contract]:
+def validate_odps_to_odcs_link(odps_contract: Contract) -> Contract | None:
     """
     Validate that ODPS → ODCS link exists and the linked contract exists.
 
@@ -358,8 +392,8 @@ def validate_odps_to_odcs_link(odps_contract: Contract) -> Optional[Contract]:
             context={
                 "odps_contract_id": str(odps_contract.id),
                 "odcs_link": str(odcs_link),
-                "description": "ODPS → ODCS link points to non-existent contract"
-            }
+                "description": "ODPS → ODCS link points to non-existent contract",
+            },
         )
 
     # Validate that linked contract is actually ODCS
@@ -371,8 +405,8 @@ def validate_odps_to_odcs_link(odps_contract: Contract) -> Optional[Contract]:
                 "odps_contract_id": str(odps_contract.id),
                 "odcs_link": str(odcs_link),
                 "linked_contract_type": odcs_contract.original_spec_type,
-                "expected_type": OriginalSpecType.ODCS
-            }
+                "expected_type": OriginalSpecType.ODCS,
+            },
         )
 
     # Validate same tenant
@@ -384,20 +418,20 @@ def validate_odps_to_odcs_link(odps_contract: Contract) -> Optional[Contract]:
                 "odps_contract_id": str(odps_contract.id),
                 "odcs_link": str(odcs_link),
                 "odps_tenant_id": str(odps_contract.tenant_id),
-                "odcs_tenant_id": str(odcs_contract.tenant_id)
-            }
+                "odcs_tenant_id": str(odcs_contract.tenant_id),
+            },
         )
 
     logger.debug(
         "ODPS → ODCS link validated",
         odps_contract_id=str(odps_contract.id),
-        odcs_contract_id=str(odcs_contract.id)
+        odcs_contract_id=str(odcs_contract.id),
     )
 
     return odcs_contract
 
 
-def validate_odcs_to_odps_link(odcs_contract: Contract) -> Optional[Contract]:
+def validate_odcs_to_odps_link(odcs_contract: Contract) -> Contract | None:
     """
     Validate that ODCS → ODPS link exists and the linked contract exists.
 
@@ -434,8 +468,8 @@ def validate_odcs_to_odps_link(odcs_contract: Contract) -> Optional[Contract]:
             context={
                 "odcs_contract_id": str(odcs_contract.id),
                 "odps_link": str(odps_link),
-                "description": "ODCS → ODPS link points to non-existent contract"
-            }
+                "description": "ODCS → ODPS link points to non-existent contract",
+            },
         )
 
     # Validate that linked contract is actually ODPS
@@ -447,8 +481,8 @@ def validate_odcs_to_odps_link(odcs_contract: Contract) -> Optional[Contract]:
                 "odcs_contract_id": str(odcs_contract.id),
                 "odps_link": str(odps_link),
                 "linked_contract_type": odps_contract.original_spec_type,
-                "expected_type": OriginalSpecType.ODPS
-            }
+                "expected_type": OriginalSpecType.ODPS,
+            },
         )
 
     # Validate same tenant
@@ -460,14 +494,14 @@ def validate_odcs_to_odps_link(odcs_contract: Contract) -> Optional[Contract]:
                 "odcs_contract_id": str(odcs_contract.id),
                 "odps_link": str(odps_link),
                 "odcs_tenant_id": str(odcs_contract.tenant_id),
-                "odps_tenant_id": str(odps_contract.tenant_id)
-            }
+                "odps_tenant_id": str(odps_contract.tenant_id),
+            },
         )
 
     logger.debug(
         "ODCS → ODPS link validated",
         odcs_contract_id=str(odcs_contract.id),
-        odps_contract_id=str(odps_contract.id)
+        odps_contract_id=str(odps_contract.id),
     )
 
     return odps_contract
@@ -540,18 +574,18 @@ def validate_referential_integrity(contract: Contract) -> None:
             context={
                 "contract_id": str(contract.id),
                 "contract_type": contract.original_spec_type,
-                "errors": errors
-            }
+                "errors": errors,
+            },
         )
 
     logger.debug(
         "Referential integrity validated",
         contract_id=str(contract.id),
-        contract_type=contract.original_spec_type
+        contract_type=contract.original_spec_type,
     )
 
 
-def validate_all_links(contract: Contract) -> Dict[str, Any]:
+def validate_all_links(contract: Contract) -> dict[str, Any]:
     """
     Comprehensive validation of all links for a contract.
 
@@ -574,11 +608,7 @@ def validate_all_links(contract: Contract) -> Dict[str, Any]:
     Raises:
         LinkingValidationError: If any validation fails
     """
-    result = {
-        "odps_to_odcs": None,
-        "odcs_to_odps": None,
-        "referential_integrity": True
-    }
+    result = {"odps_to_odcs": None, "odcs_to_odps": None, "referential_integrity": True}
 
     # Validate ODPS → ODCS link
     if contract.original_spec_type == OriginalSpecType.ODPS:
@@ -596,8 +626,7 @@ def validate_all_links(contract: Contract) -> Dict[str, Any]:
         contract_id=str(contract.id),
         contract_type=contract.original_spec_type,
         has_odps_to_odcs=result["odps_to_odcs"] is not None,
-        has_odcs_to_odps=result["odcs_to_odps"] is not None
+        has_odcs_to_odps=result["odcs_to_odps"] is not None,
     )
 
     return result
-

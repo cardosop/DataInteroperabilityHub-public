@@ -7,15 +7,15 @@ Service layer for data portability and erasure operations.
 import io
 import json
 import zipfile
-from datetime import datetime, timedelta
-from typing import Any, Dict, Optional
+from datetime import timedelta
+from typing import Any
 
 import structlog
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from hub.apps.core.services.base import BaseService, NotFoundError, ValidationError
+from hub.apps.core.services.base import BaseService, ValidationError
 from hub.apps.files.storage import S3StorageClient
 from hub.apps.gdpr.models import (
     DataExportJob,
@@ -25,6 +25,18 @@ from hub.apps.gdpr.models import (
 )
 
 logger = structlog.get_logger(__name__)
+
+
+# Version of the `user_data.json` envelope shape produced by
+# `_collect_user_data`. Bump on every breaking change to that envelope
+# (renamed key, removed key, changed semantics). Additive changes
+# (new keys, new resource types) do NOT need a bump — readers should
+# tolerate unknown keys.
+#
+# Format: semver. Consumers parsing the export should branch on the
+# major version. Documented as part of the GDPR Article 20 contract
+# (see OpenAPI schema for the export-data endpoint).
+GDPR_EXPORT_FORMAT_VERSION = "1.1.0"  # Phase 277.B.013a — added orders, payments, webhooks, consent
 
 
 class DataPortabilityService(BaseService):
@@ -40,7 +52,7 @@ class DataPortabilityService(BaseService):
 
     service_name = "data_portability_service"
 
-    def __init__(self, tenant_id: Optional[str] = None, user_id: Optional[str] = None):
+    def __init__(self, tenant_id: str | None = None, user_id: str | None = None):
         """
         Initialize DataPortabilityService.
 
@@ -85,6 +97,18 @@ class DataPortabilityService(BaseService):
                 user=user, tenant=user.tenant, status=DataExportStatus.PENDING
             )
 
+            # Log audit event — export requested
+            from hub.apps.audit.utils import create_audit_event
+
+            create_audit_event(
+                resource_type="DATA_EXPORT",
+                action="DATA_EXPORT_CREATED",
+                tenant=user.tenant,
+                actor_user=user,
+                resource_id=str(job.id),
+                details={"user_id": str(user.id)},
+            )
+
             # Process job asynchronously (in production, use Celery/django-rq)
             # For now, process synchronously
             try:
@@ -101,6 +125,16 @@ class DataPortabilityService(BaseService):
                 job.status = DataExportStatus.FAILED
                 job.error_message = str(e)
                 job.save()
+
+                # Log audit event — export failed
+                create_audit_event(
+                    resource_type="DATA_EXPORT",
+                    action="DATA_EXPORT_COMPLETED",
+                    tenant=user.tenant,
+                    actor_user=None,  # System action
+                    resource_id=str(job.id),
+                    details={"user_id": str(user.id), "result": "FAILURE", "error": str(e)},
+                )
 
             return job
 
@@ -146,6 +180,22 @@ class DataPortabilityService(BaseService):
                 message=f"Data export job {job.id} completed successfully",
             )
 
+            # Log audit event — export completed successfully
+            from hub.apps.audit.utils import create_audit_event
+
+            create_audit_event(
+                resource_type="DATA_EXPORT",
+                action="DATA_EXPORT_COMPLETED",
+                tenant=job.tenant,
+                actor_user=None,  # System action
+                resource_id=str(job.id),
+                details={
+                    "user_id": str(job.user.id),
+                    "result": "SUCCESS",
+                    "storage_path": storage_path,
+                },
+            )
+
         except Exception as e:
             logger.error(
                 "data_export_job_processing_failed",
@@ -159,7 +209,7 @@ class DataPortabilityService(BaseService):
             job.save()
             raise
 
-    def _collect_user_data(self, user) -> Dict[str, Any]:
+    def _collect_user_data(self, user) -> dict[str, Any]:
         """
         Collect all user data for export.
 
@@ -170,6 +220,8 @@ class DataPortabilityService(BaseService):
             Dictionary containing all user data
         """
         data = {
+            "format_version": GDPR_EXPORT_FORMAT_VERSION,
+            "exported_at": timezone.now().isoformat(),
             "user_profile": {
                 "id": str(user.id),
                 "email": user.email,
@@ -181,7 +233,12 @@ class DataPortabilityService(BaseService):
             "audit_events": [],
             "assets": [],
             "datasets": [],
+            "files": [],
             "contracts": [],
+            "marketplace_orders": [],
+            "payment_transactions": [],
+            "webhook_deliveries": [],
+            "consent_records": [],
         }
 
         # Collect audit events
@@ -242,6 +299,27 @@ class DataPortabilityService(BaseService):
                 }
             )
 
+        # Phase 260.1.G.3 — file uploads attributed to the user (Article 20 metadata)
+        from hub.apps.files.models import File
+
+        user_files = File.objects.filter(created_by=user).order_by("created_at")
+
+        for file_row in user_files:
+            data["files"].append(
+                {
+                    "id": str(file_row.id),
+                    "name": file_row.name,
+                    "content_type": file_row.content_type,
+                    "size": file_row.size,
+                    "status": file_row.status,
+                    "storage_path": file_row.storage_path,
+                    "tenant_id": str(file_row.tenant_id),
+                    "created_at": (
+                        file_row.created_at.isoformat() if file_row.created_at else None
+                    ),
+                }
+            )
+
         # Collect contracts (metadata only)
         from hub.apps.contracts.models import Contract
 
@@ -259,9 +337,88 @@ class DataPortabilityService(BaseService):
                 }
             )
 
+        # Phase 277.B.013a — marketplace orders
+        try:
+            from hub.apps.marketplace.models import Order
+
+            orders = Order.objects.filter(tenant=user.tenant, created_by=user)
+            for o in orders:
+                data["marketplace_orders"].append(
+                    {
+                        "id": str(o.id),
+                        "status": o.status,
+                        "created_at": o.created_at.isoformat() if o.created_at else None,
+                    }
+                )
+        except ImportError:
+            pass  # marketplace app not installed — expected, not an error
+        except Exception:
+            logger.exception("gdpr_export_orders_failed")
+
+        # Phase 277.B.013a — payment transactions
+        try:
+            from hub.apps.marketplace.models import PaymentTransaction
+
+            txs = PaymentTransaction.objects.filter(
+                order__tenant=user.tenant, order__created_by=user
+            )
+            for tx in txs:
+                data["payment_transactions"].append(
+                    {
+                        "id": str(tx.id),
+                        "status": getattr(tx, "status", "UNKNOWN"),
+                        "amount_cents": getattr(tx, "amount_cents", None),
+                        "created_at": tx.created_at.isoformat() if tx.created_at else None,
+                    }
+                )
+        except ImportError:
+            pass  # marketplace app not installed
+        except Exception:
+            logger.exception("gdpr_export_payments_failed")
+
+        # Phase 277.B.013a — webhook deliveries
+        try:
+            from hub.apps.webhooks.models import WebhookDelivery
+
+            deliveries = WebhookDelivery.objects.filter(webhook__tenant=user.tenant).order_by(
+                "-created_at"
+            )[:100]
+            for d in deliveries:
+                data["webhook_deliveries"].append(
+                    {
+                        "id": str(d.id),
+                        "event_type": getattr(d, "event_type", ""),
+                        "status": getattr(d, "status", "UNKNOWN"),
+                        "created_at": d.created_at.isoformat() if d.created_at else None,
+                    }
+                )
+        except ImportError:
+            pass  # webhooks app not installed
+        except Exception:
+            logger.exception("gdpr_export_webhooks_failed")
+
+        # Phase 277.B.013a — consent records
+        try:
+            from hub.apps.consent.models import ConsentRecord
+
+            consents = ConsentRecord.objects.filter(tenant=user.tenant, user=user)
+            for c in consents:
+                data["consent_records"].append(
+                    {
+                        "id": str(c.id),
+                        "purpose": getattr(c, "purpose", ""),
+                        "granted": getattr(c, "granted", True),
+                        "created_at": c.created_at.isoformat() if c.created_at else None,
+                    }
+                )
+        except ImportError:
+            pass  # consent app not installed
+        except Exception:
+            logger.exception("gdpr_export_consents_failed")
+
         return data
 
-    def _build_archive(self, data: Dict[str, Any], user) -> bytes:
+    def _build_archive(self, data: dict[str, Any], user) -> bytes:
         """
         Build ZIP archive from user data.
 
@@ -313,11 +470,11 @@ for privacy and storage reasons. Contact support if you need file contents.
         storage_path = f"data-exports/{job.user.tenant.id}/{job.id}/export.zip"
 
         # Upload to storage
-        import boto3
-        from botocore.config import Config
-
         import os
         import sys
+
+        import boto3
+        from botocore.config import Config
 
         _is_test = (
             "pytest" in sys.modules
@@ -384,7 +541,7 @@ class ErasureService(BaseService):
 
     service_name = "erasure_service"
 
-    def __init__(self, tenant_id: Optional[str] = None, user_id: Optional[str] = None):
+    def __init__(self, tenant_id: str | None = None, user_id: str | None = None):
         """
         Initialize ErasureService.
 
@@ -491,12 +648,38 @@ class ErasureService(BaseService):
                     deleted_resources = []
                     retention_exceptions = []
 
-                    # Anonymize user profile
                     original_email = user.email
-                    user.email = f"deleted-{user.id}@deleted.local"
+
+                    # Audit scrub MUST run before mutating ``User.email``. Phase 2 of
+                    # ``scrub_audit_events_for_gdpr_user_target`` matches JSON
+                    # ``user_email`` against the subject's current address; if we
+                    # anonymize first, that match fails and PII remains in audit rows
+                    # logged by other actors.
+                    from hub.apps.gdpr.audit_erasure import (
+                        scrub_audit_events_for_gdpr_user_target,
+                    )
+
+                    scrub_audit_events_for_gdpr_user_target(user=user)
+
+                    # Anonymize user profile (idempotent — guard against
+                    # re-execution where the email is already in the
+                    # deleted-{uuid}@deleted.local format, which would
+                    # trigger a duplicate-key violation on users_email_key)
+                    if not user.email.startswith("deleted-") or not user.email.endswith(
+                        "@deleted.local"
+                    ):
+                        user.email = f"deleted-{user.id}@deleted.local"
+                        anonymized_fields.append("email")
                     user.display_name = "Deleted User"
+
+                    # Phase 277.B.097 — clear marketing prefs + token on erasure.
+                    prefs = user.preferences or {}
+                    prefs.setdefault("notifications", {})["marketing_opt_out"] = True
+                    user.preferences = prefs
+                    user.unsubscribe_token = None
+                    user.unsubscribe_token_created_at = None
+
                     user.save()
-                    anonymized_fields.append("email")
                     anonymized_fields.append("display_name")
 
                     # Revoke sessions: find sessions for this user by decoding session_data.
@@ -519,39 +702,150 @@ class ErasureService(BaseService):
                                 if decoded.get("_auth_user_id") == user_id_str:
                                     session_keys_to_delete.append(s.session_key)
                         except Exception:
-                            pass
+                            logger.warning(
+                                "Failed to decode session %s during erasure for user %s",
+                                getattr(s, "session_key", "?"), user_id_str,
+                                exc_info=True,
+                            )
                     if session_keys_to_delete:
-                        Session.objects.filter(
-                            session_key__in=session_keys_to_delete
-                        ).delete()
+                        Session.objects.filter(session_key__in=session_keys_to_delete).delete()
                     deleted_resources.append("sessions")
 
-                    # Revoke API keys
-                    from hub.apps.baas.models import APIKey
+                    # Revoke API keys. Phase 313 — baas is the paid
+                    # layer; core-only mode has no BaaS keys (the models
+                    # module raises RuntimeError on import), so the step
+                    # degrades to a no-op there.
+                    try:
+                        from hub.apps.baas.models import APIKey
 
-                    APIKey.objects.filter(user=user, revoked_at__isnull=True).update(
-                        revoked_at=timezone.now()
+                        APIKey.objects.filter(user=user, revoked_at__isnull=True).update(
+                            revoked_at=timezone.now()
+                        )
+                        deleted_resources.append("api_keys")
+                    except (RuntimeError, ModuleNotFoundError):
+                        pass
+
+                    # Phase 250.5.F.5 — anonymise (NOT hard-delete)
+                    # assets owned by the user. Hard-delete would
+                    # orphan audit history; anonymisation removes
+                    # PII while keeping the row for audit replay.
+                    # Strategy: replace ``name`` / ``description``
+                    # with a deterministic placeholder so a future
+                    # GET on the row returns "Deleted user's asset"
+                    # rather than the original PII-bearing text.
+                    from hub.apps.assets.models import Asset
+
+                    # Iterate + save() (NOT QuerySet.update()) so the
+                    # Asset post_save signal fires — Phase 250.1.F's
+                    # ``rebuild_asset_search_vector`` rebuilds the
+                    # search_vector tsvector from the new (redacted)
+                    # name + description. ``QuerySet.update()`` is a
+                    # raw SQL UPDATE that bypasses signals; without
+                    # this iteration the user's PII stays embedded in
+                    # the search_vector and a future search query
+                    # could surface the redacted asset by the
+                    # original (PII-bearing) text — defeating the
+                    # erasure invariant.
+                    user_assets = Asset.objects.filter(
+                        created_by=user,
                     )
-                    deleted_resources.append("api_keys")
+                    redacted_name = f"asset-of-deleted-user-{user.id}"
+                    redacted_description = (
+                        "PII redacted per GDPR Article 17 right-to-erasure (Phase 250.5.F.5)."
+                    )
+                    asset_count = 0
+                    for asset in user_assets.iterator(chunk_size=200):
+                        asset.name = redacted_name
+                        asset.description = redacted_description
+                        # ``update_fields`` keeps the save targeted —
+                        # avoids racing with concurrent updates to
+                        # other fields AND keeps the post_save
+                        # signal payload minimal.
+                        asset.save(
+                            update_fields=["name", "description", "updated_at"],
+                        )
+                        asset_count += 1
+                    if asset_count:
+                        deleted_resources.append("assets")
 
-                    # Anonymize audit events (per policy - some may be retained)
-                    from hub.apps.audit.models import AuditEvent
+                    # Phase 231.9 — user-attributed compliance runs (Job.created_by)
+                    # retain row-level audit history but strip PII-bearing JSON
+                    # columns that may embed column samples or regulatory text.
+                    from hub.apps.compliance.models import ComplianceRun
 
-                    # Keep audit events but anonymize PII in details_json (GDPR erasure).
-                    # Use QuerySet.update to persist; AuditEvent.save() forbids updates.
-                    audit_events = AuditEvent.objects.filter(actor_user=user)
-                    for event in audit_events:
-                        details = event.details_json
-                        if details and isinstance(details, dict):
-                            anonymized = dict(details)
-                            if "actor_email" in anonymized:
-                                anonymized["actor_email"] = "deleted@deleted.local"
-                            if "user_email" in anonymized:
-                                anonymized["user_email"] = "deleted@deleted.local"
-                            if anonymized != details:
-                                AuditEvent.objects.filter(pk=event.pk).update(
-                                    details_json=anonymized
-                                )
+                    _COMPLIANCE_ERASURE_PLACEHOLDER = {
+                        "gdpr_redacted": True,
+                        "reason": "article_17_erasure",
+                    }
+                    comp_updated = ComplianceRun.objects.filter(job__created_by=user).update(
+                        column_findings_json=[],
+                        detected_categories_json={},
+                        regulation_mapping_json=_COMPLIANCE_ERASURE_PLACEHOLDER,
+                        cross_border_alert=_COMPLIANCE_ERASURE_PLACEHOLDER,
+                        localisation_alert=_COMPLIANCE_ERASURE_PLACEHOLDER,
+                        legal_basis_violations=[],
+                        metadata_json=_COMPLIANCE_ERASURE_PLACEHOLDER,
+                        regulations=[],
+                    )
+                    if comp_updated:
+                        deleted_resources.append("compliance_runs")
+
+                    # Phase 277.B.013b — anonymise Marketplace Listings
+                    # where the user is listed as created_by.  The
+                    # listing row is preserved (audit history) but
+                    # PII-bearing metadata and FK are scrubbed.
+                    # Phase 313 — marketplace is the paid layer; core-only
+                    # mode has no listings, so the step degrades to a
+                    # no-op there.
+                    try:
+                        from hub.apps.marketplace.models import Listing
+                    except (RuntimeError, ModuleNotFoundError):
+                        Listing = None  # type: ignore[assignment]
+
+                    _LISTING_TITLE = "Deleted User Listing"
+                    _LISTING_DESC = "PII redacted per GDPR Article 17 right-to-erasure."
+                    listing_count = 0
+                    if Listing is not None:
+                        listing_qs = Listing.objects.filter(created_by=user).iterator(
+                            chunk_size=200
+                        )
+                    else:
+                        listing_qs = ()
+                    for listing in listing_qs:
+                        current_meta = listing.metadata_json or {}
+                        current_meta["title"] = _LISTING_TITLE
+                        current_meta["description"] = _LISTING_DESC
+                        for pii_key in (
+                            "contact_email",
+                            "contact_name",
+                            "support_email",
+                            "author_name",
+                        ):
+                            if pii_key in current_meta:
+                                current_meta[pii_key] = "redacted@deleted.local"
+                        listing.metadata_json = current_meta
+                        listing.created_by = None
+                        listing.save(
+                            update_fields=[
+                                "metadata_json",
+                                "created_by",
+                                "updated_at",
+                            ],
+                        )
+                        listing_count += 1
+                    if listing_count:
+                        deleted_resources.append("marketplace_listings")
+
+                    # Phase 277.B.013b — clear FK on ComplianceRun
+                    # jobs where job.created_by = user.
+                    from hub.apps.jobs.models import Job, JobType
+
+                    job_updated = Job.objects.filter(
+                        created_by=user,
+                        type=JobType.COMPLIANCE_RUN,
+                    ).update(created_by=None)
+                    if job_updated:
+                        deleted_resources.append("compliance_run_jobs")
 
                     # Note: Some data may be retained for legal/compliance reasons
                     # This would be determined by retention policy
@@ -590,13 +884,25 @@ class ErasureService(BaseService):
                     )
 
             except Exception as e:
-                logger.error(
-                    "erasure_request_execution_failed",
-                    request_id=str(request.id),
-                    error=str(e),
-                    exc_info=True,
-                    message=f"Failed to execute erasure request: {e}",
-                )
+                # IntegrityError from duplicate anonymized emails is a
+                # known edge case (multiple users → same REDACTED email)
+                # — log at WARNING.  Everything else stays at ERROR.
+                if isinstance(e, IntegrityError):
+                    logger.warning(
+                        "erasure_request_execution_failed",
+                        request_id=str(request.id),
+                        error=str(e),
+                        exc_info=True,
+                        message=f"Failed to execute erasure request: {e}",
+                    )
+                else:
+                    logger.error(
+                        "erasure_request_execution_failed",
+                        request_id=str(request.id),
+                        error=str(e),
+                        exc_info=True,
+                        message=f"Failed to execute erasure request: {e}",
+                    )
                 # Update FAILED outside the inner atomic so it persists (inner atomic
                 # rolls back on exception; this save is in the outer transaction).
                 request.status = ErasureRequestStatus.FAILED
@@ -609,3 +915,16 @@ class ErasureService(BaseService):
         return self.execute_with_metrics(
             operation="execute_erasure", tenant_id=self.tenant_id, func=_execute
         )
+
+
+def export_user_data(user_id: str) -> dict[str, Any]:
+    """
+    GDPR Article 20 — return the same envelope as ``DataExportJob`` / ``user_data.json``.
+
+    Public entrypoint for management commands and integrations that need the
+    portable JSON document without creating a job row.
+    """
+    from hub.apps.users.models import User
+
+    user = User.objects.get(pk=user_id)
+    return DataPortabilityService()._collect_user_data(user)

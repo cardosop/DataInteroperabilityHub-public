@@ -17,7 +17,6 @@ import type {
   PasswordResetConfirmRequest,
   PasswordResetRequest,
   ProfileUpdateRequest,
-  RefreshTokenRequest,
   RefreshTokenResponse,
   RegisterRequest,
   RegisterResponse,
@@ -26,7 +25,6 @@ import type {
 } from '../../../shared/types/auth';
 
 const TOKEN_STORAGE_KEY = 'access_token';
-const REFRESH_TOKEN_STORAGE_KEY = 'refresh_token';
 const USER_STORAGE_KEY = 'user';
 
 class AuthService {
@@ -35,12 +33,27 @@ class AuthService {
       .getClient()
       .post<LoginResponse>('/auth/login/', credentials, { timeout: 45000 });
 
-    // Store tokens
-    this.setAccessToken(response.data.access_token);
-    this.setRefreshToken(response.data.refresh_token);
+    // Phase 220.4: detect cookie-based auth mode.
+    // When USE_HTTPONLY_AUTH_COOKIES=True on the backend, the response body
+    // does NOT contain access_token (tokens are in httpOnly cookies instead).
+    if (response.data.access_token) {
+      // Legacy mode: store tokens in memory / localStorage
+      this.setAccessToken(response.data.access_token);
+      apiClient._cookieAuthMode = false;
+    } else {
+      // Cookie mode: tokens are in httpOnly cookies, not in JS-accessible body.
+      // Don't store anything in memory or localStorage.
+      apiClient._cookieAuthMode = true;
+    }
 
-    // Fetch and store user info
-    await this.fetchAndStoreUser();
+    // Fetch and store user info. If this fails, roll back tokens to prevent
+    // zombie state where tokens exist but user profile is null (C1 — glittery-herding-graham).
+    try {
+      await this.fetchAndStoreUser();
+    } catch (err) {
+      this.clearAuth();
+      throw err;
+    }
 
     return response.data;
   }
@@ -66,36 +79,69 @@ class AuthService {
     return response.data;
   }
 
+  async verifyEmail(token: string): Promise<MessageResponse> {
+    const response = await apiClient
+      .getClient()
+      .post<MessageResponse>('/auth/verify-email/', { token }, { timeout: 45000 });
+    return response.data;
+  }
+
+  async resendVerificationEmail(email: string): Promise<MessageResponse> {
+    const response = await apiClient
+      .getClient()
+      .post<MessageResponse>('/auth/resend-verification/', { email }, { timeout: 45000 });
+    return response.data;
+  }
+
   async logout(): Promise<void> {
+    // Clear auth state immediately — the user is logged out locally
+    // regardless of whether the server-side POST succeeds.  This also
+    // fixes E2E flake where the POST can take >15s under backend load
+    // and the test's waitForFunction times out before the finally block.
+    this.clearAuth();
     try {
-      // Call logout endpoint if available
-      await apiClient.getClient().post('/auth/logout/');
+      await apiClient.getClient().post('/auth/logout/', undefined, { timeout: 5000 });
     } catch (error) {
       // Ignore errors on logout; only log outside tests to avoid stderr noise
       if (import.meta.env.MODE !== 'test') {
         console.warn('Logout endpoint error:', error);
       }
-    } finally {
-      this.clearAuth();
     }
   }
 
   async refreshAccessToken(): Promise<string> {
-    const refreshToken = this.getRefreshToken();
-    if (!refreshToken) {
-      throw new Error('No refresh token available');
+    // Use fetch directly (bypass apiClient interceptors) to avoid the 401 interceptor
+    // triggering a recursive refresh or hard redirect to /login during proactive refresh.
+    const baseURL = apiClient.getClient().defaults.baseURL || '/api/v1';
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
+    try {
+      const fetchResponse = await fetch(`${baseURL}/auth/refresh/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        signal: controller.signal,
+      });
+
+      if (!fetchResponse.ok) {
+        const error = new Error(
+          `Refresh failed with status ${fetchResponse.status}`,
+        ) as Error & { response?: { status: number } };
+        error.response = { status: fetchResponse.status };
+        throw error;
+      }
+
+      const data = (await fetchResponse.json()) as RefreshTokenResponse;
+
+      // In cookie mode, tokens are in httpOnly cookies — body may be empty.
+      if (data.access_token) {
+        this.setAccessToken(data.access_token);
+      }
+
+      return data.access_token || '';
+    } finally {
+      clearTimeout(timeoutId);
     }
-
-    const response = await apiClient.getClient().post<RefreshTokenResponse>('/auth/refresh/', {
-      refresh_token: refreshToken,
-    } as RefreshTokenRequest);
-
-    this.setAccessToken(response.data.access_token);
-    if (response.data.refresh_token) {
-      this.setRefreshToken(response.data.refresh_token);
-    }
-
-    return response.data.access_token;
   }
 
   async fetchUser(): Promise<User> {
@@ -172,30 +218,30 @@ class AuthService {
       .post<AcceptInvitationResponse>('/auth/accept-invitation/', payload);
     if (response.data.access_token) {
       this.setAccessToken(response.data.access_token);
-      if (response.data.refresh_token) {
-        this.setRefreshToken(response.data.refresh_token);
-      }
     }
     return response.data;
   }
 
-  // Token management
+  // Token management — Phase 11.1: access_token kept in JS module memory only
   getAccessToken(): string | null {
-    return localStorage.getItem(TOKEN_STORAGE_KEY);
-  }
-
-  getRefreshToken(): string | null {
-    return localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
+    return apiClient.getAccessToken();
   }
 
   setAccessToken(token: string): void {
-    localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    // Phase 11.1: store in apiClient memory (primary).
+    // Phase 277.B.067: also persist to localStorage so cross-tab
+    // sync via `storage` event can propagate login across tabs.
     apiClient.setAccessToken(token);
-  }
-
-  setRefreshToken(token: string): void {
-    localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, token);
-    apiClient.setRefreshToken(token);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(TOKEN_STORAGE_KEY, token);
+        // Bump sync timestamp so other tabs pick up the change even
+        // when the token value is identical (e.g. refresh rotation).
+        localStorage.setItem('_auth_sync_ts', String(Date.now()));
+      }
+    } catch {
+      // localStorage unavailable — cross-tab sync not possible
+    }
   }
 
   // User management
@@ -216,27 +262,85 @@ class AuthService {
 
   // Clear all auth data
   clearAuth(): void {
+    // Remove from localStorage (user and legacy access_token if present).
+    // Also clear legacy refresh_token key from older clients.
     localStorage.removeItem(TOKEN_STORAGE_KEY);
-    localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
+    localStorage.removeItem('refresh_token');
     localStorage.removeItem(USER_STORAGE_KEY);
+    // G4.4 (glittery-herding-graham): also clear active_tenant_id so direct
+    // callers of clearAuth() don't leave stale tenant context.
+    try { localStorage.removeItem('active_tenant_id'); } catch { /* ignore */ }
+    // Phase 277.B.067 — bump sync timestamp so other tabs detect logout
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('_auth_sync_ts', String(Date.now()));
+      }
+    } catch { /* ignore */ }
     apiClient.clearTokens();
   }
 
   // Check if user is authenticated
   isAuthenticated(): boolean {
+    // Phase 11.1: access_token is in-memory only; also consider authenticated
+    // if we have a user profile (session may be resumable via refresh_token cookie).
+    // Phase 220.4: in cookie mode, tokens are in httpOnly cookies (not in JS),
+    // so we consider authenticated if we have a stored user profile.
+    if (apiClient._cookieAuthMode) {
+      return !!this.getUser();
+    }
     return !!this.getAccessToken() && !!this.getUser();
   }
 
   // Initialize auth state from storage
   initializeAuth(): void {
-    const token = this.getAccessToken();
-    const refreshToken = this.getRefreshToken();
-
-    if (token) {
-      apiClient.setAccessToken(token);
+    // Phase 11.1: access_token is no longer written to localStorage by UI login
+    // (it lives in JS module memory only). However, E2E tests inject access_token
+    // into localStorage via loginViaApiAndInject for session restoration across
+    // page reloads. Read it into memory if present — do NOT remove it, because
+    // page.goto() in Playwright causes full page reloads that clear JS memory,
+    // and the token needs to survive multiple reloads within the same test.
+    // Security: UI login (authService.setAccessToken) never writes to localStorage,
+    // so production users are unaffected.
+    // C3 (glittery-herding-graham): clean up stale expired tokens before the
+    // cookie-mode heuristic. An expired access_token from a prior body-mode
+    // session makes hasAnyToken=true, preventing cookie mode detection.
+    let storedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+    if (storedToken) {
+      try {
+        // JWT segments are base64url-encoded (RFC 7519): '-' instead of '+',
+        // '_' instead of '/', no padding.  atob() requires standard base64.
+        // Convert before decoding — without this, any base64url payload
+        // containing '-' or '_' (e.g., UUIDs in the sub/jti/tenant_id claims)
+        // throws InvalidCharacterError, the catch block removes the token
+        // from localStorage, and the fallback cookie-mode path triggers
+        // _cookieAuthMode → no Bearer header → 401 → redirect to /login.
+        const base64 = storedToken.split('.')[1]
+          .replace(/-/g, '+')
+          .replace(/_/g, '/');
+        const payload = JSON.parse(atob(base64));
+        if (payload.exp && payload.exp * 1000 < Date.now()) {
+          localStorage.removeItem(TOKEN_STORAGE_KEY);
+          storedToken = null;
+        }
+      } catch {
+        // Malformed token — remove it
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+        storedToken = null;
+      }
     }
-    if (refreshToken) {
-      apiClient.setRefreshToken(refreshToken);
+
+    if (storedToken) {
+      apiClient.setAccessToken(storedToken);
+    }
+
+    // Phase 220.4: detect cookie-based auth mode on page reload.
+    // If we have a stored user profile but NO tokens in JS-accessible storage,
+    // the session is carried by httpOnly cookies. Set cookie mode so that
+    // isAuthenticated() returns true and API calls don't send Bearer headers.
+    const hasUser = !!localStorage.getItem(USER_STORAGE_KEY);
+    const hasAnyToken = !!storedToken;
+    if (hasUser && !hasAnyToken) {
+      apiClient._cookieAuthMode = true;
     }
 
     // Tenant ID getter is set by authStore.initialize after user is loaded

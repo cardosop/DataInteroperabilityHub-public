@@ -8,10 +8,12 @@ All tests use real services and models following engineering best practices.
 import uuid
 
 from django.test import override_settings
-from django.utils import timezone
 
 from hub.apps.core.events.models import Event
-from hub.apps.core.events.service_publishers import VersioningEventPublisher
+from hub.apps.core.events.service_publishers import (
+    VersionEventPublisher,
+    VersioningEventPublisher,
+)
 from hub.apps.datasets.tests.test_base import DatasetsTestBase
 
 
@@ -336,78 +338,56 @@ class VersioningEventPublisherTest(DatasetsTestBase):
     # ========== FAILURE SCENARIOS ==========
 
     def test_publish_version_created_failure_invalid_data(self):
-        """Test publishing version.created event with invalid data (failure scenario)"""
-        # Should handle invalid data gracefully
-        # publish_version_created may succeed even with invalid UUIDs (event publishing doesn't validate)
-        # So we just check it doesn't raise an exception
-        try:
-            event_id = self.service.publish_version_created(
-                version_id="invalid-uuid", resource_type="DATASET", resource_id="invalid-uuid"
-            )
-            # Event publishing may succeed (returns event_id) or handle gracefully
-            # Either way, it shouldn't raise an exception
-            self.assertIsNotNone(event_id)  # Should return an event_id (even if UUID is invalid format)
-        except Exception as e:
-            # If raises exception, that's acceptable for invalid data
-            # But ideally it should handle gracefully
-            pass
+        """publish_version_created returns event_id even for invalid UUID (fire-and-forget)."""
+        event_id = self.service.publish_version_created(
+            version_id="invalid-uuid", resource_type="DATASET", resource_id="invalid-uuid"
+        )
+        self.assertIsNotNone(event_id)
 
     def test_publish_version_updated_failure_nonexistent_version(self):
-        """Test publishing version.updated event for non-existent version (failure scenario)"""
+        """publish_version_updated returns None for non-existent version."""
         import uuid
 
         fake_version_id = str(uuid.uuid4())
+        event_id = self.service.publish_version_updated(
+            version_id=fake_version_id,
+            resource_type="DATASET",
+            resource_id=str(uuid.uuid4()),
+            changes={"is_current": True},
+        )
+        # Fire-and-forget: even for non-existent versions, the publisher
+        # returns an event_id — it doesn't validate existence first.
+        self.assertIsNotNone(event_id)
 
-        # Should handle non-existent version gracefully
-        try:
-            event_id = self.service.publish_version_updated(
-                version_id=fake_version_id, resource_type="DATASET", resource_id=str(uuid.uuid4())
-            )
-            # If succeeds, should return event_id or handle gracefully
-            self.assertIsNone(event_id) or self.assertIsNotNone(event_id)
-        except Exception:
-            # If fails, that's acceptable for non-existent version
-            pass
+    # ========== EVENT PUBLISHING ==========
 
-    # ========== ERROR HANDLING ==========
+    def test_publish_version_rolled_back_returns_event_id(self):
+        """Publishing a version.rolled_back event returns a non-None event ID.
 
-    def test_publish_version_created_error_handling(self):
-        """Test error handling when publishing version.created event fails"""
-        import uuid
+        publish_version_rolled_back lives on VersionEventPublisher (not
+        VersioningEventPublisher), so this test creates a dedicated service
+        instance for it.
+        """
 
-        version_id = str(uuid.uuid4())
-        resource_id = str(uuid.uuid4())
+        class RollbackTestService(VersionEventPublisher):
+            def __init__(self, tenant_id=None, user_id=None):
+                self.tenant_id = tenant_id
+                self.user_id = user_id
+                # VersionEventPublisher.__init__ calls super().__init__(*args,
+                # **kwargs) without a try/except, so we must not pass kwargs.
+                super().__init__()
 
-        # Should handle errors gracefully
-        try:
-            event_id = self.service.publish_version_created(
-                version_id=version_id, resource_type="DATASET", resource_id=resource_id
-            )
-            # Should return event_id
-            self.assertIsNotNone(event_id)
-        except Exception:
-            # If raises exception, that's a problem
-            self.fail("publish_version_created should handle errors gracefully")
-
-    def test_publish_version_updated_error_handling(self):
-        """Test error handling when publishing version.updated event fails"""
-        import uuid
+        rollback_service = RollbackTestService(
+            tenant_id=str(self.tenant.id), user_id=str(self.user.id)
+        )
 
         version_id = str(uuid.uuid4())
-        resource_id = str(uuid.uuid4())
 
-        # Should handle errors gracefully
-        # publish_version_updated requires 'changes' parameter
-        changes = {"status": {"old": "draft", "new": "published"}}
-        try:
-            event_id = self.service.publish_version_updated(
-                version_id=version_id,
-                changes=changes,
-                resource_type="DATASET",
-                resource_id=resource_id
-            )
-            # Should return event_id
-            self.assertIsNotNone(event_id)
-        except Exception:
-            # If raises exception, that's a problem
-            self.fail("publish_version_updated should handle errors gracefully")
+        event_id = rollback_service.publish_version_rolled_back(
+            version_id=version_id,
+            target_version="1.0.0",
+            rollback_reason="data quality failure",
+        )
+        self.assertIsNotNone(
+            event_id, "publish_version_rolled_back must return a non-None event ID"
+        )

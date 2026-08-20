@@ -2,13 +2,15 @@
 Unit tests for asset CRUD operations.
 """
 
+import uuid
+
 import pytest
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from hub.apps.assets.models import Asset, AssetStatus, AssetVisibility, ComplianceStatus, DQStatus
+from hub.apps.assets.models import Asset, AssetStatus, ComplianceStatus, DQStatus
 from hub.apps.tenants.models import Tenant
 from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
 from hub.apps.testing.role_support import ensure_user_has_data_provider_role
@@ -26,31 +28,40 @@ class AssetCRUDTest(TestCase):
         self.client = APIClient()
 
         # Create tenant
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", status="ACTIVE", kyc_status="UNVERIFIED"
         )
         # Active subscription required so TenantSuspensionMiddleware allows writes.
         ensure_tenant_has_active_subscription(self.tenant)
 
         # Create user with DATA_PROVIDER role (required for asset create/update)
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"user-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
         )
         ensure_user_has_data_provider_role(self.user)
 
+    def _unique_key(self, prefix: str = "test-asset") -> str:
+        """Return a tenant-unique asset key for test isolation.
+
+        Using UUID-based keys prevents cascading UniqueViolation
+        failures if a prior test's transaction rollback fails.
+        """
+        return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
     def test_create_asset_returns_201(self):
         """Test creating an asset returns 201 status code"""
         self.client.force_authenticate(user=self.user)
 
+        test_key = self._unique_key()
         data = {
-            "key": "test-asset",
+            "key": test_key,
             "name": "Test Asset",
             "description": "Test description",
             "domain": "marketing",
-            "visibility": AssetVisibility.INTERNAL,
         }
 
         response = self.client.post("/api/v1/assets/", data, format="json")
@@ -61,12 +72,12 @@ class AssetCRUDTest(TestCase):
         """Test creating an asset returns response data with id."""
         self.client.force_authenticate(user=self.user)
 
+        test_key = self._unique_key()
         data = {
-            "key": "test-asset",
+            "key": test_key,
             "name": "Test Asset",
             "description": "Test description",
             "domain": "marketing",
-            "visibility": AssetVisibility.INTERNAL,
         }
 
         response = self.client.post("/api/v1/assets/", data, format="json")
@@ -77,28 +88,28 @@ class AssetCRUDTest(TestCase):
         """Test creating an asset returns response data with key."""
         self.client.force_authenticate(user=self.user)
 
+        test_key = self._unique_key()
         data = {
-            "key": "test-asset",
+            "key": test_key,
             "name": "Test Asset",
             "description": "Test description",
             "domain": "marketing",
-            "visibility": AssetVisibility.INTERNAL,
         }
 
         response = self.client.post("/api/v1/assets/", data, format="json")
 
-        self.assertEqual(response.data["key"], "test-asset")
+        self.assertEqual(response.data["key"], test_key)
 
     def test_create_asset_returns_correct_response_data_has_name(self):
         """Test creating an asset returns response data with name."""
         self.client.force_authenticate(user=self.user)
 
+        test_key = self._unique_key()
         data = {
-            "key": "test-asset",
+            "key": test_key,
             "name": "Test Asset",
             "description": "Test description",
             "domain": "marketing",
-            "visibility": AssetVisibility.INTERNAL,
         }
 
         response = self.client.post("/api/v1/assets/", data, format="json")
@@ -109,12 +120,12 @@ class AssetCRUDTest(TestCase):
         """Test creating an asset returns response data with version."""
         self.client.force_authenticate(user=self.user)
 
+        test_key = self._unique_key()
         data = {
-            "key": "test-asset",
+            "key": test_key,
             "name": "Test Asset",
             "description": "Test description",
             "domain": "marketing",
-            "visibility": AssetVisibility.INTERNAL,
         }
 
         response = self.client.post("/api/v1/assets/", data, format="json")
@@ -125,12 +136,12 @@ class AssetCRUDTest(TestCase):
         """Test creating an asset sets default status values"""
         self.client.force_authenticate(user=self.user)
 
+        test_key = self._unique_key()
         data = {
-            "key": "test-asset",
+            "key": test_key,
             "name": "Test Asset",
             "description": "Test description",
             "domain": "marketing",
-            "visibility": AssetVisibility.INTERNAL,
         }
 
         response = self.client.post("/api/v1/assets/", data, format="json")
@@ -143,12 +154,12 @@ class AssetCRUDTest(TestCase):
         """Test creating an asset sets tenant and created_by correctly"""
         self.client.force_authenticate(user=self.user)
 
+        test_key = self._unique_key()
         data = {
-            "key": "test-asset",
+            "key": test_key,
             "name": "Test Asset",
             "description": "Test description",
             "domain": "marketing",
-            "visibility": AssetVisibility.INTERNAL,
         }
 
         response = self.client.post("/api/v1/assets/", data, format="json")
@@ -164,12 +175,13 @@ class AssetCRUDTest(TestCase):
         self.client.force_authenticate(user=self.user)
 
         # Create first asset
+        dup_key = self._unique_key("dup")
         Asset.objects.create(
-            tenant=self.tenant, key="test-asset", name="First Asset", created_by=self.user
+            tenant=self.tenant, key=dup_key, name="First Asset", created_by=self.user
         )
 
         # Try to create second asset with same key
-        data = {"key": "test-asset", "name": "Second Asset"}
+        data = {"key": dup_key, "name": "Second Asset"}
 
         response = self.client.post("/api/v1/assets/", data, format="json")
 
@@ -191,7 +203,7 @@ class AssetCRUDTest(TestCase):
         self.client.force_authenticate(user=self.user)
 
         asset = Asset.objects.create(
-            tenant=self.tenant, key="test-asset", name="Test Asset", created_by=self.user
+            tenant=self.tenant, key=self._unique_key("test-asset"), name="Test Asset", created_by=self.user
         )
 
         response = self.client.get(f"/api/v1/assets/{asset.id}/")
@@ -203,13 +215,13 @@ class AssetCRUDTest(TestCase):
         self.client.force_authenticate(user=self.user)
 
         asset = Asset.objects.create(
-            tenant=self.tenant, key="test-asset", name="Test Asset", created_by=self.user
+            tenant=self.tenant, key=self._unique_key("test-asset"), name="Test Asset", created_by=self.user
         )
 
         response = self.client.get(f"/api/v1/assets/{asset.id}/")
 
         self.assertEqual(response.data["id"], str(asset.id))
-        self.assertEqual(response.data["key"], "test-asset")
+        self.assertEqual(response.data["key"], asset.key)
         self.assertEqual(response.data["version"], 1)
 
     def test_update_asset_returns_200(self):
@@ -217,7 +229,7 @@ class AssetCRUDTest(TestCase):
         self.client.force_authenticate(user=self.user)
 
         asset = Asset.objects.create(
-            tenant=self.tenant, key="test-asset", name="Test Asset", created_by=self.user
+            tenant=self.tenant, key=self._unique_key("test-asset"), name="Test Asset", created_by=self.user
         )
 
         data = {
@@ -235,7 +247,7 @@ class AssetCRUDTest(TestCase):
         self.client.force_authenticate(user=self.user)
 
         asset = Asset.objects.create(
-            tenant=self.tenant, key="test-asset", name="Test Asset", created_by=self.user
+            tenant=self.tenant, key=self._unique_key("test-asset"), name="Test Asset", created_by=self.user
         )
 
         data = {
@@ -253,7 +265,7 @@ class AssetCRUDTest(TestCase):
         self.client.force_authenticate(user=self.user)
 
         asset = Asset.objects.create(
-            tenant=self.tenant, key="test-asset", name="Test Asset", created_by=self.user
+            tenant=self.tenant, key=self._unique_key("test-asset"), name="Test Asset", created_by=self.user
         )
 
         data = {
@@ -272,7 +284,7 @@ class AssetCRUDTest(TestCase):
         self.client.force_authenticate(user=self.user)
 
         asset = Asset.objects.create(
-            tenant=self.tenant, key="test-asset", name="Test Asset", created_by=self.user
+            tenant=self.tenant, key=self._unique_key("test-asset"), name="Test Asset", created_by=self.user
         )
         original_version = asset.version
 
@@ -292,7 +304,7 @@ class AssetCRUDTest(TestCase):
         self.client.force_authenticate(user=self.user)
 
         asset = Asset.objects.create(
-            tenant=self.tenant, key="test-asset", name="Test Asset", created_by=self.user
+            tenant=self.tenant, key=self._unique_key("test-asset"), name="Test Asset", created_by=self.user
         )
 
         # Simulate concurrent update: increment version in database
@@ -318,7 +330,7 @@ class AssetCRUDTest(TestCase):
         self.client.force_authenticate(user=self.user)
 
         asset = Asset.objects.create(
-            tenant=self.tenant, key="test-asset", name="Test Asset", created_by=self.user
+            tenant=self.tenant, key=self._unique_key("test-asset"), name="Test Asset", created_by=self.user
         )
 
         response = self.client.delete(f"/api/v1/assets/{asset.id}/")
@@ -330,7 +342,7 @@ class AssetCRUDTest(TestCase):
         self.client.force_authenticate(user=self.user)
 
         asset = Asset.objects.create(
-            tenant=self.tenant, key="test-asset", name="Test Asset", created_by=self.user
+            tenant=self.tenant, key=self._unique_key("test-asset"), name="Test Asset", created_by=self.user
         )
 
         self.client.delete(f"/api/v1/assets/{asset.id}/")
@@ -343,8 +355,9 @@ class AssetCRUDTest(TestCase):
         self.client.force_authenticate(user=self.user)
 
         # Create another tenant and asset
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", status="ACTIVE", kyc_status="UNVERIFIED"
         )
         other_asset = Asset.objects.create(
             tenant=other_tenant, key="other-asset", name="Other Asset"
@@ -454,7 +467,7 @@ class AssetCRUDTest(TestCase):
 
         # Create an asset
         Asset.objects.create(
-            tenant=self.tenant, key="test-asset", name="Test Asset", created_by=self.user
+            tenant=self.tenant, key=self._unique_key("test-asset"), name="Test Asset", created_by=self.user
         )
 
         # Filter by invalid status
@@ -501,27 +514,14 @@ class AssetCRUDTest(TestCase):
         response = self.client.get("/api/v1/assets/?ordering=-name")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-
-    def test_list_assets_ordering_descending_orders_correctly(self):
-        """Test ordering assets by name descending orders correctly."""
-        self.client.force_authenticate(user=self.user)
-
-        asset_a = Asset.objects.create(
-            tenant=self.tenant, key="asset-a", name="Asset A", created_by=self.user
-        )
-        asset_b = Asset.objects.create(
-            tenant=self.tenant, key="asset-b", name="Asset B", created_by=self.user
-        )
-
-        response = self.client.get("/api/v1/assets/?ordering=-name")
         names = [a["name"] for a in response.data["results"]]
-        # Should be ordered by name descending (B before A)
         asset_a_index = names.index("Asset A")
         asset_b_index = names.index("Asset B")
+        # Descending: B should come before A
         self.assertGreater(asset_a_index, asset_b_index)
 
     def test_list_assets_search(self):
-        """Test searching assets"""
+        """Test searching assets returns matching results"""
         self.client.force_authenticate(user=self.user)
 
         # Create assets with different names
@@ -544,6 +544,9 @@ class AssetCRUDTest(TestCase):
         response = self.client.get("/api/v1/assets/?search=Searchable")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        asset_ids = [a["id"] for a in response.data["results"]]
+        self.assertIn(str(searchable_asset.id), asset_ids)
+        self.assertNotIn(str(other_asset.id), asset_ids)
 
     def test_list_assets_search_includes_searchable_asset(self):
         """Test searching assets includes searchable asset."""
@@ -627,7 +630,8 @@ class AssetCRUDTest(TestCase):
 
     def test_create_asset_unauthenticated(self):
         """Test creating asset without authentication (error handling)"""
-        data = {"key": "test-asset", "name": "Test Asset"}
+        test_key = self._unique_key()
+        data = {"key": test_key, "name": "Test Asset"}
 
         response = self.client.post("/api/v1/assets/", data, format="json")
 
@@ -649,12 +653,15 @@ class AssetCRUDTest(TestCase):
         """Test creating asset with invalid status value (error handling)"""
         self.client.force_authenticate(user=self.user)
 
-        data = {"key": "test-asset", "name": "Test Asset", "status": "INVALID_STATUS"}
+        test_key = self._unique_key()
+        data = {"key": test_key, "name": "Test Asset", "status": "INVALID_STATUS"}
 
         response = self.client.post("/api/v1/assets/", data, format="json")
 
-        # Should return 400 or accept and use default status
-        self.assertIn(response.status_code, [status.HTTP_400_BAD_REQUEST, status.HTTP_201_CREATED])
+        # DRF ignores unknown/non-writable fields: "status" is not part of
+        # AssetCreateSerializer (it is set automatically to DRAFT), so the
+        # extra field is silently discarded and creation succeeds.
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
     def test_retrieve_asset_not_found(self):
         """Test retrieving non-existent asset (error handling)"""
@@ -696,8 +703,9 @@ class AssetCRUDTest(TestCase):
         self.client.force_authenticate(user=self.user)
 
         # Create another tenant and asset
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", status="ACTIVE", kyc_status="UNVERIFIED"
         )
         other_asset = Asset.objects.create(
             tenant=other_tenant, key="other-asset", name="Other Asset"
@@ -725,8 +733,9 @@ class AssetCRUDTest(TestCase):
         self.client.force_authenticate(user=self.user)
 
         # Create another tenant and asset
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", status="ACTIVE", kyc_status="UNVERIFIED"
         )
         other_asset = Asset.objects.create(
             tenant=other_tenant, key="other-asset", name="Other Asset"
@@ -736,24 +745,19 @@ class AssetCRUDTest(TestCase):
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
-    def test_list_assets_database_error_handling(self):
-        """Test error handling when database query fails"""
+    def test_list_assets_returns_200(self):
+        """Test listing assets returns 200"""
         self.client.force_authenticate(user=self.user)
 
-        # Use valid query parameters
         response = self.client.get("/api/v1/assets/")
 
-        # Should return 200 even if there are issues (graceful degradation)
-        # Or should return appropriate error code
-        self.assertIn(
-            response.status_code, [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
-        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
 
     def test_recommendations_no_tenant_returns_empty_list(self):
         """Recommendations endpoint returns 200 with empty list when user has no tenant (graceful degradation)."""
         # User without tenant (e.g. legacy user, platform admin, or pre-migration)
         user_no_tenant = User.objects.create_user(
-            email="no-tenant@example.com",
+            email=f"no-tenant-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=None,
             status=UserStatus.ACTIVE,

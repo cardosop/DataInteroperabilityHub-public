@@ -12,7 +12,7 @@ Tests ensure that $ref resolution works correctly for all modes with comprehensi
 import json
 import tempfile
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 from django.test import TestCase
 
@@ -20,7 +20,6 @@ from hub.apps.contracts.config.odps_refs_config import ODPSRefsConfig
 from hub.apps.contracts.odps_errors import ODPSRefResolutionError
 from hub.apps.contracts.ref_resolver import (
     ExternalRefHandling,
-    RefMode,
     RefResolver,
 )
 
@@ -132,7 +131,7 @@ class RefResolverIntegrationTestBase(TestCase):
         )
 
     def _assert_resolved_value(
-        self, resolved: Dict[str, Any], expected_keys: list, description: str = ""
+        self, resolved: dict[str, Any], expected_keys: list, description: str = ""
     ):
         """Assert that resolved value has expected structure."""
         desc_suffix = f": {description}" if description else ""
@@ -278,7 +277,11 @@ class RefResolverExternalRefIntegrationTest(RefResolverIntegrationTestBase):
             "url_allowlist": [self.test_base_url],
             "url_denylist": [],
         }
-        resolver = RefResolver(config=config, enable_caching=False)
+        resolver = RefResolver(
+            config=config,
+            enable_caching=False,
+            tenant_id="system",
+        )
 
         # Test that URL not in allowlist is rejected
         with self.assertRaises(ODPSRefResolutionError) as cm:
@@ -299,7 +302,11 @@ class RefResolverExternalRefIntegrationTest(RefResolverIntegrationTestBase):
             "url_allowlist": [],  # Empty allowlist means all allowed (unless in denylist)
             "url_denylist": ["https://blocked.com"],
         }
-        resolver = RefResolver(config=config, enable_caching=False)
+        resolver = RefResolver(
+            config=config,
+            enable_caching=False,
+            tenant_id="system",
+        )
 
         # Test that URL in denylist is rejected
         with self.assertRaises(ODPSRefResolutionError) as cm:
@@ -319,25 +326,45 @@ class RefResolverExternalRefIntegrationTest(RefResolverIntegrationTestBase):
             "url_allowlist": [],  # Allow all for this test
             "url_denylist": [],
         }
-        resolver = RefResolver(config=config, enable_caching=False)
+        resolver = RefResolver(
+            config=config,
+            enable_caching=False,
+            tenant_id="system",
+        )
 
         # Test invalid URL format
         with self.assertRaises(ODPSRefResolutionError):
             resolver.resolve_external("not-a-valid-url")
 
     def test_resolve_external_nonexistent_url(self):
-        """Test that nonexistent external URL raises error."""
+        """Nonexistent URL raises ODPSRefResolutionError via MockTransport 404.
+
+        Uses MockTransport rather than real DNS to avoid network-dependency
+        flakes. The mock returns a 404, which the resolver translates to
+        ODPSRefResolutionError.
+        """
+        import httpx
+
         config = ODPSRefsConfig()
         config._config_data = {
             "allowed_base_dirs": [],
-            "url_allowlist": [],  # Allow all for this test
+            "url_allowlist": ["https://example.com"],
             "url_denylist": [],
         }
-        resolver = RefResolver(config=config, enable_caching=False, timeout_per_ref=2)
 
-        # Test URL that doesn't exist (should timeout or fail)
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(404, text="Not Found", request=request)
+
+        transport = httpx.MockTransport(handler)
+        resolver = RefResolver(
+            config=config,
+            enable_caching=False,
+            httpx_transport=transport,
+            tenant_id="system",
+        )
+
         with self.assertRaises(ODPSRefResolutionError):
-            resolver.resolve_external("https://nonexistent-domain-12345.com/schema.json")
+            resolver.resolve_external("https://example.com/nonexistent.json")
 
 
 class RefResolverRecursiveRefIntegrationTest(RefResolverIntegrationTestBase):
@@ -382,7 +409,7 @@ class RefResolverRecursiveRefIntegrationTest(RefResolverIntegrationTestBase):
             },
         }
 
-        original, resolved = self.resolver.resolve_all_refs(document)
+        _original, resolved = self.resolver.resolve_all_refs(document)
 
         # All refs should be resolved
         self.assertNotIn("$ref", resolved["product"]["owner"])
@@ -401,7 +428,7 @@ class RefResolverRecursiveRefIntegrationTest(RefResolverIntegrationTestBase):
         # Create a document that references local files
         document = {"product": {"schema": {"$ref": "./schemas/user.json"}}}
 
-        original, resolved = self.resolver.resolve_all_refs(document)
+        _original, resolved = self.resolver.resolve_all_refs(document)
 
         # Local ref should be resolved
         self.assertNotIn("$ref", resolved["product"]["schema"])
@@ -426,7 +453,7 @@ class RefResolverRecursiveRefIntegrationTest(RefResolverIntegrationTestBase):
             },
         }
 
-        original, resolved = self.resolver.resolve_all_refs(document)
+        _original, resolved = self.resolver.resolve_all_refs(document)
 
         # All refs should be resolved
         self.assertNotIn("$ref", resolved["product"]["owner"])
@@ -456,7 +483,7 @@ class RefResolverRecursiveRefIntegrationTest(RefResolverIntegrationTestBase):
 
         document = {"product": {"schema": {"$ref": "./schemas/a.json"}}}
 
-        original, resolved = self.resolver.resolve_all_refs(document)
+        _original, resolved = self.resolver.resolve_all_refs(document)
 
         # All refs in chain should be resolved
         self.assertNotIn("$ref", resolved["product"]["schema"])
@@ -502,7 +529,7 @@ class RefResolverRecursiveRefIntegrationTest(RefResolverIntegrationTestBase):
             },
         }
 
-        original, resolved = self.resolver.resolve_all_refs(document)
+        _original, resolved = self.resolver.resolve_all_refs(document)
 
         # Refs in array should be resolved
         self.assertNotIn("$ref", resolved["product"]["schemas"][0])
@@ -567,7 +594,7 @@ class RefResolverIntegrationScenariosTest(RefResolverIntegrationTestBase):
             },
         }
 
-        original, resolved = self.resolver.resolve_all_refs(document)
+        _original, resolved = self.resolver.resolve_all_refs(document)
 
         # All refs should be resolved
         self.assertNotIn("$ref", resolved["product"]["owner"])
@@ -606,7 +633,7 @@ class RefResolverIntegrationScenariosTest(RefResolverIntegrationTestBase):
         resolver = RefResolver(config=config, enable_caching=False)
 
         # Test REMOVE mode - external refs should be removed, internal refs should work
-        original, resolved = resolver.resolve_all_refs(
+        _original, resolved = resolver.resolve_all_refs(
             document, external_ref_handling=ExternalRefHandling.REMOVE
         )
         # The external $ref key should be removed
@@ -634,7 +661,7 @@ class RefResolverIntegrationScenariosTest(RefResolverIntegrationTestBase):
             },
         }
 
-        original, resolved = self.resolver.resolve_all_refs(document)
+        _original, resolved = self.resolver.resolve_all_refs(document)
 
         # Nested refs should be resolved
         self.assertNotIn("$ref", resolved["product"]["dataQuality"])

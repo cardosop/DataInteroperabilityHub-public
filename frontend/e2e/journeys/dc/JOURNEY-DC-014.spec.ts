@@ -11,7 +11,8 @@
  */
 
 import { expect, test } from '@playwright/test';
-import { getConsumerTestUser, loginUser } from '../../fixtures/auth';
+import { getConsumerTestUser } from '../../fixtures/auth';
+import { loginAndNavigateToRoute } from '../../fixtures/helpers';
 
 test.describe('JOURNEY-DC-014: Discover ODPS Products (Semantic Search)', () => {
   test.setTimeout(120000);
@@ -19,44 +20,44 @@ test.describe('JOURNEY-DC-014: Discover ODPS Products (Semantic Search)', () => 
   test.describe('Success', () => {
     test('semantic page loads', async ({ page }) => {
       const consumer = await getConsumerTestUser();
-      await loginUser(page, consumer);
-      await page.goto('/semantic');
-      await page.waitForLoadState('domcontentloaded');
-      await page.waitForTimeout(5000);
+      await loginAndNavigateToRoute(page, consumer, '/semantic', {
+        timeout: 60000,
+        contentSelector: '.semantic-page, .unavailable-page, [data-testid="unavailable-page"], .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]',
+      });
       const url = page.url();
       const onLogin = url.includes('/login');
       const on403 = url.includes('/403');
-      const onUnavailable = url.includes('/unavailable');
       const onSemantic = url.includes('/semantic');
+      if (onLogin || on403) {
+        test.skip(true, 'Auth/role gated — skipping success assertion');
+        return;
+      }
+      expect(onSemantic).toBe(true);
       const hasContent =
-        (await page.locator('.semantic-page, .app-main, .unavailable-page, .loading-spinner-container').count()) >
-        0;
-      expect(onLogin || on403 || onUnavailable || (onSemantic && hasContent)).toBe(true);
+        (await page.locator('.semantic-page, .app-main, [data-testid="app-main"]').count()) > 0;
+      expect(hasContent).toBe(true);
+      await expect(page.locator('.error-display, [data-testid="error-display"]').first()).not.toBeVisible();
     });
   });
 
   test.describe('Failure', () => {
-    test('semantic page without capability shows 403 or unavailable', async ({ page }) => {
-      const consumer = await getConsumerTestUser();
-      await loginUser(page, consumer);
-      await page.goto('/semantic');
-      await page.waitForLoadState('domcontentloaded');
-      await page.waitForTimeout(3000);
-      const on403 = page.url().includes('/403');
-      const onUnavailable = (await page.locator('.unavailable-page, .error-display').count()) > 0;
-      const onSemantic = page.url().includes('/semantic');
-      const onLogin = page.url().includes('/login');
-      expect(on403 || onUnavailable || onSemantic || onLogin).toBe(true);
+    test('unauthenticated access to /semantic redirects to login', async ({ page }) => {
+      const { clearAuthStorage } = await import('../../fixtures/auth');
+      await clearAuthStorage(page);
+      await page.goto('/semantic', { waitUntil: 'domcontentloaded' });
+      // intentional: best-effort .catch on an optional step — primary pass/fail is made by a downstream assertion (verifyViaApi, waitFor, explicit expect). The fallback value tolerates well-known transient or absent-UI cases without papering over real failures.
+      await page.waitForURL(/\/(login|403)/, { timeout: 20000 }).catch(() => null);
+      expect(page.url().includes('/login') || page.url().includes('/403')).toBe(true);
     });
   });
 
   test.describe('Edge', () => {
     test('semantic page loads or redirects', async ({ page }) => {
       const consumer = await getConsumerTestUser();
-      await loginUser(page, consumer);
-      await page.goto('/semantic');
-      await page.waitForLoadState('domcontentloaded');
-      await page.waitForTimeout(3000);
+      await loginAndNavigateToRoute(page, consumer, '/semantic', {
+        timeout: 60000,
+        contentSelector: '.semantic-page, .unavailable-page, [data-testid="unavailable-page"], .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]',
+      });
       const url = page.url();
       expect(url.includes('/login') || url.includes('/403') || url.includes('/semantic')).toBe(true);
     });

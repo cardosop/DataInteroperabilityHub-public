@@ -1,216 +1,224 @@
 /**
- * Contract Lineage Visualization
+ * Contract Lineage Visualization — Phase 37 (35.2)
+ *
  * Renders lineage graph from GET /api/v1/contracts/{id}/lineage/visualization/
- * Aligned with mesh TopologyVisualization (nodes + links, circular layout).
- * No stub data; uses real API only.
+ * using React Flow + dagre auto-layout.  Replaces the original SVG-based
+ * circular layout.
  */
 
-import { useEffect, useRef, useState } from 'react';
-import { useContractLineageVisualization } from '../../contracts/hooks/useContracts';
-import { LoadingSpinner } from '../../../shared/components/LoadingSpinner';
-import { ErrorDisplay } from '../../../shared/components/ErrorDisplay';
-import type { ContractLineageNode, ContractLineageLink } from '../../../shared/types/lineage';
-import './ContractLineageVisualization.css';
+import { useState, useCallback, useMemo } from 'react';
+import { MarkerType, type Node, type Edge } from '@xyflow/react';
+import {
+  useContractLineageVisualization,
+  useContractLineageDiff,
+} from '../../contracts/hooks/useContracts';
+import { EmptyState } from '../../../shared/components/EmptyState';
+import { GraphCanvas } from '../../../shared/components/GraphCanvas';
+import { useDagreLayout } from '../../../shared/hooks/useDagreLayout';
+import { ContractNode } from './nodes/ContractNode';
+import { LineageTimeTravelControls } from './LineageTimeTravelControls';
+import { LineageDiffView } from './LineageDiffView';
+import styles from './ContractLineageVisualization.module.css';
 
-interface NodePosition {
-  x: number;
-  y: number;
-}
+const nodeTypes = { contractNode: ContractNode };
 
 interface ContractLineageVisualizationProps {
   contractId: string;
   maxDepth?: number;
+  /**
+   * Phase 228 F5 (228.F5.15) — pre-fetched version list. When omitted
+   * the time-travel controls render with no version dropdown (the
+   * date picker still works). Consumers wire this through their own
+   * version-history hook.
+   */
+  availableVersions?: Array<{ version: number; label?: string }>;
 }
 
-export function ContractLineageVisualization({ contractId, maxDepth = 10 }: ContractLineageVisualizationProps) {
-  const { data: lineage, isLoading, error, refetch } = useContractLineageVisualization(contractId, {
-    format: 'json',
-    max_depth: maxDepth,
+export function ContractLineageVisualization({
+  contractId,
+  maxDepth = 10,
+  availableVersions = [],
+}: ContractLineageVisualizationProps) {
+  const [localMaxDepth, setLocalMaxDepth] = useState(maxDepth);
+  // Phase 228 F5 (228.F5.15) — point-in-time anchor.
+  const [asOf, setAsOf] = useState<string | null>(null);
+  const [version, setVersion] = useState<number | null>(null);
+  // Phase 228 F5 (228.F5.13 + GAP-A5) — diff mode. When ON, the
+  // visualization area swaps from the graph canvas to the
+  // LineageDiffView, which renders {added/removed/changed/unchanged}
+  // between the time-travel anchor and now.
+  const [diffMode, setDiffMode] = useState(false);
+
+  const { data: lineage, isLoading, error, refetch } = useContractLineageVisualization(
+    contractId,
+    {
+      format: 'json',
+      max_depth: localMaxDepth,
+      ...(asOf ? { as_of: asOf } : {}),
+      ...(version != null ? { version } : {}),
+    },
+  );
+
+  // Phase 228 F5 (228.F5.13 + 228.F5.14) — when diff mode is ON and an
+  // anchor is selected, fetch the diff between the anchor and now.
+  const diffQuery = useContractLineageDiff(diffMode ? contractId : null, {
+    ...(asOf ? { from: asOf } : {}),
+    ...(version != null ? { from_version: version } : {}),
   });
-  const svgRef = useRef<SVGSVGElement>(null);
-  const [nodePositions, setNodePositions] = useState<Map<string, NodePosition>>(new Map());
-  const [selectedNode, setSelectedNode] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!lineage?.nodes.length || !svgRef.current) return;
+  const handleDepthChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      setLocalMaxDepth(Number(e.target.value));
+    },
+    [],
+  );
 
-    const svg = svgRef.current;
-    const width = svg.clientWidth || 1000;
-    const height = svg.clientHeight || 600;
-    const centerX = width / 2;
-    const centerY = height / 2;
-    const radius = Math.min(width, height) * 0.35;
+  // Transform API → React Flow format
+  const rfNodes: Node[] = useMemo(
+    () =>
+      (lineage?.nodes ?? []).map((n) => ({
+        id: n.id,
+        type: 'contractNode',
+        data: {
+          type: n.type,
+          name: n.name ?? n.label ?? n.id,
+          id: n.id,
+          contract_id: n.contract_id,
+        },
+        position: { x: 0, y: 0 },
+      })),
+    [lineage?.nodes],
+  );
 
-    const positions = new Map<string, NodePosition>();
-    const nodes = lineage.nodes;
-    const angleStep = nodes.length > 0 ? (2 * Math.PI) / nodes.length : 0;
+  const rfEdges: Edge[] = useMemo(
+    () =>
+      (lineage?.links ?? []).map((l) => ({
+        id: `${l.source}-${l.target}`,
+        source: l.source,
+        target: l.target,
+        markerEnd: { type: MarkerType.ArrowClosed },
+      })),
+    [lineage?.links],
+  );
 
-    nodes.forEach((node, index) => {
-      const angle = index * angleStep - Math.PI / 2;
-      const x = centerX + radius * Math.cos(angle);
-      const y = centerY + radius * Math.sin(angle);
-      positions.set(node.id, { x, y });
-    });
+  // Auto-layout via dagre
+  const layoutedNodes = useDagreLayout(rfNodes, rfEdges, {
+    direction: 'LR',
+    nodeWidth: 160,
+    nodeHeight: 70,
+  });
 
-    setNodePositions(positions);
-  }, [lineage]);
-
-  if (isLoading) {
-    return <LoadingSpinner message="Loading lineage..." />;
-  }
-
-  if (error || !lineage) {
-    return (
-      <ErrorDisplay
-        error={error ?? new Error('Failed to load lineage')}
-        title="Failed to load lineage"
-        onRetry={() => refetch()}
-      />
-    );
-  }
-
-  const renderLink = (link: ContractLineageLink) => {
-    const sourcePos = nodePositions.get(link.source);
-    const targetPos = nodePositions.get(link.target);
-    if (!sourcePos || !targetPos) return null;
-
-    return (
-      <line
-        key={`${link.source}-${link.target}`}
-        x1={sourcePos.x}
-        y1={sourcePos.y}
-        x2={targetPos.x}
-        y2={targetPos.y}
-        stroke="#999"
-        strokeWidth={2}
-        strokeOpacity={0.5}
-        markerEnd="url(#lineage-arrowhead)"
-      />
-    );
-  };
-
-  const nodeColor = (type: string) => {
-    switch (type) {
-      case 'contract':
-        return '#2196f3';
-      case 'model':
-        return '#4caf50';
-      case 'field':
-        return '#ff9800';
-      default:
-        return '#9e9e9e';
-    }
-  };
-
-  const renderNode = (node: ContractLineageNode) => {
-    const pos = nodePositions.get(node.id);
-    if (!pos) return null;
-
-    const isSelected = selectedNode === node.id;
-    const fill = nodeColor(node.type);
-    const label = node.label ?? node.name ?? node.id;
-
-    return (
-      <g key={node.id}>
-        <circle
-          cx={pos.x}
-          cy={pos.y}
-          r={isSelected ? 22 : 18}
-          fill={fill}
-          stroke={isSelected ? '#1565c0' : '#333'}
-          strokeWidth={isSelected ? 3 : 2}
-          onClick={() => setSelectedNode(isSelected ? null : node.id)}
-          style={{ cursor: 'pointer' }}
-        />
-        <text
-          x={pos.x}
-          y={pos.y + 32}
-          textAnchor="middle"
-          fontSize="11"
-          fill="#333"
-          fontWeight={isSelected ? 'bold' : 'normal'}
-        >
-          {label}
-        </text>
-        <text
-          x={pos.x}
-          y={pos.y + 46}
-          textAnchor="middle"
-          fontSize="9"
-          fill="#666"
-        >
-          {node.type}
-        </text>
-      </g>
-    );
-  };
+  // Phase 227 Wave 1 (227.L5.7) — two-tier empty state.
+  //
+  // Tier 1 (``nodes.length <= 1``): the contract itself has no models
+  // or fields declared — i.e. structureless. Surface a Schema-editor
+  // deep-link so the user can fix it directly.
+  // Tier 2 (``nodes.length > 1 && links.length === 0``): the contract
+  // is structural but has no lineage edges. Existing copy stays.
+  const isStructureless =
+    lineage && !isLoading && !error && lineage.nodes.length <= 1;
+  const showNoRelationshipsHint =
+    lineage &&
+    !isLoading &&
+    !error &&
+    lineage.links.length === 0 &&
+    lineage.nodes.length > 1;
 
   return (
-    <div className="contract-lineage-visualization">
-      <div className="lineage-header">
-        <h3>Lineage</h3>
-        <div className="lineage-summary">
-          <span>{lineage.nodes.length} nodes</span>
-          <span>{lineage.links.length} links</span>
-        </div>
-      </div>
+    <div className={styles.wrapper}>
+      {/* Phase 228 F5 (228.F5.15) — time-travel controls above graph. */}
+      <LineageTimeTravelControls
+        asOf={asOf}
+        version={version}
+        availableVersions={availableVersions}
+        onApply={({ asOf: nextAsOf, version: nextVersion }) => {
+          setAsOf(nextAsOf);
+          setVersion(nextVersion);
+        }}
+        onReset={() => {
+          setAsOf(null);
+          setVersion(null);
+          setDiffMode(false);
+        }}
+      />
 
-      <div className="lineage-canvas">
-        <svg ref={svgRef} width="100%" height="600" viewBox="0 0 1000 600">
-          <defs>
-            <marker
-              id="lineage-arrowhead"
-              markerWidth="10"
-              markerHeight="10"
-              refX="9"
-              refY="3"
-              orient="auto"
-            >
-              <polygon points="0 0, 10 3, 0 6" fill="#999" />
-            </marker>
-          </defs>
-          {lineage.links.map(renderLink)}
-          {lineage.nodes.map(renderNode)}
-        </svg>
-      </div>
-
-      {selectedNode && (
-        <div className="lineage-node-details">
-          <h4>Node</h4>
-          {(() => {
-            const node = lineage.nodes.find((n) => n.id === selectedNode);
-            if (!node) return null;
-            return (
-              <div>
-                <p><strong>Type:</strong> {node.type}</p>
-                <p><strong>Name:</strong> {node.name ?? '—'}</p>
-                <p><strong>ID:</strong> {node.id}</p>
-                {node.contract_id != null && (
-                  <p><strong>Contract:</strong> {node.contract_id}</p>
-                )}
-              </div>
-            );
-          })()}
+      {/* Phase 228 F5 (228.F5.13 + GAP-A5) — diff mode toggle. Visible
+          only when an anchor is set; otherwise the toggle is a no-op. */}
+      {(asOf || version != null) && (
+        <div className={styles.diffModeRow}>
+          <label
+            htmlFor="lineage-diff-mode-toggle"
+            className={styles.diffModeLabel}
+          >
+            <input
+              id="lineage-diff-mode-toggle"
+              data-testid="lineage-diff-mode-toggle"
+              type="checkbox"
+              checked={diffMode}
+              onChange={(e) => setDiffMode(e.target.checked)}
+              className={styles.diffModeCheckbox}
+            />
+            Show diff vs. live
+          </label>
         </div>
       )}
 
-      <div className="lineage-legend">
-        <h4>Legend</h4>
-        <div className="legend-items">
-          <div className="legend-item">
-            <div className="legend-color" style={{ background: '#2196f3' }} />
-            <span>Contract</span>
-          </div>
-          <div className="legend-item">
-            <div className="legend-color" style={{ background: '#4caf50' }} />
-            <span>Model</span>
-          </div>
-          <div className="legend-item">
-            <div className="legend-color" style={{ background: '#ff9800' }} />
-            <span>Field</span>
-          </div>
+      {diffMode ? (
+        <LineageDiffView
+          diff={diffQuery.data ?? null}
+          isLoading={diffQuery.isLoading}
+          error={(diffQuery.error as Error | null) ?? null}
+        />
+      ) : (
+      <>
+      <div className={styles.header}>
+        <h3>Lineage</h3>
+        <div className={styles.controls}>
+          <label className={styles.depthLabel}>
+            Depth: {localMaxDepth}
+            <input
+              type="range"
+              min={1}
+              max={15}
+              value={localMaxDepth}
+              onChange={handleDepthChange}
+              className={styles.depthSlider}
+            />
+          </label>
+          {lineage && (
+            <span className={styles.summary}>
+              {lineage.nodes.length} nodes &middot; {lineage.links.length} links
+            </span>
+          )}
         </div>
       </div>
+
+      {isStructureless ? (
+        <EmptyState
+          data-testid="contract-lineage-empty-structureless"
+          title="No models or fields declared"
+          message="This contract has no resolvable models or schema fields, so there is nothing to render lineage for. Open the Schema tab on the editor to add at least one model with one field."
+          actionLabel="Open Schema editor"
+          actionHref={`/contracts/${contractId}/edit?tab=schema`}
+        />
+      ) : showNoRelationshipsHint ? (
+        <EmptyState
+          data-testid="contract-lineage-empty"
+          title="No lineage relationships in this contract"
+          message="The normalized data contract has no declared contract, model, or field lineage, and no other contract in this tenant references it by name. Add lineage in the contract document or link related contracts to populate the graph."
+        />
+      ) : (
+        <GraphCanvas
+          nodes={layoutedNodes}
+          edges={rfEdges}
+          nodeTypes={nodeTypes}
+          loading={isLoading}
+          error={error ?? undefined}
+          onRetry={() => refetch()}
+        />
+      )}
+      </>
+      )}
     </div>
   );
 }

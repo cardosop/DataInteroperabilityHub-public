@@ -6,15 +6,17 @@ and that retry delay calculation works correctly with configurable factors.
 
 All tests use real implementations (no mocks/stubs) and follow engineering best practices.
 """
+
 from django.test import TestCase, override_settings
+
+from hub.apps.jobs.models import JobType
 from hub.apps.jobs.utils import (
+    calculate_retry_delay,
     get_job_max_retries,
+    get_job_retry_backoff_factor,
     get_job_retry_initial_delay,
     get_job_retry_max_delay,
-    get_job_retry_backoff_factor,
-    calculate_retry_delay,
 )
-from hub.apps.jobs.models import JobType
 
 
 class JobRetryConfigurationTest(TestCase):
@@ -28,7 +30,7 @@ class JobRetryConfigurationTest(TestCase):
 
     def test_get_job_max_retries_default(self):
         """Test that get_job_max_retries returns default for unknown job type"""
-        max_retries = get_job_max_retries('UNKNOWN_JOB_TYPE')
+        max_retries = get_job_max_retries("UNKNOWN_JOB_TYPE")
         self.assertEqual(max_retries, 2)  # Default from function
 
     def test_get_job_retry_initial_delay_from_settings(self):
@@ -39,7 +41,7 @@ class JobRetryConfigurationTest(TestCase):
 
     def test_get_job_retry_initial_delay_default(self):
         """Test that get_job_retry_initial_delay returns default for unknown job type"""
-        initial_delay = get_job_retry_initial_delay('UNKNOWN_JOB_TYPE')
+        initial_delay = get_job_retry_initial_delay("UNKNOWN_JOB_TYPE")
         self.assertEqual(initial_delay, 60)  # Default JOB_RETRY_BASE_DELAY
 
     def test_get_job_retry_max_delay_from_settings(self):
@@ -50,7 +52,7 @@ class JobRetryConfigurationTest(TestCase):
 
     def test_get_job_retry_max_delay_default(self):
         """Test that get_job_retry_max_delay returns default for unknown job type"""
-        max_delay = get_job_retry_max_delay('UNKNOWN_JOB_TYPE')
+        max_delay = get_job_retry_max_delay("UNKNOWN_JOB_TYPE")
         self.assertEqual(max_delay, 3600)  # Default 1 hour
 
     def test_get_job_retry_backoff_factor_from_settings(self):
@@ -61,7 +63,7 @@ class JobRetryConfigurationTest(TestCase):
 
     def test_get_job_retry_backoff_factor_default(self):
         """Test that get_job_retry_backoff_factor returns default for unknown job type"""
-        backoff_factor = get_job_retry_backoff_factor('UNKNOWN_JOB_TYPE')
+        backoff_factor = get_job_retry_backoff_factor("UNKNOWN_JOB_TYPE")
         self.assertEqual(backoff_factor, 2.0)  # Default
 
     def test_calculate_retry_delay_with_job_type(self):
@@ -76,11 +78,16 @@ class JobRetryConfigurationTest(TestCase):
         self.assertEqual(delay_2, 240)  # 60 * (2^2) = 240
 
     def test_calculate_retry_delay_respects_max_delay(self):
-        """Test that calculate_retry_delay caps at max_delay"""
-        # DQ_RUN has max_delay=3600, so delay_5 should be capped
+        """Test that calculate_retry_delay caps at max_delay.
+
+        With default initial_delay=60, backoff=2.0, max_delay=3600,
+        retry 6 gives 60 * 2^6 = 3840 which exceeds the cap."""
+        # Below cap: 60 * 2^5 = 1920 < 3600
         delay_5 = calculate_retry_delay(5, job_type=JobType.DQ_RUN)
-        # 60 * (2^5) = 1920, but should be capped at 3600
-        self.assertLessEqual(delay_5, 3600)
+        self.assertEqual(delay_5, 1920)
+        # At cap: 60 * 2^6 = 3840 ≥ 3600 → capped
+        delay_6 = calculate_retry_delay(6, job_type=JobType.DQ_RUN)
+        self.assertEqual(delay_6, 3600, "Must cap at max_delay=3600")
 
     def test_calculate_retry_delay_backward_compatibility(self):
         """Test that calculate_retry_delay works without job_type (backward compatibility)"""
@@ -88,19 +95,24 @@ class JobRetryConfigurationTest(TestCase):
         self.assertEqual(delay, 120)  # 60 * (2^1) = 120
 
     @override_settings(
-        JOB_RETRY_INITIAL_DELAY={'DQ_RUN': 30},
-        JOB_RETRY_BACKOFF_FACTOR={'DQ_RUN': 3.0},
-        JOB_RETRY_MAX_DELAY={'DQ_RUN': 600}
+        JOB_RETRY_INITIAL_DELAY={"DQ_RUN": 30},
+        JOB_RETRY_BACKOFF_FACTOR={"DQ_RUN": 3.0},
+        JOB_RETRY_MAX_DELAY={"DQ_RUN": 600},
     )
     def test_calculate_retry_delay_custom_configuration(self):
-        """Test that calculate_retry_delay uses custom configuration from settings"""
+        """Test that calculate_retry_delay uses custom config and caps at max_delay.
+
+        With initial_delay=30, backoff=3.0, max_delay=600,
+        retry 4 gives 30 * 3^4 = 2430 which exceeds the cap."""
         delay_0 = calculate_retry_delay(0, job_type=JobType.DQ_RUN)
         delay_1 = calculate_retry_delay(1, job_type=JobType.DQ_RUN)
         delay_2 = calculate_retry_delay(2, job_type=JobType.DQ_RUN)
+        delay_4 = calculate_retry_delay(4, job_type=JobType.DQ_RUN)
 
-        self.assertEqual(delay_0, 30)  # 30 * (3^0) = 30
-        self.assertEqual(delay_1, 90)  # 30 * (3^1) = 90
-        self.assertEqual(delay_2, 270)  # 30 * (3^2) = 270, capped at 600
+        self.assertEqual(delay_0, 30)   # 30 * 3^0 = 30
+        self.assertEqual(delay_1, 90)   # 30 * 3^1 = 90
+        self.assertEqual(delay_2, 270)  # 30 * 3^2 = 270
+        self.assertEqual(delay_4, 600, "Must cap at max_delay=600")  # 30*3^4=2430→600
 
     def test_calculate_retry_delay_all_odps_job_types(self):
         """Test that calculate_retry_delay works for all ODPS job types"""
@@ -148,5 +160,6 @@ class JobRetryConfigurationTest(TestCase):
             self.assertGreater(initial_delay, 0, f"Initial delay should be > 0 for {job_type}")
             self.assertGreater(max_delay, 0, f"Max delay should be > 0 for {job_type}")
             self.assertGreater(backoff_factor, 0, f"Backoff factor should be > 0 for {job_type}")
-            self.assertLessEqual(initial_delay, max_delay, f"Initial delay should be <= max_delay for {job_type}")
-
+            self.assertLessEqual(
+                initial_delay, max_delay, f"Initial delay should be <= max_delay for {job_type}"
+            )

@@ -4,19 +4,21 @@
  * view details (modal), delete with confirmation, upload. Uses fileService.list(), getById(), delete().
  */
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ConfirmDialog } from '../../../shared/components/ConfirmDialog';
 import { EmptyState } from '../../../shared/components/EmptyState';
 import { ErrorDisplay } from '../../../shared/components/ErrorDisplay';
-import { LoadingSpinner } from '../../../shared/components/LoadingSpinner';
+import { ListPageSkeleton } from '../../../shared/components/skeletons/ListPageSkeleton';
 import { Modal } from '../../../shared/components/Modal';
 import { useToast } from '../../../shared/components/Toast';
+import { useDebouncedValue } from '../../../shared/hooks/useDebouncedValue';
 import { normalizeError } from '../../../shared/utils/errorUtils';
 import type { File as FileType } from '../../../shared/types/files';
 import { useDeleteFile, useFiles } from '../hooks/useFiles';
 import { FileDetailModal } from './FileDetailModal';
 import { FileUpload } from './FileUpload';
 import './FileListPage.css';
+import { Button } from '../../../shared/components/Button';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -34,11 +36,14 @@ export function FileListPage() {
   const [showUploadModal, setShowUploadModal] = useState(false);
 
   const toast = useToast();
+  // PR 5.3: debounce both text filters so typing doesn't spam the API.
+  const debouncedAssetId = useDebouncedValue(assetIdFilter, 300);
+  const debouncedDatasetId = useDebouncedValue(datasetIdFilter, 300);
   const filters = {
     page,
     page_size: pageSize,
-    asset_id: assetIdFilter.trim() || undefined,
-    dataset_id: datasetIdFilter.trim() || undefined,
+    asset_id: debouncedAssetId.trim() || undefined,
+    dataset_id: debouncedDatasetId.trim() || undefined,
   };
 
   const { data, isLoading, error, refetch } = useFiles(filters);
@@ -78,93 +83,131 @@ export function FileListPage() {
     toast.error(normalizeError(err).error.message || 'Upload failed');
   };
 
-  if (isLoading) {
-    return <LoadingSpinner message="Loading files..." />;
-  }
-
-  if (error) {
-    return <ErrorDisplay error={error} title="Failed to load files" onRetry={() => refetch()} />;
-  }
-
   const results = data?.results ?? [];
   const totalPages = data?.total_pages ?? 0;
-  const hasFilters = assetIdFilter.trim() || datasetIdFilter.trim();
+  const hasFilters = !!(debouncedAssetId.trim() || debouncedDatasetId.trim());
 
-  if (!data || results.length === 0) {
-    return (
-      <div className="file-list-page" data-testid="file-list-page">
-        <div className="file-list-header" data-testid="file-list-header">
-          <h1>Files</h1>
-          <button
-            type="button"
-            className="btn-primary file-list-upload-btn"
-            onClick={() => setShowUploadModal(true)}
-            data-testid="btn-upload-file"
-          >
-            Upload File
-          </button>
+  // Track B structural inversion: header + filter bar render unconditionally.
+  let mainContent: ReactNode;
+  if (isLoading) {
+    mainContent = <ListPageSkeleton />;
+  } else if (error) {
+    mainContent = (
+      <ErrorDisplay error={error} title="Failed to load files" onRetry={() => refetch()} />
+    );
+  } else if (!data || results.length === 0) {
+    mainContent = (
+      <EmptyState
+        data-testid="file-list-empty-state"
+        title="No files found"
+        message={
+          hasFilters
+            ? 'Try adjusting filters or clear them to see all files.'
+            : 'Upload a file using the button above, or from an asset or dataset.'
+        }
+        action={
+          hasFilters
+            ? {
+                label: 'Clear filters',
+                onClick: () => {
+                  setAssetIdFilter('');
+                  setDatasetIdFilter('');
+                  setPage(1);
+                },
+              }
+            : { label: 'Upload File', onClick: () => setShowUploadModal(true) }
+        }
+      />
+    );
+  } else {
+    mainContent = (
+      <>
+        <div className="file-list-table-wrapper" data-testid="file-list-table-wrapper">
+          <table className="file-list-table" data-testid="file-list-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Size</th>
+                <th>Type</th>
+                <th>Status</th>
+                <th>Created</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {results.map((file) => (
+                <tr key={file.id} className="file-list-row" data-file-name={file.name}>
+                  <td>
+                    <button
+                      type="button"
+                      className="file-list-name-btn"
+                      onClick={() => handleViewDetails(file)}
+                    >
+                      {file.name}
+                    </button>
+                  </td>
+                  <td>{formatBytes(file.size)}</td>
+                  <td>{file.content_type}</td>
+                  <td>
+                    <span
+                      className={`file-list-status file-list-status-${(file.status ?? '').toLowerCase()}`}
+                    >
+                      {file.status}
+                    </span>
+                  </td>
+                  <td>{new Date(file.created_at).toLocaleString()}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="file-list-action-btn file-list-action-view"
+                      onClick={() => handleViewDetails(file)}
+                    >
+                      View
+                    </button>
+                    <button
+                      type="button"
+                      className="file-list-action-btn file-list-action-delete"
+                      onClick={(e) => handleDeleteClick(file, e)}
+                    >
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-        <div className="file-list-filters" data-testid="file-list-filters">
-          <input
-            type="text"
-            placeholder="Asset ID (optional)"
-            value={assetIdFilter}
-            onChange={(e) => {
-              setAssetIdFilter(e.target.value);
-              setPage(1);
-            }}
-            className="file-list-filter-input"
-          />
-          <input
-            type="text"
-            placeholder="Dataset ID (optional)"
-            value={datasetIdFilter}
-            onChange={(e) => {
-              setDatasetIdFilter(e.target.value);
-              setPage(1);
-            }}
-            className="file-list-filter-input"
-          />
-        </div>
-        <EmptyState
-          data-testid="file-list-empty-state"
-          title="No files found"
-          message={
-            hasFilters
-              ? 'Try adjusting filters or clear them to see all files.'
-              : 'Upload a file using the button above, or from an asset or dataset.'
-          }
-          action={
-            hasFilters
-              ? {
-                  label: 'Clear filters',
-                  onClick: () => {
-                    setAssetIdFilter('');
-                    setDatasetIdFilter('');
-                    setPage(1);
-                  },
-                }
-              : { label: 'Upload File', onClick: () => setShowUploadModal(true) }
-          }
-        />
-        {detailFile && <FileDetailModal file={detailFile} onClose={() => setDetailFile(null)} />}
-        {showUploadModal && (
-          <Modal
-            isOpen={showUploadModal}
-            onClose={() => setShowUploadModal(false)}
-            title="Upload File"
-            aria-describedby="file-upload-description"
-          >
-            <div id="file-upload-description">
-              <FileUpload
-                onUploadComplete={handleUploadComplete}
-                onUploadError={handleUploadError}
-                accept=".csv,.json,.parquet"
-              />
-            </div>
-          </Modal>
+
+        {totalPages > 1 && (
+          <div className="file-list-pagination">
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              disabled={!data.has_previous}
+            >
+              Previous
+            </button>
+            <span>
+              Page {data.page} of {totalPages}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              disabled={!data.has_next}
+            >
+              Next
+            </button>
+          </div>
         )}
-      </div>
+
+        {deleteMutation.isError && (
+          <ErrorDisplay
+            error={deleteMutation.error}
+            title="Failed to delete file"
+            onRetry={() => deleteMutation.reset()}
+          />
+        )}
+      </>
     );
   }
 
@@ -172,14 +215,14 @@ export function FileListPage() {
     <div className="file-list-page" data-testid="file-list-page">
       <div className="file-list-header" data-testid="file-list-header">
         <h1>Files</h1>
-        <button
-          type="button"
-          className="btn-primary file-list-upload-btn"
+        <Button
+          variant="primary"
+          className="file-list-upload-btn"
           onClick={() => setShowUploadModal(true)}
           data-testid="btn-upload-file"
         >
           Upload File
-        </button>
+        </Button>
       </div>
 
       <div className="file-list-filters" data-testid="file-list-filters">
@@ -205,83 +248,7 @@ export function FileListPage() {
         />
       </div>
 
-      <div className="file-list-table-wrapper" data-testid="file-list-table-wrapper">
-        <table className="file-list-table" data-testid="file-list-table">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Size</th>
-              <th>Type</th>
-              <th>Status</th>
-              <th>Created</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {results.map((file) => (
-              <tr key={file.id} className="file-list-row" data-file-name={file.name}>
-                <td>
-                  <button
-                    type="button"
-                    className="file-list-name-btn"
-                    onClick={() => handleViewDetails(file)}
-                  >
-                    {file.name}
-                  </button>
-                </td>
-                <td>{formatBytes(file.size)}</td>
-                <td>{file.content_type}</td>
-                <td>
-                  <span
-                    className={`file-list-status file-list-status-${(file.status ?? '').toLowerCase()}`}
-                  >
-                    {file.status}
-                  </span>
-                </td>
-                <td>{new Date(file.created_at).toLocaleString()}</td>
-                <td>
-                  <button
-                    type="button"
-                    className="file-list-action-btn file-list-action-view"
-                    onClick={() => handleViewDetails(file)}
-                  >
-                    View
-                  </button>
-                  <button
-                    type="button"
-                    className="file-list-action-btn file-list-action-delete"
-                    onClick={(e) => handleDeleteClick(file, e)}
-                  >
-                    Delete
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      {totalPages > 1 && (
-        <div className="file-list-pagination">
-          <button
-            type="button"
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-            disabled={!data.has_previous}
-          >
-            Previous
-          </button>
-          <span>
-            Page {data.page} of {totalPages}
-          </span>
-          <button
-            type="button"
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            disabled={!data.has_next}
-          >
-            Next
-          </button>
-        </div>
-      )}
+      {mainContent}
 
       {detailFile && <FileDetailModal file={detailFile} onClose={() => setDetailFile(null)} />}
 
@@ -300,14 +267,6 @@ export function FileListPage() {
             />
           </div>
         </Modal>
-      )}
-
-      {deleteMutation.isError && (
-        <ErrorDisplay
-          error={deleteMutation.error}
-          title="Failed to delete file"
-          onRetry={() => deleteMutation.reset()}
-        />
       )}
 
       <ConfirmDialog

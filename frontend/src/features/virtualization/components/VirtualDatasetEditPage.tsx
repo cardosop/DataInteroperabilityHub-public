@@ -8,9 +8,10 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useVirtualDataset, useUpdateVirtualDataset } from '../hooks/useVirtualization';
 import { LoadingSpinner } from '../../../shared/components/LoadingSpinner';
 import { ErrorDisplay } from '../../../shared/components/ErrorDisplay';
-import { VirtualDatasetStatus, QueryType } from '../../../shared/types/virtualization';
+import { VirtualDatasetStatus, QueryType, type VirtualDatasetSource } from '../../../shared/types/virtualization';
 import { VirtualDatasetSourceBuilder, type SourceEntry } from './VirtualDatasetSourceBuilder';
 import './VirtualDatasetCreatePage.css';
+import { Button } from '../../../shared/components/Button';
 
 export function VirtualDatasetEditPage() {
   const { id } = useParams<{ id: string }>();
@@ -72,13 +73,13 @@ export function VirtualDatasetEditPage() {
 
     try {
       JSON.parse(formData.schema || '{}');
-    } catch (e) {
+    } catch {
       newErrors.schema = 'Schema must be valid JSON';
     }
 
     try {
       JSON.parse(formData.sources || '[]');
-    } catch (e) {
+    } catch {
       newErrors.sources = 'Sources must be valid JSON array';
     }
 
@@ -92,7 +93,7 @@ export function VirtualDatasetEditPage() {
 
     try {
       let schemaObj: Record<string, unknown> = {};
-      let sourcesArr: unknown[] = [];
+      let sourcesArr: VirtualDatasetSource[] = [];
 
       try {
         schemaObj = JSON.parse(formData.schema || '{}') as Record<string, unknown>;
@@ -101,7 +102,7 @@ export function VirtualDatasetEditPage() {
       }
 
       try {
-        sourcesArr = JSON.parse(formData.sources || '[]') as unknown[];
+        sourcesArr = JSON.parse(formData.sources || '[]') as VirtualDatasetSource[];
       } catch {
         // Already validated
       }
@@ -135,9 +136,9 @@ export function VirtualDatasetEditPage() {
   return (
     <div className="virtual-dataset-create-page virtual-dataset-edit-page">
       <div className="virtual-dataset-create-header">
-        <button onClick={() => navigate('/virtualization')} className="btn-back" type="button">
+        <Button onClick={() => navigate('/virtualization')} variant="ghost">
           ← Back to Datasets
-        </button>
+        </Button>
         <h1>Edit Virtual Dataset</h1>
       </div>
 
@@ -158,7 +159,7 @@ export function VirtualDatasetEditPage() {
             id="name"
             type="text"
             value={formData.name}
-            onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+            onChange={(e) => setFormData((prev) => ({ ...prev, name: e.target.value }))}
             className={errors.name ? 'error' : ''}
             required
           />
@@ -170,7 +171,7 @@ export function VirtualDatasetEditPage() {
           <textarea
             id="description"
             value={formData.description}
-            onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+            onChange={(e) => setFormData((prev) => ({ ...prev, description: e.target.value }))}
             rows={3}
           />
         </div>
@@ -180,7 +181,7 @@ export function VirtualDatasetEditPage() {
           <select
             id="query_type"
             value={formData.query_type}
-            onChange={(e) => setFormData({ ...formData, query_type: e.target.value as QueryType })}
+            onChange={(e) => setFormData((prev) => ({ ...prev, query_type: e.target.value as QueryType }))}
           >
             <option value={QueryType.SQL}>SQL</option>
             <option value={QueryType.SPARQL}>SPARQL</option>
@@ -197,7 +198,7 @@ export function VirtualDatasetEditPage() {
           <textarea
             id="query"
             value={formData.query}
-            onChange={(e) => setFormData({ ...formData, query: e.target.value })}
+            onChange={(e) => setFormData((prev) => ({ ...prev, query: e.target.value }))}
             className={errors.query ? 'error' : ''}
             rows={10}
             required
@@ -211,7 +212,7 @@ export function VirtualDatasetEditPage() {
           <textarea
             id="schema"
             value={formData.schema}
-            onChange={(e) => setFormData({ ...formData, schema: e.target.value })}
+            onChange={(e) => setFormData((prev) => ({ ...prev, schema: e.target.value }))}
             className={errors.schema ? 'error' : ''}
             rows={5}
             placeholder='{"field1": "string", "field2": "number"}'
@@ -238,7 +239,7 @@ export function VirtualDatasetEditPage() {
           <select
             id="status"
             value={formData.status}
-            onChange={(e) => setFormData({ ...formData, status: e.target.value as VirtualDatasetStatus })}
+            onChange={(e) => setFormData((prev) => ({ ...prev, status: e.target.value as VirtualDatasetStatus }))}
           >
             <option value={VirtualDatasetStatus.DRAFT}>Draft</option>
             <option value={VirtualDatasetStatus.ACTIVE}>Active</option>
@@ -247,21 +248,18 @@ export function VirtualDatasetEditPage() {
         </div>
 
         <div className="form-actions">
-          <button
-            type="button"
-            onClick={() => navigate(`/virtualization/${id}`)}
-            className="btn-secondary"
-            disabled={updateMutation.isPending}
-          >
+          <Button
+ onClick={() => navigate(`/virtualization/${id}`)}
+ variant="secondary"
+ loading={updateMutation.isPending}>
             Cancel
-          </button>
-          <button
-            type="submit"
-            className="btn-primary"
-            disabled={updateMutation.isPending}
-          >
-            {updateMutation.isPending ? 'Saving...' : 'Save Changes'}
-          </button>
+          </Button>
+          <Button
+ type="submit"
+ variant="primary"
+ loading={updateMutation.isPending}>
+            Save Changes
+          </Button>
         </div>
       </form>
     </div>

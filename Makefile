@@ -1,234 +1,90 @@
-.PHONY: help setup install test lint format clean docker-up docker-down docker-logs migrate createsuperuser runserver
+# Makefile.core — core-only targets (Phase 313.2).
+#
+# Included by the private Makefile (`include Makefile.core`) and shipped
+# renamed to `Makefile` in the public repo. Keeps ONE definition for the
+# core subset; the private Makefile keeps the full-stack targets.
+#
+# Core test stack = full compose files + the core overlay that profiles
+# the paid layer out. Core mode is enforced via HUB_CORE_ONLY=1 inside
+# the api container.
 
-help: ## Show this help message
-	@echo "Interoperable Data Hub MVP - Makefile Commands"
-	@echo ""
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
+# .env.test is untracked by design (313.0) — use it only when present;
+# CI and fresh public clones rely on compose ${VAR:-fallback} defaults.
+CORE_COMPOSE = -f docker-compose.test.yml -f docker-compose.test.core.yml $(if $(wildcard .env.test),--env-file .env.test,)
 
-setup: ## Initial setup (install dependencies, create venv)
-	@./setup.sh
+# Interpreter resolution (mirrors scripts/publish_public.sh): the repo's
+# venv wins when present (this repo has no bare `python`), else PATH.
+# The `python` INSIDE the test containers is unaffected (test-core keeps
+# its in-container command as-is).
+REPO_ROOT := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
+PYTHON := $(shell 	if [ -x "$(REPO_ROOT)venv/bin/python" ]; then 		echo "$(REPO_ROOT)venv/bin/python"; 	elif command -v python3 >/dev/null 2>&1; then 		echo "python3"; 	else 		echo "python"; 	fi)
 
-install: ## Install Python dependencies
-	pip install --upgrade pip
-	pip install -r requirements.txt
-	pip install -r requirements-dev.txt
+.PHONY: test-core-stack-up test-core-stack-down test-core lint-core boundary-check publish-check quickstart
 
-docker-up: ## Start all Docker services (infrastructure only)
-	docker compose up -d postgres redis minio fuseki
+test-core-stack-up: ## Bring up the core-only test stack
+	docker compose $(CORE_COMPOSE) up -d --build
+	# compose --wait aborts when the one-shot migrate container exits 0 on
+	# an IDEMPOTENT re-run (fresh DBs keep it running through the wait).
+	# Wait for the live endpoint from the host instead (same pattern as the
+	# dev quickstart target); the test api publishes 8001.
+	@for i in $$(seq 1 90); do \
+		curl -sf http://localhost:8001/health/live/ >/dev/null 2>&1 && break; \
+		sleep 5; \
+	done; \
+	curl -sf http://localhost:8001/health/live/ >/dev/null 2>&1 || \
+		{ echo "test api never became healthy (http://localhost:8001/health/live/)" >&2; exit 1; }
 
-docker-up-services: ## Start all Docker services including microservices
-	docker compose up -d postgres redis minio fuseki \
-		datacontract-service dq-service compliance-service semantic-service
+test-core-stack-down: ## Tear down the core-only test stack
+	docker compose $(CORE_COMPOSE) down
 
-docker-up-all: ## Start all Docker services (infrastructure + microservices + API)
-	docker compose up -d postgres redis minio fuseki \
-		datacontract-service dq-service compliance-service semantic-service \
-		api-service worker-service
+test-core: test-core-stack-up ## Core-only backend suite (<15 min; public CI parity)
+	docker compose $(CORE_COMPOSE) exec -T \
+		-e HUB_CORE_ONLY=1 \
+		-e DATABASE_URL=postgresql://hub_test:hub_test@postgres-test:5432/hub_test_test_shared \
+		api-service-test \
+		python -m pytest hub/apps/ hub/tests/test_mvp_mode.py --reuse-db -x -q --timeout=300 \
+		-m "not e2e and not integration and not requires_fuseki and not requires_prefect and not requires_stripe and not requires_services and not network and not benchmark and not performance"
 
-docker-down: ## Stop all Docker services
-	docker compose down
+lint-core: ## Lint the core subset (same tools, pinned versions via pre-commit)
+	pre-commit run ruff --all-files
 
-docker-logs: ## View Docker logs
-	docker compose logs -f
+boundary-check: ## GATE-29 — core never imports paid (+ guard gate 313.H.1)
+	$(PYTHON) scripts/check_core_boundary.py
+	$(PYTHON) scripts/check_core_boundary.py --check-allowlist-growth
+	$(PYTHON) scripts/check_core_boundary.py --check-guards
+	$(PYTHON) scripts/check_core_boundary.py --check-guards --check-guard-growth
 
-docker-ps: ## Show running Docker containers
-	docker compose ps
+publish-check: ## Pre-publish gate (boundary + guards + secrets + hostnames + Makefile parity)
+	$(PYTHON) scripts/check_core_boundary.py
+	$(PYTHON) scripts/check_core_boundary.py --check-guards
+	command -v gitleaks >/dev/null 2>&1 && \
+		gitleaks detect --source . --config .gitleaks.toml --redact --no-banner --log-level=warn || \
+		echo "gitleaks not installed — skipping (CI runs gitleaks-action)"
+	# The shipped Makefile must stay byte-identical to Makefile.core (313.DoD.5).
+	# -c /dev/null + -p no:django mirror the minimal-pytest CI environment.
+	$(PYTHON) -m pytest -c /dev/null -p no:django -q --no-header -p no:cacheprovider \
+		scripts/tests/test_publish_tree.py
 
-migrate: ## Run database migrations
-	python manage.py migrate
+CORE_DEV_COMPOSE = -f docker-compose.yml -f docker-compose.core.yml
 
-makemigrations: ## Create database migrations
-	python manage.py makemigrations
+.env:
+	python3 scripts/make_dev_env.py
 
-createsuperuser: ## Create Django superuser
-	python manage.py createsuperuser
-
-runserver: ## Run Django development server
-	python manage.py runserver
-
-test: ## Run tests
-	pytest
-
-test-api-client-usage: ## Run API client usage search tests (validates JSON report structure)
-	@echo "Running API client usage search tests..."
-	@python3 tests/integration/run_api_client_usage_tests.py
-
-test-api-client-usage-generate: ## Generate API client usage report and run tests
-	@echo "Generating API client usage report..."
-	@python3 scripts/search_api_client_usage.py
-	@echo "Running tests..."
-	@python3 tests/integration/run_api_client_usage_tests.py
-
-test-webhook-payloads: ## Run webhook payloads and events search tests (validates JSON report structure)
-	@echo "Running webhook payloads and events search tests..."
-	@python3 tests/integration/run_webhook_payloads_tests.py
-
-test-webhook-payloads-generate: ## Generate webhook payloads and events report and run tests
-	@echo "Generating webhook payloads and events report..."
-	@python3 scripts/search_webhook_payloads_and_events.py
-	@echo "Running tests..."
-	@python3 tests/integration/run_webhook_payloads_tests.py
-
-test-inter-service-communication: ## Run inter-service communication search tests (validates JSON report structure)
-	@echo "Running inter-service communication search tests..."
-	@python3 tests/integration/run_inter_service_communication_tests.py
-
-test-inter-service-communication-generate: ## Generate inter-service communication report and run tests
-	@echo "Generating inter-service communication report..."
-	@python3 scripts/search_inter_service_communication.py
-	@echo "Running tests..."
-	@python3 tests/integration/run_inter_service_communication_tests.py
-
-test-integration: ## Run integration tests (requires services to be running)
-	pytest -m integration
-
-test-integration-with-services: ## Start services and run integration tests
-	@echo "Starting services for integration tests..."
-	@./scripts/start-services-for-tests.sh || (echo "Failed to start services. Make sure Docker is running." && exit 1)
-	@echo "Running integration tests..."
-	pytest -m integration
-	@echo "Tests completed. Services are still running. Use 'make docker-down' to stop them."
-
-test-with-services: ## Run tests with real services (requires services to be running)
-	@echo "Running tests with real services..."
-	@echo "Make sure services are running: make docker-up-services"
-	USE_REAL_SERVICES=true pytest
-
-test-e2e-with-services: ## Run E2E tests with real services
-	@echo "Running E2E tests with real services..."
-	@echo "Make sure services are running: make docker-up-services"
-	USE_REAL_SERVICES=true cd hub && python manage.py test tests.e2e
-
-test-connectors-e2e: ## Run Connector E2E tests (requires credentials)
-	@echo "=========================================="
-	@echo "Connector E2E Testing"
-	@echo "=========================================="
-	@echo ""
-	@echo "This command runs end-to-end tests for marketplace connectors."
-	@echo "Tests use real marketplace instances and real connections - no mocks or stubs."
-	@echo ""
-	@echo "Prerequisites:"
-	@echo "  - Services must be running: make docker-up-all"
-	@echo "  - Database migrations applied: make migrate"
-	@echo ""
-	@echo "Required Environment Variables:"
-	@echo "  - DADOS_GOV_BR_API_KEY: JWT token for dados.gov.br API (optional)"
-	@echo "  - SNOWFLAKE_ACCOUNT: Snowflake account identifier (optional)"
-	@echo "  - SNOWFLAKE_USER: Snowflake username (optional)"
-	@echo "  - SNOWFLAKE_TOKEN: Snowflake PAT token (optional)"
-	@echo "  - SNOWFLAKE_WAREHOUSE: Snowflake warehouse (optional)"
-	@echo "  - SNOWFLAKE_ROLE: Snowflake role (optional)"
-	@echo "  - SNOWFLAKE_DATABASE: Snowflake database (optional)"
-	@echo ""
-	@echo "Note: Tests skip gracefully if credentials are not available."
-	@echo ""
-	@echo "Running tests..."
-	@docker compose exec api-service python -m pytest \
-		hub/apps/integrations/tests/test_connectors_e2e.py \
-		-v \
-		--tb=short \
-		-m integration || echo "⚠️ Some tests may have been skipped due to missing credentials"
-
-test-unit: ## Run unit tests only
-	pytest -m "not integration"
-
-test-cov: ## Run tests with coverage
-	pytest --cov=. --cov-report=html
-
-test-odps-validation: ## Run ODPS schema CI validation tests
-	@echo "Running ODPS schema CI validation tests..."
-	cd hub && python manage.py test apps.contracts.tests.test_odps_ci_validation --verbosity=2
-
-validate-odps-schemas: ## Validate ODPS schema files (JSON Schema validation)
-	@echo "Validating ODPS schema files..."
-	@python scripts/validate_odps_schemas.py --strict || (echo "❌ ODPS schema validation failed!" && exit 1)
-	@echo "✅ All ODPS schema files are valid!"
-
-ci-odps-validation: validate-odps-schemas test-odps-validation ## Run all ODPS validation checks (CI pipeline)
-	@echo "✅ All ODPS validation checks passed!"
-
-validate-odcs-schemas: ## Validate ODCS contract files (all versions: 3.0.2, 3.0.1, 3.0.0, 3.0.0-preview, 2.2.2)
-	@echo "Validating ODCS contract files..."
-	@python scripts/validate_odcs_schemas.py --strict || (echo "❌ ODCS contract validation failed!" && exit 1)
-	@echo "✅ All ODCS contract files are valid!"
-
-test-odcs-validation: ## Run ODCS validation tests (all versions)
-	@echo "Running ODCS validation tests..."
-	cd services/datacontract-service && pytest tests/test_odcs_ci_validation.py -v --tb=short || (echo "❌ ODCS validation tests failed!" && exit 1)
-	@echo "✅ All ODCS validation tests passed!"
-
-test-odcs-backward-compatibility: ## Test ODCS backward compatibility across versions
-	@echo "Testing ODCS backward compatibility..."
-	cd services/datacontract-service && pytest tests/test_odcs_ci_validation.py::TestODCSBackwardCompatibility -v --tb=short || (echo "❌ ODCS backward compatibility tests failed!" && exit 1)
-	@echo "✅ ODCS backward compatibility tests passed!"
-
-test-odcs-normalizers: ## Test ODCS version-specific normalizers
-	@echo "Testing ODCS version-specific normalizers..."
-	cd services/datacontract-service && pytest tests/test_odcs_ci_validation.py::TestODCSVersionSpecificNormalizers -v --tb=short || (echo "❌ ODCS normalizer tests failed!" && exit 1)
-	@echo "✅ ODCS normalizer tests passed!"
-
-ci-odcs-validation: validate-odcs-schemas test-odcs-validation test-odcs-backward-compatibility test-odcs-normalizers ## Run all ODCS validation checks (CI pipeline)
-	@echo "✅ All ODCS validation checks passed!"
-
-test-backward-compatibility: ## Run comprehensive backward compatibility tests (ODPS and ODCS)
-	@echo "Running comprehensive backward compatibility tests..."
-	cd hub && python manage.py test hub.apps.contracts.tests.test_comprehensive_backward_compatibility_ci --verbosity=2 || (echo "❌ Backward compatibility tests failed!" && exit 1)
-	@echo "✅ All backward compatibility tests passed!"
-
-ci-backward-compatibility: test-backward-compatibility ## Run all backward compatibility checks (CI pipeline)
-	@echo "✅ All backward compatibility checks passed!"
-
-lint: ## Run linters
-	@echo "Running ruff..."
-	@ruff check . || true
-	@echo "Running mypy..."
-	@mypy hub/ || true
-	@echo "Linting complete!"
-
-format: ## Format code
-	black .
-	ruff check --fix .
-
-clean: ## Clean temporary files
-	find . -type d -name __pycache__ -exec rm -r {} +
-	find . -type f -name "*.pyc" -delete
-	find . -type d -name ".pytest_cache" -exec rm -r {} +
-	find . -type d -name ".mypy_cache" -exec rm -r {} +
-	find . -type d -name ".ruff_cache" -exec rm -r {} +
-	rm -rf htmlcov/
-	rm -rf .coverage
-
-verify-deps: ## Verify all external dependencies
-	@echo "Verifying dependencies..."
-	@python3 --version | grep -q "3.1[2-9]" && echo "✅ Python 3.12+" || echo "❌ Python 3.12+ required"
-	@docker --version > /dev/null 2>&1 && echo "✅ Docker" || echo "❌ Docker required"
-	@docker ps | grep -q postgres && echo "✅ PostgreSQL running" || echo "⚠️  PostgreSQL not running"
-	@docker ps | grep -q redis && echo "✅ Redis running" || echo "⚠️  Redis not running"
-	@docker ps | grep -q minio && echo "✅ MinIO running" || echo "⚠️  MinIO not running"
-	@docker ps | grep -q fuseki && echo "✅ Fuseki running" || echo "⚠️  Fuseki not running"
-	@docker ps | grep -q datacontract && echo "✅ DataContract service running" || echo "⚠️  DataContract service not running"
-	@docker ps | grep -q dq-service && echo "✅ DQ service running" || echo "⚠️  DQ service not running"
-	@docker ps | grep -q compliance && echo "✅ Compliance service running" || echo "⚠️  Compliance service not running"
-	@docker ps | grep -q semantic && echo "✅ Semantic service running" || echo "⚠️  Semantic service not running"
-
-wait-for-services: ## Wait for all services to be healthy
-	@echo "Waiting for services to be healthy..."
-	@timeout=60; \
-	for service in datacontract-service:8080 dq-service:8083 compliance-service:8082 semantic-service:8081; do \
-		name=$${service%%:*}; port=$${service##*:}; \
-		echo "Waiting for $$name..."; \
-		for i in $$(seq 1 $$timeout); do \
-			if docker compose exec -T $$name curl -f http://localhost:$$port/health > /dev/null 2>&1 || \
-			   curl -f http://localhost:$$port/health > /dev/null 2>&1; then \
-				echo "✅ $$name is healthy"; \
-				break; \
-			fi; \
-			if [ $$i -eq $$timeout ]; then \
-				echo "❌ $$name failed to become healthy after $$timeout seconds"; \
-				exit 1; \
-			fi; \
-			sleep 1; \
-		done; \
-	done
-	@echo "✅ All services are healthy"
-
+quickstart: .env ## Five-minute core quickstart (dev stack + migrate + seed)
+	docker compose $(CORE_DEV_COMPOSE) up -d --build \
+		postgres redis-cache redis-queue redis-events redis-channels minio \
+		api-service worker-service frontend traefik
+	# Fresh-volume postgres initdb + on-boot migrations outrun the api's
+	# healthcheck on slow disks — wait for the live endpoint from the HOST
+	# (compose --wait gives up once a container is marked unhealthy, and
+	# `exec` dies with the container whenever the restart policy kills it
+	# mid-attach). The api publishes :8000; failed curls just retry.
+	@for i in $$(seq 1 90); do \
+		curl -sf http://localhost:8000/health/live/ >/dev/null 2>&1 && break; \
+		sleep 10; \
+	done; \
+	curl -sf http://localhost:8000/health/live/ >/dev/null 2>&1 || \
+		{ echo "api never became healthy (http://localhost:8000/health/live/)" >&2; exit 1; }
+	docker compose $(CORE_DEV_COMPOSE) exec -T api-service python hub/manage.py migrate
+	docker compose $(CORE_DEV_COMPOSE) exec -T api-service python hub/manage.py seed_demo_data
+	@echo "Core stack ready — open http://localhost:3000"

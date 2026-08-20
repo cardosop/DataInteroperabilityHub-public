@@ -1,15 +1,15 @@
 """
+
+import uuid
 Integration tests for DCS removal.
 
 These tests verify that DCS removal works correctly across the entire system,
 including API endpoints, normalization, validation, and semantic mapping.
 """
 
-import json
-
 import pytest
 from django.contrib.auth import get_user_model
-from django.test import TestCase, TransactionTestCase
+from django.test import TestCase
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -18,13 +18,14 @@ from hub.apps.contracts.normalization import normalize_contract
 from hub.apps.contracts.spec_detection import detect_spec_type
 from hub.apps.tenants.models import Tenant
 from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
+from hub.apps.testing.role_support import ensure_user_has_data_provider_role
 
 User = get_user_model()
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
-class DCSRemovalIntegrationTest(TransactionTestCase):
+class DCSRemovalIntegrationTest(TestCase):
     """Integration tests for DCS removal across the system"""
 
     reset_sequences = False
@@ -34,7 +35,6 @@ class DCSRemovalIntegrationTest(TransactionTestCase):
     def _fixture_teardown(cls):
         """Override to skip database flush for integration tests."""
         # Don't flush - transactions are rolled back which provides isolation
-        pass
 
     def setUp(self):
         """Set up test fixtures"""
@@ -52,6 +52,7 @@ class DCSRemovalIntegrationTest(TransactionTestCase):
         self.user.tenant = self.tenant
         self.user.save()
         self.client.force_authenticate(user=self.user)
+        ensure_user_has_data_provider_role(self.user)
 
     def test_odcs_contract_full_workflow(self):
         """Test complete ODCS contract workflow: creation -> normalization -> validation"""
@@ -168,8 +169,11 @@ schema:
         error_str = str(error_message).lower()
         # Accept if it mentions normalization failure, DCS, ODCS, or contract validation
         self.assertTrue(
-            any(keyword in error_str for keyword in ["normalization", "dcs", "odcs", "contract", "validation", "failed"]),
-            f"Error message should indicate rejection: {error_message}"
+            any(
+                keyword in error_str
+                for keyword in ["normalization", "dcs", "odcs", "contract", "validation", "failed"]
+            ),
+            f"Error message should indicate rejection: {error_message}",
         )
 
     def test_normalization_rejects_dcs_directly(self):
@@ -181,8 +185,8 @@ info:
   title: Test
 """
 
-        hub_contract, spec_type, spec_version, norm_status, errors, warnings = normalize_contract(
-            dcs_contract_yaml, format="yaml"
+        hub_contract, _spec_type, _spec_version, norm_status, errors, _warnings = (
+            normalize_contract(dcs_contract_yaml, format="yaml")
         )
 
         # Should fail
@@ -195,8 +199,19 @@ info:
         error_str = str(error_message).lower()
         # Accept if it mentions normalization failure, DCS, ODCS, or contract validation
         self.assertTrue(
-            any(keyword in error_str for keyword in ["normalization", "dcs", "odcs", "contract", "validation", "failed", "migrate"]),
-            f"Error message should indicate rejection: {error_message}"
+            any(
+                keyword in error_str
+                for keyword in [
+                    "normalization",
+                    "dcs",
+                    "odcs",
+                    "contract",
+                    "validation",
+                    "failed",
+                    "migrate",
+                ]
+            ),
+            f"Error message should indicate rejection: {error_message}",
         )
 
     def test_spec_detection_handles_dcs(self):
@@ -211,8 +226,8 @@ info:
         import yaml
 
         dcs_yaml = yaml.dump(dcs_contract)
-        hub_contract, spec_type, spec_version, norm_status, errors, warnings = normalize_contract(
-            dcs_yaml, format="yaml"
+        hub_contract, spec_type, _spec_version, norm_status, _errors, _warnings = (
+            normalize_contract(dcs_yaml, format="yaml")
         )
 
         self.assertIsNone(hub_contract)

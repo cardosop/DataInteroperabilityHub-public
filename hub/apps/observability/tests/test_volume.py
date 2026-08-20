@@ -4,17 +4,15 @@ Unit tests for Data Volume Monitoring
 Tests for volume tracking, trend aggregation, and anomaly detection.
 """
 
-from datetime import timedelta
+import uuid
 
 import pytest
 from django.test import TestCase
-from django.utils import timezone
 
 from hub.apps.assets.models import Asset, AssetStatus
 from hub.apps.datasets.models import Dataset
 from hub.apps.files.models import File, FileStatus
 from hub.apps.observability.freshness import FreshnessMonitor
-from hub.apps.observability.models import VolumeTrend
 from hub.apps.observability.volume import VolumeMonitor
 from hub.apps.tenants.models import KYCStatus, Tenant
 from hub.apps.users.models import User, UserStatus
@@ -27,12 +25,13 @@ class VolumeMonitorTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
 
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"user-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,

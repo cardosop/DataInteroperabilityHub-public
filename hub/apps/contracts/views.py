@@ -14,10 +14,8 @@ from drf_spectacular.utils import (
     extend_schema,
     extend_schema_view,
 )
-from rest_framework import permissions
 
 from .models import Contract, NormalizationStatus, OriginalSpecType
-from .pagination import ContractPageNumberPagination
 from .serializers import (
     ContractCreateSerializer,
     ContractSerializer,
@@ -156,10 +154,20 @@ from .views_validation import ContractValidationMixin
                 required=False,
             ),
             OpenApiParameter(
+                name="spec_version",
+                type=OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                description=(
+                    "Filter by original spec version. Works for both ODCS "
+                    "(e.g. '3.1.0', '3.0.2') and ODPS (e.g. '4.1', 'bitol-1.0.0')"
+                ),
+                required=False,
+            ),
+            OpenApiParameter(
                 name="odps_version",
                 type=OpenApiTypes.STR,
                 location=OpenApiParameter.QUERY,
-                description="Filter by ODPS version (e.g., '4.1', '4.0'). Only applies to ODPS contracts",
+                description="Filter by ODPS version (e.g., '4.1', '4.0'). Only applies to ODPS contracts. Prefer spec_version for new integrations.",
                 required=False,
             ),
             OpenApiParameter(
@@ -226,11 +234,36 @@ from .views_validation import ContractValidationMixin
 
         If `original_spec_type` is not provided, it will be auto-detected.
         Supported spec types: ODCS (Open Data Contract Standard) and ODPS (Open Data Product Standard).
+
+        **Phase 227 Wave 1 (227.L9.4) — Documented error codes:**
+
+        - `STRUCTURELESS_CONTRACT` (400) — payload has no resolvable
+          ``models[*].fields[]`` AND no ``schema.fields[]``. The
+          ``error.details.subcode`` carries one of:
+          `STRUCTURELESS_ODPS_NO_PORTS`,
+          `STRUCTURELESS_ODCS_NO_SCHEMA`,
+          `STRUCTURELESS_GENERIC`,
+          `STRUCTURELESS_CYCLIC_PORTS`.
+        - `VALIDATION_ERROR` (400) — Pydantic validation failure
+          (missing `info.name`, malformed JSON, etc.).
+        - `NORMALIZATION_FAILED` (400) — engine could not normalise
+          the document.
+        - `SCHEMA_TOO_DEEP` (400) — nested-properties walker hit the
+          configured `CONTRACTS_MAX_NESTING_DEPTH` (default 20).
+        - `INVALID_YAML` (400) — YAML deserialisation rejected an
+          unsafe construct (e.g., `!!python/object/apply:os.system`).
         """,
         request=ContractCreateSerializer,
         responses={
             201: ContractSerializer,
-            400: OpenApiResponse(description="Validation error or normalization failed"),
+            400: OpenApiResponse(
+                description=(
+                    "Validation error. ``code`` is one of: "
+                    "``STRUCTURELESS_CONTRACT``, ``VALIDATION_ERROR``, "
+                    "``NORMALIZATION_FAILED``, ``SCHEMA_TOO_DEEP``, "
+                    "``INVALID_YAML``."
+                )
+            ),
         },
         tags=["Contracts"],
     ),
@@ -241,11 +274,32 @@ from .views_validation import ContractValidationMixin
 
         If `original_raw` is updated, the contract will be re-normalized.
         All sections will be re-extracted and stored in `hub_contract_json`.
+
+        **Phase 227 Wave 1 (227.L9.4) — Documented error codes:**
+
+        - `STRUCTURELESS_CONTRACT` (400) — re-normalisation produced a
+          structureless payload; same subcode taxonomy as `create`.
+        - `VALIDATION_ERROR` (400) — Pydantic validation failure.
+        - `PRECONDITION_FAILED` (412) — `If-Match` header carries a
+          stale ETag; the response body and `ETag` header carry the
+          server's current value so the client can reconcile.
         """,
         request=ContractUpdateSerializer,
         responses={
             200: ContractSerializer,
-            400: OpenApiResponse(description="Validation error"),
+            400: OpenApiResponse(
+                description=(
+                    "Validation error. ``code`` is one of: "
+                    "``STRUCTURELESS_CONTRACT``, ``VALIDATION_ERROR``."
+                )
+            ),
+            412: OpenApiResponse(
+                description=(
+                    "Precondition failed: ``If-Match`` ETag mismatch. "
+                    "``code`` is ``PRECONDITION_FAILED``; the response "
+                    "carries the server's current ETag for reconciliation."
+                )
+            ),
         },
         tags=["Contracts"],
     ),
@@ -305,9 +359,15 @@ class ContractViewSet(
         """Filter queryset based on user permissions and query parameters (GAP-9.2.2)"""
         user = self.request.user
 
-        # Platform admins can see all contracts
-        if hasattr(user, "is_platform_admin") and user.is_platform_admin:
+        # Platform admins: if they have a tenant context, scope to that tenant
+        # (prevents returning ALL contracts when test users are platform admins).
+        # Only truly cross-tenant queries happen when the admin has no tenant.
+        is_admin = hasattr(user, "is_platform_admin") and user.is_platform_admin
+        admin_tenant_id = getattr(user, "tenant_id", None) if is_admin else None
+        if is_admin and not admin_tenant_id:
             queryset = Contract.objects.all()
+        elif is_admin and admin_tenant_id:
+            queryset = Contract.objects.filter(tenant_id=admin_tenant_id)
         else:
             # Get tenant from request (set by middleware/authentication) or user
             # Priority: request.tenant_id > request.tenant > user.tenant_id > user.tenant
@@ -357,27 +417,6 @@ class ContractViewSet(
             if not tenant_id and hasattr(user, "tenant") and user.tenant:
                 tenant_id = user.tenant.id
 
-            # DEBUG: Log tenant_id retrieval for troubleshooting (always log in test environments)
-            import logging
-            import os
-
-            # Check multiple ways to detect test mode
-            is_test = (
-                os.environ.get("DJANGO_SETTINGS_MODULE", "").endswith("test")
-                or "test" in os.environ.get("PYTEST_CURRENT_TEST", "")
-                or "test" in str(os.environ.get("DJANGO_SETTINGS_MODULE", ""))
-            )
-
-            if is_test:
-                logger = logging.getLogger(__name__)
-                logger.warning(
-                    f"ContractViewSet.get_queryset: tenant_id={tenant_id} (type: {type(tenant_id)}), "
-                    f"user.tenant_id={getattr(user, 'tenant_id', None)}, "
-                    f"user.tenant={getattr(user, 'tenant', None)}, "
-                    f"request.tenant_id={getattr(self.request, 'tenant_id', None)} (type: {type(getattr(self.request, 'tenant_id', None))}), "
-                    f"request.tenant={getattr(self.request, 'tenant', None)}"
-                )
-
             # Regular users can only see contracts in their tenant
             if tenant_id:
                 if isinstance(tenant_id, str):
@@ -391,39 +430,6 @@ class ContractViewSet(
                         queryset = Contract.objects.filter(tenant_id=tenant_id)
                 else:
                     queryset = Contract.objects.filter(tenant_id=tenant_id)
-
-                # DEBUG: Verify queryset has contracts (only in test environments)
-                import os
-
-                # Check multiple ways to detect test mode
-                is_test = (
-                    os.environ.get("DJANGO_SETTINGS_MODULE", "").endswith("test")
-                    or "test" in os.environ.get("PYTEST_CURRENT_TEST", "")
-                    or "pytest" in str(os.environ.get("_", ""))
-                    or "test" in str(os.environ.get("DJANGO_SETTINGS_MODULE", ""))
-                )
-
-                if is_test:
-                    count_before_filtering = queryset.count()
-                    total_for_tenant = Contract.objects.filter(tenant_id=tenant_id).count()
-                    # Always log in test mode to debug the issue
-                    import logging
-
-                    logger = logging.getLogger(__name__)
-                    logger.warning(
-                        f"ContractViewSet.get_queryset: tenant_id={tenant_id} (type: {type(tenant_id)}), "
-                        f"queryset.count()={count_before_filtering}, "
-                        f"Total contracts for tenant: {total_for_tenant}, "
-                        f"request.tenant_id={getattr(self.request, 'tenant_id', None)} (type: {type(getattr(self.request, 'tenant_id', None))}), "
-                        f"user.id={getattr(user, 'id', None) if user else None}, "
-                        f"user.tenant_id={getattr(user, 'tenant_id', None) if user else None}"
-                    )
-                    if count_before_filtering == 0 and total_for_tenant > 0:
-                        # Queryset is empty but contracts exist - this indicates a filtering issue
-                        logger.error(
-                            f"ContractViewSet.get_queryset: CRITICAL - queryset is empty but {total_for_tenant} contracts exist for tenant {tenant_id}. "
-                            f"This suggests a UUID type mismatch or filtering issue."
-                        )
             else:
                 queryset = Contract.objects.none()
                 # Log when tenant_id is None
@@ -459,6 +465,7 @@ class ContractViewSet(
         except Exception as sort_err:
             from django.core.exceptions import FieldError
             from rest_framework.exceptions import ValidationError as DRFValidationError
+
             if isinstance(sort_err, FieldError):
                 raise DRFValidationError(
                     detail={"ordering": str(sort_err)},
@@ -481,13 +488,26 @@ class ContractViewSet(
             # Fallback for Django WSGIRequest (e.g., in tests with APIRequestFactory)
             query_params = request.GET
 
+        # Filter by linked asset (asset detail page, pickers). Mirrors datasets list:
+        # valid UUID filters; invalid UUID → empty (no 500).
+        # NOTE: This class overrides ContractViewSetBase._apply_filtering; duplicate
+        # must match views_base or call super() after refactor.
+        asset_id_param = query_params.get("asset_id")
+        if asset_id_param:
+            import uuid
+
+            try:
+                uuid.UUID(str(asset_id_param))
+            except (ValueError, TypeError):
+                return queryset.none()
+            queryset = queryset.filter(asset_id=asset_id_param)
+
         # Search by info.name or info.title (29.69.3 ContractPicker; LIST_API_PICKER_AUDIT)
         search_term = query_params.get("search")
         if search_term and search_term.strip():
             term = search_term.strip()
-            search_q = (
-                Q(hub_contract_json__info__name__icontains=term)
-                | Q(hub_contract_json__info__title__icontains=term)
+            search_q = Q(hub_contract_json__info__name__icontains=term) | Q(
+                hub_contract_json__info__title__icontains=term
             )
             queryset = queryset.filter(search_q)
 
@@ -559,9 +579,8 @@ class ContractViewSet(
                     elif owner_email:
                         if email_match:
                             contract_ids.append(contract.id)
-                    elif owner_name:
-                        if name_match:
-                            contract_ids.append(contract.id)
+                    elif owner_name and name_match:
+                        contract_ids.append(contract.id)
             except Exception as e:
                 # Log the error for debugging but don't fail silently
                 import logging
@@ -663,15 +682,28 @@ class ContractViewSet(
             else:
                 queryset = queryset.none()
 
-        # Filter by server_type
+        # Filter by server_type — uses JSONB @> containment because servers is an array of objects
         server_type = query_params.get("server_type")
         if server_type:
-            queryset = queryset.filter(hub_contract_json__servers__type=server_type)
+            queryset = queryset.filter(
+                hub_contract_json__contains={"servers": [{"type": server_type}]}
+            )
 
-        # Filter by server_url
+        # Filter by server_url — iterate in Python (icontains not supported via @>)
         server_url = query_params.get("server_url")
         if server_url:
-            queryset = queryset.filter(hub_contract_json__servers__url__icontains=server_url)
+            server_url_lower = server_url.lower()
+            contract_ids = [
+                c.id
+                for c in queryset
+                if c.hub_contract_json
+                and any(
+                    server_url_lower in str(s.get("url", "")).lower()
+                    for s in c.hub_contract_json.get("servers", [])
+                    if isinstance(s, dict)
+                )
+            ]
+            queryset = queryset.filter(id__in=contract_ids)
 
         # Filter by min_availability (from servicelevels[])
         min_availability = query_params.get("min_availability")
@@ -740,17 +772,24 @@ class ContractViewSet(
                 else:
                     queryset = queryset.none()
 
-        # Filter by model_name
+        # Filter by model_name — uses JSONB @> containment because models is an array of objects
         model_name = query_params.get("model_name")
         if model_name:
-            queryset = queryset.filter(hub_contract_json__models__name=model_name)
+            queryset = queryset.filter(
+                hub_contract_json__contains={"models": [{"name": model_name}]}
+            )
 
         # Filter by spec_type (ODPS-specific filtering)
         spec_type = query_params.get("spec_type")
         if spec_type:
             queryset = queryset.filter(original_spec_type=spec_type)
 
-        # Filter by odps_version (ODPS-specific filtering)
+        # Filter by spec_version (universal — works for ODCS and ODPS)
+        spec_version = query_params.get("spec_version")
+        if spec_version:
+            queryset = queryset.filter(original_spec_version=spec_version)
+
+        # Filter by odps_version (legacy — prefer spec_version)
         odps_version = query_params.get("odps_version")
         if odps_version:
             # Only apply to ODPS contracts
@@ -835,9 +874,7 @@ class ContractViewSet(
 
         for field in order_fields:
             field_name = field.lstrip("-")  # Remove leading minus for comparison
-            if field in sort_mapping:
-                ordering_list.append(sort_mapping[field])
-            elif field.startswith("-") and field[1:] in sort_mapping:
+            if field in sort_mapping or (field.startswith("-") and field[1:] in sort_mapping):
                 ordering_list.append(sort_mapping[field])
             elif field_name in valid_db_fields:
                 # Allow valid database fields

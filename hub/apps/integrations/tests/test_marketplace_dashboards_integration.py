@@ -17,6 +17,7 @@ the test container.
 
 import json
 import os
+import unittest
 from pathlib import Path
 
 import pytest
@@ -67,8 +68,13 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
             f"http://localhost:{api_port}",
             "http://api-service:8000",
         ]
-        self.grafana_url = _first_reachable(grafana_candidates, "/api/health") or grafana_candidates[1]
-        self.prometheus_url = _first_reachable(prometheus_candidates, "/api/v1/status/config") or prometheus_candidates[1]
+        self.grafana_url = (
+            _first_reachable(grafana_candidates, "/api/health") or grafana_candidates[1]
+        )
+        self.prometheus_url = (
+            _first_reachable(prometheus_candidates, "/api/v1/status/config")
+            or prometheus_candidates[1]
+        )
         api_base = _first_reachable(api_candidates, "/metrics/") or api_candidates[1]
         self.api_metrics_url = f"{api_base.rstrip('/')}/metrics/"
 
@@ -91,7 +97,7 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
                 f"Grafana should be accessible (got {response.status_code})",
             )
         except requests.exceptions.RequestException as e:
-            pytest.skip(f"Grafana not accessible: {e}")
+            raise unittest.SkipTest(f"Grafana not accessible: {e}")
 
     def test_prometheus_is_accessible(self):
         """Test that Prometheus service is accessible"""
@@ -103,7 +109,7 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
                 f"Prometheus should be accessible (got {response.status_code})",
             )
         except requests.exceptions.RequestException as e:
-            pytest.skip(f"Prometheus not accessible: {e}")
+            raise unittest.SkipTest(f"Prometheus not accessible: {e}")
 
     def test_metrics_endpoint_is_accessible(self):
         """Test that API metrics endpoint is accessible"""
@@ -117,7 +123,7 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
             # Check that response contains Prometheus format
             self.assertIn("text/plain", response.headers.get("Content-Type", "").lower())
         except requests.exceptions.RequestException as e:
-            pytest.skip(f"Metrics endpoint not accessible: {e}")
+            raise unittest.SkipTest(f"Metrics endpoint not accessible: {e}")
 
     def test_marketplace_metrics_are_exposed(self):
         """Test that marketplace metrics endpoint is accessible and returns Prometheus format
@@ -164,7 +170,10 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
 
             if found_any:
                 # Great! Metrics are already exposed
-                self.assertTrue(True, "Marketplace metrics are exposed")
+                self.assertTrue(
+                    has_prometheus_format,
+                    "Marketplace metrics should be exposed in Prometheus format",
+                )
             else:
                 # Metrics not exposed yet - this is expected if no operations have occurred
                 # The metrics endpoint is still valid and will expose metrics once operations start
@@ -172,7 +181,7 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
                 pass
 
         except requests.exceptions.RequestException as e:
-            pytest.skip(f"Metrics endpoint not accessible: {e}")
+            raise unittest.SkipTest(f"Metrics endpoint not accessible: {e}")
 
     def test_prometheus_has_marketplace_alerts(self):
         """Test that Prometheus has loaded marketplace alert rules"""
@@ -201,9 +210,8 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
                 self.assertTrue(alerts_file.exists(), "Marketplace alerts file should exist")
                 # If alerts file exists but not loaded, it's a configuration issue
                 # but not a test failure - alerts will be loaded on next reload
-                pytest.skip(
-                    "Marketplace alerts not yet loaded in Prometheus "
-                    "(may need reload or restart)"
+                raise unittest.SkipTest(
+                    "Marketplace alerts not yet loaded in Prometheus (may need reload or restart)"
                 )
             else:
                 # Verify at least one marketplace alert group exists
@@ -217,10 +225,10 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
                 for group in marketplace_groups:
                     self.assertIn("rules", group, "Alert group should have rules")
         except requests.exceptions.RequestException as e:
-            pytest.skip(f"Prometheus not accessible: {e}")
+            raise unittest.SkipTest(f"Prometheus not accessible: {e}")
 
     def test_dashboards_can_be_imported_via_api(self):
-        """Test that dashboards can be imported into Grafana via API"""
+        """Test that dashboard JSON structure is valid for Grafana import"""
         try:
             # First verify Grafana is accessible
             health_response = requests.get(
@@ -229,13 +237,13 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
                 timeout=5,
             )
             if health_response.status_code not in [200, 401]:
-                pytest.skip("Grafana not accessible")
+                raise unittest.SkipTest("Grafana not accessible")
 
             # Read a dashboard file
             dashboard_file = self.dashboards_dir / "marketplace-connections-overview.json"
             self.assertTrue(dashboard_file.exists(), "Dashboard file should exist")
 
-            with open(dashboard_file, "r") as f:
+            with open(dashboard_file) as f:
                 dashboard_data = json.load(f)
 
             # Verify dashboard structure
@@ -255,7 +263,7 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
                     field, dashboard_obj, f"Dashboard should have {field} field for import"
                 )
         except requests.exceptions.RequestException as e:
-            pytest.skip(f"Grafana not accessible: {e}")
+            raise unittest.SkipTest(f"Grafana not accessible: {e}")
 
     def test_dashboard_prometheus_queries_are_valid(self):
         """Test that dashboard Prometheus queries are syntactically valid"""
@@ -269,10 +277,11 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
         for dashboard_name in dashboard_files:
             dashboard_path = self.dashboards_dir / dashboard_name
             with self.subTest(dashboard=dashboard_name):
-                with open(dashboard_path, "r") as f:
+                with open(dashboard_path) as f:
                     dashboard = json.load(f)
 
                 panels = dashboard["dashboard"].get("panels", [])
+                has_marketplace_metric = False
 
                 for panel in panels:
                     targets = panel.get("targets", [])
@@ -302,8 +311,12 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
                                     "marketplace_api_call",
                                 ]
                             ):
-                                # Valid marketplace query
-                                self.assertTrue(True, "Query references marketplace metrics")
+                                has_marketplace_metric = True
+
+                self.assertTrue(
+                    has_marketplace_metric,
+                    f"Dashboard {dashboard_name} should have at least one panel referencing marketplace metrics",
+                )
 
     def test_all_dashboards_have_valid_prometheus_queries(self):
         """Test that all dashboards have valid Prometheus query syntax"""
@@ -317,7 +330,7 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
         for dashboard_name in dashboard_files:
             dashboard_path = self.dashboards_dir / dashboard_name
             with self.subTest(dashboard=dashboard_name):
-                with open(dashboard_path, "r") as f:
+                with open(dashboard_path) as f:
                     dashboard = json.load(f)
 
                 panels = dashboard["dashboard"].get("panels", [])
@@ -385,7 +398,7 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
         for dashboard_name in dashboard_files:
             dashboard_path = self.dashboards_dir / dashboard_name
             with self.subTest(dashboard=dashboard_name):
-                with open(dashboard_path, "r") as f:
+                with open(dashboard_path) as f:
                     dashboard = json.load(f)
 
                 # Verify top-level structure
@@ -404,7 +417,7 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
             content = response.text
             self.assertGreater(len(content), 0, "Metrics endpoint should return content")
         except requests.exceptions.RequestException as e:
-            pytest.skip(f"Metrics endpoint not accessible: {e}")
+            raise unittest.SkipTest(f"Metrics endpoint not accessible: {e}")
 
     def test_prometheus_handles_missing_alerts(self):
         """Test that Prometheus handles missing alerts gracefully"""
@@ -416,7 +429,7 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
             # Should return valid structure even if no alerts are configured
             self.assertIn("data", data)
         except requests.exceptions.RequestException as e:
-            pytest.skip(f"Prometheus not accessible: {e}")
+            raise unittest.SkipTest(f"Prometheus not accessible: {e}")
 
     def test_grafana_handles_invalid_dashboard_import(self):
         """Test that Grafana handles invalid dashboard import gracefully"""
@@ -428,7 +441,7 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
                 timeout=5,
             )
             if health_response.status_code not in [200, 401]:
-                pytest.skip("Grafana not accessible")
+                raise unittest.SkipTest("Grafana not accessible")
 
             # Test with invalid dashboard structure (missing required fields)
             invalid_dashboard = {
@@ -443,4 +456,4 @@ class MarketplaceDashboardsIntegrationTest(TestCase):
             self.assertNotIn("panels", invalid_dashboard["dashboard"])
             self.assertNotIn("schemaVersion", invalid_dashboard["dashboard"])
         except requests.exceptions.RequestException as e:
-            pytest.skip(f"Grafana not accessible: {e}")
+            raise unittest.SkipTest(f"Grafana not accessible: {e}")

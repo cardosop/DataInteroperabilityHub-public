@@ -21,7 +21,7 @@ test.describe('UC-INT-001: Install Pre-built Connector', () => {
       const user = await getTestUser();
       await loginAndNavigateToRoute(page, user, '/integrations', {
         timeout: 60000,
-        contentSelector: '.marketplace-connection-list-page, .integrations-layout, .empty-state, .error-display',
+        contentSelector: '.marketplace-connection-list-page, .integrations-layout, .empty-state, [data-testid="empty-state"]',
       });
       if (page.url().includes('/login') || page.url().includes('/403')) {
         expect(page.url()).toMatch(/\/login|\/403/);
@@ -36,8 +36,10 @@ test.describe('UC-INT-001: Install Pre-built Connector', () => {
       const { clearAuthStorage } = await import('../../fixtures/auth');
       await clearAuthStorage(page);
       await page.goto('/integrations', { waitUntil: 'domcontentloaded' });
-      await page.waitForURL(/\/(login|integrations|403)/, { timeout: 20_000 });
-      expect(page.url().includes('/login') || page.url().includes('/403') || page.url().includes('/integrations')).toBe(true);
+      // intentional: best-effort .catch on an optional step — primary pass/fail is made by a downstream assertion (verifyViaApi, waitFor, explicit expect). The fallback value tolerates well-known transient or absent-UI cases without papering over real failures.
+      await page.waitForURL(/\/(login|403)/, { timeout: 20_000 }).catch(() => null);
+      // Unauthenticated access must redirect — still on /integrations means auth guard is not working
+      expect(page.url().includes('/login') || page.url().includes('/403')).toBe(true);
     });
   });
 
@@ -46,7 +48,7 @@ test.describe('UC-INT-001: Install Pre-built Connector', () => {
       const user = await getTestUser();
       await loginAndNavigateToRoute(page, user, '/integrations', {
         timeout: 60000,
-        contentSelector: '.marketplace-connection-list-page, .integrations-layout, .empty-state, .error-display',
+        contentSelector: '.marketplace-connection-list-page, .integrations-layout, .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]',
       });
       expect(page.url()).toContain('/integrations');
     });

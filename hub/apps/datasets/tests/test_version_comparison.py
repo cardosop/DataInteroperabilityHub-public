@@ -4,12 +4,15 @@ Unit tests for Version Comparison
 Tests for schema diff visualization, data diff, and side-by-side comparison.
 """
 
+import uuid
+
 import pytest
 
 from hub.apps.assets.models import Asset, AssetStatus
 from hub.apps.datasets.models import Dataset
 from hub.apps.datasets.tests.test_base import DatasetsTestBase
-from hub.apps.datasets.version_comparison import CompatibilityLevel, VersionComparisonService
+from hub.apps.datasets.schema_evolution import CompatibilityLevel
+from hub.apps.datasets.version_comparison import VersionComparisonService
 from hub.apps.datasets.versioning import VersionHistoryManager
 from hub.apps.files.models import File, FileStatus
 
@@ -199,6 +202,30 @@ class VersionComparisonServiceTest(DatasetsTestBase):
         self.assertEqual(comparison.data_diff.row_count_diff, 100)
         self.assertEqual(comparison.data_diff.row_count_percent_change, 100.0)
         self.assertTrue(comparison.data_diff.sample_data_diff["samples_changed"])
+
+    def test_compare_versions_without_data_diff(self):
+        """compare_versions with include_data_diff=False skips data diff."""
+        v1 = Dataset.objects.create(
+            tenant=self.tenant, asset=self.asset, file=self.file,
+            schema_json={"fields": [{"name": "col1", "data_type": "string"}]},
+            row_count=100, format="CSV", version=1, created_by=self.user,
+        )
+        file2 = File.objects.create(
+            tenant=self.tenant, name="v2.csv", content_type="text/csv",
+            size=2000, status=FileStatus.ACTIVE, storage_path="t/v2.csv",
+            content_sha256="abc", created_by=self.user,
+        )
+        v2 = Dataset.objects.create(
+            tenant=self.tenant, asset=self.asset, file=file2,
+            schema_json={"fields": [{"name": "col1", "data_type": "integer"}]},
+            row_count=200, format="CSV", version=2, created_by=self.user,
+        )
+
+        comparison = VersionComparisonService.compare_versions(
+            v1, v2, include_data_diff=False
+        )
+        self.assertIsNone(comparison.data_diff)
+        self.assertIsNotNone(comparison.schema_diff)
 
     def test_side_by_side_comparison(self):
         """Test side-by-side comparison generation"""
@@ -408,26 +435,22 @@ class VersionComparisonServiceTest(DatasetsTestBase):
 
         comparison = VersionComparisonService.compare_versions(v1, v2)
 
-        # Should return comparison
-        self.assertIsNotNone(comparison)
+        self.assertIsNotNone(comparison.schema_diff,
+                             "compare_versions must populate schema_diff")
 
     # ========== FAILURE SCENARIOS ==========
 
     def test_version_comparison_failure_nonexistent_versions(self):
         """Test version comparison with non-existent versions (failure scenario)"""
-        import uuid
 
         fake_v1 = Dataset(id=uuid.uuid4(), tenant=self.tenant, asset=self.asset, file=self.file)
         fake_v2 = Dataset(id=uuid.uuid4(), tenant=self.tenant, asset=self.asset, file=self.file)
 
-        # Should handle non-existent versions gracefully
-        try:
-            comparison = VersionComparisonService.compare_versions(fake_v1, fake_v2)
-            # If succeeds, should return comparison or handle gracefully
-            self.assertIsNone(comparison) or self.assertIsNotNone(comparison)
-        except Exception:
-            # If fails, that's acceptable for non-existent versions
-            pass
+        # Non-existent (unsaved) versions — compare_versions returns a
+        # VersionComparison without raising (graceful degradation).
+        comparison = VersionComparisonService.compare_versions(fake_v1, fake_v2)
+        self.assertIsNotNone(comparison.schema_diff,
+                             "schema_diff must be populated even for non-persisted datasets")
 
     def test_version_comparison_failure_same_version(self):
         """Test version comparison with same version (failure scenario)"""
@@ -441,11 +464,11 @@ class VersionComparisonServiceTest(DatasetsTestBase):
             created_by=self.user,
         )
 
-        # Compare same version to itself
+        # Compare same version to itself — no changes expected.
         comparison = VersionComparisonService.compare_versions(v1, v1)
 
-        # Should handle same version gracefully
-        self.assertIsNotNone(comparison)
+        self.assertEqual(len(comparison.schema_diff.changes), 0,
+                         "Same-version comparison must produce zero changes")
 
     # ========== EDGE CASES ==========
 
@@ -484,7 +507,6 @@ class VersionComparisonServiceTest(DatasetsTestBase):
         comparison = VersionComparisonService.compare_versions(v1, v2)
 
         # Should return comparison with no changes
-        self.assertIsNotNone(comparison)
         self.assertEqual(len(comparison.schema_diff.changes), 0)
 
     def test_version_comparison_edge_case_empty_schemas(self):
@@ -522,11 +544,11 @@ class VersionComparisonServiceTest(DatasetsTestBase):
         comparison = VersionComparisonService.compare_versions(v1, v2)
 
         # Should handle empty schemas gracefully
-        self.assertIsNotNone(comparison)
+        self.assertEqual(len(comparison.schema_diff.changes), 0)
 
     # ========== ERROR HANDLING ==========
 
-    def test_version_comparison_error_handling(self):
+    def test_compare_versions_valid_datasets(self):
         """Test error handling in version comparison"""
         v1 = Dataset.objects.create(
             tenant=self.tenant,
@@ -558,13 +580,6 @@ class VersionComparisonServiceTest(DatasetsTestBase):
             created_by=self.user,
         )
 
-        # Should handle errors gracefully
-        try:
-            comparison = VersionComparisonService.compare_versions(v1, v2)
-            # Should return comparison
-            self.assertIsNotNone(comparison)
-            # Verify comparison has expected attributes
-            self.assertIsNotNone(comparison.schema_diff)
-        except Exception:
-            # If raises exception, that's a problem
-            self.fail("compare_versions should handle errors gracefully")
+        comparison = VersionComparisonService.compare_versions(v1, v2)
+        self.assertIsNotNone(comparison.schema_diff,
+                             "compare_versions must populate schema_diff for valid datasets")

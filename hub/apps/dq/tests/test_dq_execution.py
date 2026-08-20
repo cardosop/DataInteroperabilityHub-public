@@ -6,13 +6,11 @@ S3StorageClient uses real S3/MinIO with skipTest if unavailable.
 DQServiceClient uses httpx.MockTransport to verify endpoint construction (test utility, not mock).
 """
 
-import uuid
+import contextlib
 
 import httpx
 import pytest
 from django.contrib.auth import get_user_model
-from django.test import TestCase
-from django.utils import timezone
 
 from hub.apps.assets.models import Asset, AssetStatus, DQStatus
 from hub.apps.datasets.models import Dataset
@@ -22,7 +20,6 @@ from hub.apps.dq.tests.test_base import DQTestBase
 from hub.apps.dq.views import execute_dq_run
 from hub.apps.files.models import File, FileStatus
 from hub.apps.files.storage import S3StorageClient
-from hub.apps.jobs.models import Job, JobStatus, JobType
 
 pytestmark = pytest.mark.django_db(transaction=True)
 User = get_user_model()
@@ -50,7 +47,7 @@ class DQExecutionTest(DQTestBase):
             )
             # Update file storage_path to match what was actually saved
             self.file.storage_path = storage_path
-            self.file.save(update_fields=['storage_path'])
+            self.file.save(update_fields=["storage_path"])
             self.storage_available = True
         except Exception:
             # Storage may not be available - tests will handle gracefully
@@ -123,8 +120,9 @@ class DQExecutionTest(DQTestBase):
         self.assertEqual(dq_run.status, DQRunStatus.SUCCEEDED)
         self.assertEqual(dq_run.overall_status, "PASS")
         self.assertEqual(dq_run.quality_score, 95.5)
-        self.assertIsNotNone(dq_run.completed_at)
         self.assertIsNotNone(dq_run.started_at)
+        self.assertIsNotNone(dq_run.completed_at)
+        self.assertGreaterEqual(dq_run.completed_at, dq_run.started_at)
 
         # Verify metering information
         self.assertIn("metering", dq_run.details_json)
@@ -187,11 +185,15 @@ class DQExecutionTest(DQTestBase):
         test_client = DQServiceClient()
         transport = httpx.MockTransport(handler)
         test_client.client = httpx.Client(transport=transport, base_url=test_client.base_url)
-        
+
         # Disable caching for this test to ensure fresh results
-        from django.core.cache import cache
         import hashlib
-        cache_key = f"dq:run:{hashlib.sha256(b'id,name\n1,Test\n2,Sample').hexdigest()}:intake_basic_gx"
+
+        from django.core.cache import cache
+
+        cache_key = (
+            f"dq:run:{hashlib.sha256(b'id,name\n1,Test\n2,Sample').hexdigest()}:intake_basic_gx"
+        )
         cache.delete(cache_key)  # Clear any cached result
 
         # Temporarily replace DQServiceClient in views module
@@ -204,11 +206,13 @@ class DQExecutionTest(DQTestBase):
             # Execute DQ run with caching disabled
             # Patch the run_dq call to disable caching
             original_run_dq = test_client.run_dq
+
             def run_dq_no_cache(*args, **kwargs):
-                kwargs['use_cache'] = False
+                kwargs["use_cache"] = False
                 return original_run_dq(*args, **kwargs)
+
             test_client.run_dq = run_dq_no_cache
-            
+
             # Execute DQ run
             execute_dq_run(str(dq_run.id))
         finally:
@@ -247,17 +251,21 @@ class DQExecutionTest(DQTestBase):
         test_client = DQServiceClient()
         transport = httpx.MockTransport(handler)
         test_client.client = httpx.Client(transport=transport, base_url=test_client.base_url)
-        
+
         # Disable caching and circuit breaker fallback for this test
-        from django.core.cache import cache
         import hashlib
+
+        from django.core.cache import cache
+
         cache_key = f"dq:run:{hashlib.sha256(b'').hexdigest()}:intake_basic_gx"
         cache.delete(cache_key)  # Clear any cached result
-        
+
         # Temporarily disable circuit breaker fallback by patching it
         original_call = test_client._circuit_breaker.call
+
         def call_without_fallback(func, fallback=None):
             return func()
+
         test_client._circuit_breaker.call = call_without_fallback
 
         # Temporarily replace DQServiceClient in views module
@@ -281,6 +289,76 @@ class DQExecutionTest(DQTestBase):
         self.assertEqual(dq_run.status, DQRunStatus.FAILED)
         self.assertIsNotNone(dq_run.completed_at)
         self.assertIn("error", dq_run.details_json)
+
+    def test_execute_dq_run_circuit_breaker_open_fallback(self):
+        """Circuit breaker OPEN → fallback UNKNOWN result returned.
+
+        Unlike test_execute_dq_run_failure (which patches away the circuit
+        breaker), this test actually opens the breaker via repeated failures
+        and verifies that execute_dq_run processes the fallback response:
+        SUCCEEDED + overall_status=UNKNOWN + quality_score=0.0."""
+        if not self.storage_available:
+            self.skipTest("Storage not available")
+
+        dq_run = DQRun.objects.create(
+            tenant=self.tenant,
+            file=self.file,
+            job=self.job,
+            profile_key="intake_basic_gx",
+            engine=DQEngine.GREAT_EXPECTATIONS,
+            status=DQRunStatus.PENDING,
+        )
+
+        # Force the dq-service circuit breaker OPEN via repeated failures.
+        # We construct a real client, then force the breaker open.
+        from hub.apps.core.resilience.circuit_breaker import CircuitBreakerState
+        from hub.apps.core.resilience.service_breakers import get_shared_circuit_breaker
+
+        breaker = get_shared_circuit_breaker("dq-service")
+        breaker.reset()
+
+        # Use MockTransport to deliver 500s so the breaker opens.
+        def failing_handler(request):
+            raise Exception("simulated service crash")
+
+        test_client = DQServiceClient()
+        transport = httpx.MockTransport(failing_handler)
+        test_client.client = httpx.Client(
+            transport=transport,
+            base_url=test_client.base_url,
+        )
+
+        # Open the breaker by exhausting failure threshold.
+        for _ in range(breaker.failure_threshold + 1):
+            with contextlib.suppress(Exception):
+                test_client._circuit_breaker.call(
+                    lambda: test_client.client.get("/health"),
+                )
+
+        self.assertEqual(breaker.get_state(), CircuitBreakerState.OPEN)
+
+        # Now inject this client (with OPEN breaker) into the views module.
+        import hub.apps.dq.views as views_module
+
+        original_dq_client_class = views_module.DQServiceClient
+        views_module.DQServiceClient = lambda: test_client
+
+        try:
+            execute_dq_run(str(dq_run.id))
+        finally:
+            views_module.DQServiceClient = original_dq_client_class
+            if hasattr(test_client, "client") and test_client.client:
+                test_client.client.close()
+            breaker.reset()
+
+        dq_run.refresh_from_db()
+        # The run "succeeds" because it got a fallback result.
+        self.assertEqual(dq_run.status, DQRunStatus.SUCCEEDED)
+        self.assertEqual(dq_run.overall_status, "UNKNOWN")
+        self.assertEqual(dq_run.quality_score, 0.0)
+        self.assertEqual(len(dq_run.checks_json), 0)
+        self.assertIn("metadata", dq_run.details_json)
+        self.assertIn("DQ service unavailable", dq_run.details_json["metadata"]["error"])
 
     def test_execute_dq_run_no_file_found(self):
         """Test DQ run execution when no file is found (error handling)"""
@@ -332,14 +410,17 @@ class DQExecutionTest(DQTestBase):
             status=DQRunStatus.PENDING,
         )
 
-        # Execute DQ run - should handle storage error gracefully
-        try:
-            execute_dq_run(str(dq_run.id))
-        except Exception:
-            # If storage unavailable, DQ run should be marked as failed
-            pass
+        # Execute DQ run — execute_dq_run MUST trap the storage error
+        # internally and transition the status to FAILED. If it throws
+        # the test errors, revealing an unhandled code path.
+        execute_dq_run(str(dq_run.id))
 
         # Verify DQ run was marked as failed
         dq_run.refresh_from_db()
-        # Status could be FAILED or still PENDING if error occurred before status update
-        self.assertIn(dq_run.status, [DQRunStatus.FAILED, DQRunStatus.PENDING])
+        self.assertEqual(
+            dq_run.status,
+            DQRunStatus.FAILED,
+            "execute_dq_run must set FAILED when storage is unavailable; "
+            "PENDING means the error handler never ran",
+        )
+        self.assertIn("error", dq_run.details_json)

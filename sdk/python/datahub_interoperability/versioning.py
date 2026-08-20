@@ -3,7 +3,9 @@ Versioning operations for DataHub SDK.
 
 Provides methods for querying version history, schema evolution, time-travel queries, and version comparison.
 """
-from typing import Dict, Any, Optional
+
+from typing import Any, Dict, Optional
+
 from .client import DataHubClient
 
 
@@ -134,8 +136,7 @@ class VersioningAPI:
             Comparison data with schema and data differences
         """
         params = {
-            "version1_id": version1_id,
-            "version2_id": version2_id,
+            "version1": version1_id,
+            "version2": version2_id,
         }
-        return await self.client.get(f"datasets/{dataset_id}/compare/", params=params)
-
+        return await self.client.get(f"datasets/{dataset_id}/versions/compare/", params=params)

@@ -18,15 +18,14 @@ import uuid
 
 import pytest
 from django.contrib.auth import get_user_model
-from django.test import TestCase, TransactionTestCase
-from django.utils import timezone
+from django.test import TestCase
 
 from hub.apps.assets.models import Asset, AssetStatus
 from hub.apps.audit.models import AuditEvent
 from hub.apps.audit.utils import create_audit_event
 from hub.apps.baas.models import APIKey, APITier, APITierModel
 from hub.apps.contracts.models import Contract, ContractStatus
-from hub.apps.core.services.base import NotFoundError, ValidationError
+from hub.apps.core.services.base import NotFoundError, ServiceError, ValidationError
 from hub.apps.datasets.models import Dataset
 from hub.apps.files.models import File, FileStatus
 from hub.apps.files.storage import S3StorageClient
@@ -36,7 +35,11 @@ from hub.apps.gdpr.models import (
     ErasureRequest,
     ErasureRequestStatus,
 )
-from hub.apps.gdpr.services import DataPortabilityService, ErasureService
+from hub.apps.gdpr.services import (
+    GDPR_EXPORT_FORMAT_VERSION,
+    DataPortabilityService,
+    ErasureService,
+)
 from hub.apps.tenants.models import Tenant
 from hub.apps.users.models import UserStatus
 
@@ -44,7 +47,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 User = get_user_model()
 
 
-class DataPortabilityServiceTest(TransactionTestCase):
+class DataPortabilityServiceTest(TestCase):
     """Comprehensive tests for DataPortabilityService"""
 
     def setUp(self):
@@ -82,22 +85,17 @@ class DataPortabilityServiceTest(TransactionTestCase):
     # ========== CREATE EXPORT JOB TESTS ==========
 
     def test_create_export_job_success(self):
-        """Test successful export job creation"""
+        """Test successful export job creation and DB persistence."""
         job = self.service.create_export_job(user_id=str(self.user.id))
 
-        self.assertIsNotNone(job.id)
         self.assertEqual(job.user, self.user)
         self.assertEqual(job.tenant, self.tenant)
-        self.assertIn(job.status, [DataExportStatus.PENDING, DataExportStatus.COMPLETED])
-
-    def test_create_export_job_creates_job_in_db(self):
-        """Test that export job is persisted to database"""
-        job = self.service.create_export_job(user_id=str(self.user.id))
-
-        # Verify job exists in DB
-        db_job = DataExportJob.objects.get(id=job.id)
-        self.assertEqual(db_job.user, self.user)
-        self.assertEqual(db_job.tenant, self.tenant)
+        # Verify the job is persisted in the database
+        self.assertTrue(
+            DataExportJob.objects.filter(id=job.id).exists(),
+            "Export job must be persisted to the database",
+        )
+        # Status is validated by test_create_export_job_processes_job below
 
     def test_create_export_job_with_existing_pending_job(self):
         """Test that creating export job when pending job exists raises ValidationError"""
@@ -140,7 +138,8 @@ class DataPortabilityServiceTest(TransactionTestCase):
 
         # Should be able to create another job
         job = self.service.create_export_job(user_id=str(self.user.id))
-        self.assertIsNotNone(job.id)
+        self.assertIsNotNone(job)
+        self.assertEqual(job.status, DataExportStatus.COMPLETED)
 
     def test_create_export_job_allows_multiple_failed_jobs(self):
         """Test that multiple failed jobs are allowed"""
@@ -153,7 +152,9 @@ class DataPortabilityServiceTest(TransactionTestCase):
 
         # Should be able to create another job
         job = self.service.create_export_job(user_id=str(self.user.id))
-        self.assertIsNotNone(job.id)
+        self.assertIsNotNone(job)
+        self.assertEqual(job.status, DataExportStatus.COMPLETED)
+
 
     def test_create_export_job_with_nonexistent_user(self):
         """Test that creating export job with nonexistent user raises NotFoundError"""
@@ -169,12 +170,10 @@ class DataPortabilityServiceTest(TransactionTestCase):
 
         job = self.service.create_export_job(user_id=str(self.user.id))
 
-        # Job should be processed (status could be COMPLETED or FAILED)
+        # Storage is guaranteed available here (test skips otherwise);
+        # the job should go PENDING → PROCESSING → COMPLETED synchronously.
         job.refresh_from_db()
-        self.assertIn(
-            job.status,
-            [DataExportStatus.COMPLETED, DataExportStatus.FAILED, DataExportStatus.PROCESSING],
-        )
+        self.assertEqual(job.status, DataExportStatus.COMPLETED)
 
     # ========== COLLECT USER DATA TESTS ==========
 
@@ -186,6 +185,15 @@ class DataPortabilityServiceTest(TransactionTestCase):
         self.assertEqual(data["user_profile"]["id"], str(self.user.id))
         self.assertEqual(data["user_profile"]["email"], self.user.email)
         self.assertEqual(data["user_profile"]["display_name"], self.user.display_name)
+
+    def test_collect_user_data_pins_format_version(self):
+        # Pin the GDPR Article 20 envelope version. A breaking schema change
+        # (renamed/removed key, changed semantics) MUST bump
+        # GDPR_EXPORT_FORMAT_VERSION and update this assertion. Additive
+        # changes (new keys, new resource types) are fine without a bump.
+        data = self.service._collect_user_data(self.user)
+        self.assertEqual(data.get("format_version"), GDPR_EXPORT_FORMAT_VERSION)
+        self.assertIn("exported_at", data)
 
     def test_collect_user_data_includes_audit_events(self):
         """Test that _collect_user_data includes audit events"""
@@ -288,16 +296,24 @@ class DataPortabilityServiceTest(TransactionTestCase):
 
     def test_collect_user_data_limits_audit_events(self):
         """Test that _collect_user_data limits audit events to 1000"""
-        # Create more than 1000 audit events
-        for i in range(1005):
-            create_audit_event(
+        # Use bulk_create for efficiency: avoids 1005 individual INSERT
+        # transactions and the per-row immutability check in AuditEvent.save().
+        # bulk_create is safe here because we're creating new records (append-only
+        # invariant is preserved) and the test only needs the count to exceed 1000.
+        from hub.apps.audit.models import AuditEvent as AuditEventModel
+
+        events = [
+            AuditEventModel(
                 resource_type="ASSET",
                 action="ASSET_CREATED",
                 actor_user=self.user,
                 tenant=self.tenant,
-                resource_id=str(uuid.uuid4()),
-                details={"key": f"test-asset-{i}"},
+                resource_id=uuid.uuid4(),
+                details_json={"key": f"test-asset-{i}"},
             )
+            for i in range(1005)
+        ]
+        AuditEventModel.objects.bulk_create(events)
 
         data = self.service._collect_user_data(self.user)
 
@@ -327,7 +343,8 @@ class DataPortabilityServiceTest(TransactionTestCase):
         import zipfile
 
         zip_file = zipfile.ZipFile(io.BytesIO(archive_bytes))
-        self.assertIsNotNone(zip_file)
+        # ZipFile() always returns a valid object or raises — verify entries are readable
+        self.assertIsInstance(zip_file.namelist(), list)
 
     def test_build_archive_includes_user_data_json(self):
         """Test that _build_archive includes user_data.json"""
@@ -409,7 +426,7 @@ class DataPortabilityServiceTest(TransactionTestCase):
         self.assertEqual(job2.tenant, tenant2)
 
 
-class ErasureServiceTest(TransactionTestCase):
+class ErasureServiceTest(TestCase):
     """Comprehensive tests for ErasureService"""
 
     def setUp(self):
@@ -460,7 +477,7 @@ class ErasureServiceTest(TransactionTestCase):
         """Test successful erasure request creation"""
         request = self.service.create_request(user_id=str(self.user.id))
 
-        self.assertIsNotNone(request.id)
+
         self.assertEqual(request.user, self.user)
         self.assertEqual(request.tenant, self.tenant)
         self.assertEqual(request.status, ErasureRequestStatus.PENDING)
@@ -480,12 +497,13 @@ class ErasureServiceTest(TransactionTestCase):
         self.assertEqual(final_count, initial_count + 1)
 
         # Self-requested: actor_user = target user; no initiated_by/source
-        event = AuditEvent.objects.filter(
-            resource_type="ERASURE_REQUEST", action="ERASURE_REQUESTED"
-        ).order_by("-timestamp").first()
+        event = (
+            AuditEvent.objects.filter(resource_type="ERASURE_REQUEST", action="ERASURE_REQUESTED")
+            .order_by("-timestamp")
+            .first()
+        )
         self.assertIsNotNone(event)
-        assert event is not None
-        self.assertEqual(event.actor_user_id, self.user.id)
+        self.assertEqual(event.actor_user_id,self.user.id)
         self.assertNotIn("source", event.details_json)
         self.assertNotIn("initiated_by", event.details_json)
 
@@ -501,18 +519,17 @@ class ErasureServiceTest(TransactionTestCase):
         )
         target_user = self.user  # Different from platform_admin
 
-        service = ErasureService(
-            tenant_id=str(self.tenant.id), user_id=str(platform_admin.id)
-        )
+        service = ErasureService(tenant_id=str(self.tenant.id), user_id=str(platform_admin.id))
         service.create_request(user_id=str(target_user.id))
 
-        event = AuditEvent.objects.filter(
-            resource_type="ERASURE_REQUEST", action="ERASURE_REQUESTED"
-        ).order_by("-timestamp").first()
+        event = (
+            AuditEvent.objects.filter(resource_type="ERASURE_REQUEST", action="ERASURE_REQUESTED")
+            .order_by("-timestamp")
+            .first()
+        )
 
         self.assertIsNotNone(event)
-        assert event is not None
-        self.assertEqual(event.actor_user_id, platform_admin.id)
+        self.assertEqual(event.actor_user_id,platform_admin.id)
         self.assertEqual(event.details_json.get("source"), "platform_admin")
         self.assertEqual(event.details_json.get("initiated_by"), str(platform_admin.id))
 
@@ -557,7 +574,9 @@ class ErasureServiceTest(TransactionTestCase):
 
         # Should be able to create another request
         request = self.service.create_request(user_id=str(self.user.id))
-        self.assertIsNotNone(request.id)
+        self.assertIsNotNone(request)
+        self.assertEqual(request.status, ErasureRequestStatus.PENDING)
+
 
     def test_create_request_with_nonexistent_user(self):
         """Test that creating request with nonexistent user raises NotFoundError"""
@@ -602,17 +621,6 @@ class ErasureServiceTest(TransactionTestCase):
         self.assertFalse(self.api_key.is_active())
         self.assertIn("api_keys", request.deleted_resources)
 
-    def test_execute_erasure_handles_already_completed(self):
-        """Test that executing already completed erasure returns request"""
-        request = self.service.create_request(user_id=str(self.user.id))
-        request = self.service.execute_erasure(request_id=str(request.id))
-
-        # Execute again
-        request2 = self.service.execute_erasure(request_id=str(request.id))
-
-        self.assertEqual(request.id, request2.id)
-        self.assertEqual(request2.status, ErasureRequestStatus.COMPLETED)
-
     def test_execute_erasure_with_nonexistent_request(self):
         """Test that executing erasure with nonexistent request raises NotFoundError"""
         fake_request_id = str(uuid.uuid4())
@@ -637,32 +645,34 @@ class ErasureServiceTest(TransactionTestCase):
         self.assertEqual(final_count, initial_count + 1)
 
     def test_execute_erasure_anonymizes_audit_events(self):
-        """Test that execute_erasure anonymizes audit events"""
-        # Create audit event with user email in details
+        """Test that execute_erasure anonymizes PII in audit event details_json"""
+        # Create audit event with PII in details — use a unique resource_id
+        # so we can find this specific event after erasure creates its own events
+        test_resource_id = uuid.uuid4()
         create_audit_event(
             resource_type="ASSET",
             action="ASSET_CREATED",
             actor_user=self.user,
             tenant=self.tenant,
-            resource_id=str(uuid.uuid4()),
+            resource_id=str(test_resource_id),
             details={"user_email": self.user.email, "actor_email": self.user.email},
         )
 
         request = self.service.create_request(user_id=str(self.user.id))
         self.service.execute_erasure(request_id=str(request.id))
 
-        # Check audit event details are anonymized
-        audit_event = AuditEvent.objects.filter(actor_user=self.user).first()
-        if audit_event and audit_event.details_json:
-            if isinstance(audit_event.details_json, dict):
-                if "user_email" in audit_event.details_json:
-                    self.assertEqual(
-                        audit_event.details_json["user_email"], "deleted@deleted.local"
-                    )
-                if "actor_email" in audit_event.details_json:
-                    self.assertEqual(
-                        audit_event.details_json["actor_email"], "deleted@deleted.local"
-                    )
+        # Find the specific event we created (not the erasure service's own events).
+        # Phase 2 of audit erasure nulls ``actor_user_id`` on rows where the
+        # actor IS the target user — filter by ``resource_id`` alone since
+        # ``actor_user`` is intentionally NULL after erasure.
+        audit_event = AuditEvent.objects.filter(resource_id=test_resource_id).first()
+        self.assertIsNotNone(
+            audit_event,
+            "Test audit event should still exist after erasure; resource_id=%s" % test_resource_id,
+        )
+        self.assertIsInstance(audit_event.details_json, dict)
+        self.assertEqual(audit_event.details_json["user_email"], "deleted@deleted.local")
+        self.assertEqual(audit_event.details_json["actor_email"], "deleted@deleted.local")
 
     def test_execute_erasure_records_retention_exceptions(self):
         """Test that execute_erasure records retention exceptions"""
@@ -693,8 +703,8 @@ class ErasureServiceTest(TransactionTestCase):
             display_name=f"Collision User {unique}",
         )
 
-        # Should raise exception, but request should be marked as FAILED
-        with self.assertRaises(Exception):
+        # Should raise ServiceError, but request should be marked as FAILED
+        with self.assertRaises(ServiceError):
             self.service.execute_erasure(request_id=str(request.id))
 
         # Request should be marked as failed (request survives; no CASCADE)

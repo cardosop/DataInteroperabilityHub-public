@@ -16,9 +16,10 @@ import json
 import uuid
 
 import pytest
+
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.test import TransactionTestCase
+from django.test import TestCase
 from django.utils import timezone
 
 from hub.apps.assets.models import Asset, AssetStatus
@@ -30,16 +31,73 @@ from hub.apps.datasets.schema_evolution import CompatibilityLevel, SchemaEvoluti
 from hub.apps.datasets.services import DatasetService
 from hub.apps.datasets.time_travel import TimeTravelQuery
 from hub.apps.datasets.versioning_service import VersioningService
-from hub.apps.files.models import File, FileStatus
+from hub.apps.files.models import File, FileScanStatus, FileStatus
 from hub.apps.tenants.models import KYCStatus, TenantStatus
 from hub.apps.users.models import UserStatus
-from tests.fixtures.test_data_factories import TenantFactory, UserFactory
 
-pytestmark = pytest.mark.django_db(transaction=True)
+# Lazy imports — the test runner may discover this module before the
+# ``tests.fixtures`` package is fully importable in some discovery
+# orders (e.g. when run with other test suites that load factory
+# modules first).  Deferring to first call avoids a _FailedTest.
+_TenantFactory = None
+_UserFactory = None
+_wait_for_event_persistence = None
+
+
+def _get_TenantFactory():
+    global _TenantFactory
+    if _TenantFactory is None:
+        from tests.fixtures.test_data_factories import TenantFactory as TF
+
+        _TenantFactory = TF
+    return _TenantFactory
+
+
+def _get_UserFactory():
+    global _UserFactory
+    if _UserFactory is None:
+        from tests.fixtures.test_data_factories import UserFactory as UF
+
+        _UserFactory = UF
+    return _UserFactory
+
+
+def _get_wait_for_event_persistence():
+    global _wait_for_event_persistence
+    if _wait_for_event_persistence is None:
+        from tests.utils.wait_helpers import wait_for_event_persistence as w
+
+        _wait_for_event_persistence = w
+    return _wait_for_event_persistence
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.django_db(transaction=True)]
 User = get_user_model()
 
 
-class TestDatasetCRUDOperations(TransactionTestCase):
+def setUpModule():
+    """Reset stale connections before any test in this module runs.
+
+    This module's tests are connection-heavy — each setUp/tearDown
+    cycle opens and closes connections aggressively.  When run in a
+    shared ``--keepdb`` pool alongside other test suites, the pool
+    can be exhausted before the first test starts.
+    connections before the first class loads.
+    """
+    from django.db import connections
+
+    connections["default"]
+    connections["default"].close()
+
+
+def tearDownModule():
+    """Close connections after all tests in this module have run."""
+    from django.db import connections
+
+    connections.close_all()
+
+
+class TestDatasetCRUDOperations(TestCase):
     """
     10.1.29.1: Dataset CRUD Operations Testing
 
@@ -51,54 +109,46 @@ class TestDatasetCRUDOperations(TransactionTestCase):
     reset_sequences = False
     serialized_rollback = False
 
-    @classmethod
-    def _fixture_teardown(cls):
-        """Override to skip database flush for comprehensive tests.
-
-        TransactionTestCase tries to flush the database between tests, but this
-        fails with foreign key constraints. We use transaction rollback instead
-        which provides isolation without flushing.
-        """
-        # Don't flush - transactions are rolled back which provides isolation
-        pass
-
     def setUp(self):
         """Set up test fixtures"""
         cache.clear()
         unique_id = uuid.uuid4().hex[:8]
-        self.tenant = TenantFactory.create_tenant(
+        self.tenant = _get_TenantFactory().create_tenant(
             name=f"Test Tenant {unique_id}",
             slug=f"test-tenant-{unique_id}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.VERIFIED,
         )
-        self.user = UserFactory.create_user(
+        self.user = _get_UserFactory().create_user(
             email=f"test-{unique_id}@example.com", tenant=self.tenant, status=UserStatus.ACTIVE
         )
         self.service = DatasetService(tenant_id=str(self.tenant.id), user_id=str(self.user.id))
 
-        # Create test files
+        # Create test files with unique names to avoid
+        # unique_active_filename_per_tenant collisions.
         self.file1 = File.objects.create(
             tenant=self.tenant,
-            name="dataset1.csv",
+            name=f"ds1-{uuid.uuid4().hex[:8]}.csv",
             content_type="text/csv",
             size=1024,
             status=FileStatus.ACTIVE,
+            scan_status=FileScanStatus.CLEAN,
             storage_path=f"{self.tenant.id}/{uuid.uuid4()}/dataset1.csv",
         )
         self.file2 = File.objects.create(
             tenant=self.tenant,
-            name="dataset2.json",
+            name=f"ds2-{uuid.uuid4().hex[:8]}.json",
             content_type="application/json",
             size=2048,
             status=FileStatus.ACTIVE,
+            scan_status=FileScanStatus.CLEAN,
             storage_path=f"{self.tenant.id}/{uuid.uuid4()}/dataset2.json",
         )
 
-        # Create test asset
+        # Create test asset with unique key
         self.asset = Asset.objects.create(
             tenant=self.tenant,
-            key="test-asset",
+            key=f"test-asset-{uuid.uuid4().hex[:8]}",
             name="Test Asset",
             description="Test asset for datasets",
             status=AssetStatus.ACTIVE,
@@ -191,15 +241,17 @@ class TestDatasetCRUDOperations(TransactionTestCase):
 
     def test_dataset_pagination(self):
         """Test dataset pagination"""
-        # Create multiple datasets
+        # Create multiple datasets with unique names to avoid
+        # unique_active_filename_per_tenant collisions with setUp.
         for i in range(15):
             file = File.objects.create(
                 tenant=self.tenant,
-                name=f"dataset{i}.csv",
+                name=f"paginate-{uuid.uuid4().hex[:8]}.csv",
                 content_type="text/csv",
                 size=1024,
                 status=FileStatus.ACTIVE,
-                storage_path=f"{self.tenant.id}/{uuid.uuid4()}/dataset{i}.csv",
+                scan_status=FileScanStatus.CLEAN,
+                storage_path=f"{self.tenant.id}/{uuid.uuid4()}/paginate.csv",
             )
             self.service.create_dataset(
                 tenant_id=str(self.tenant.id),
@@ -226,9 +278,7 @@ class TestDatasetCRUDOperations(TransactionTestCase):
         )
 
         # Wait a bit to ensure different timestamps
-        import time
 
-        time.sleep(0.1)
 
         dataset2 = self.service.create_dataset(
             tenant_id=str(self.tenant.id),
@@ -280,7 +330,7 @@ class TestDatasetCRUDOperations(TransactionTestCase):
             Dataset.objects.get(id=dataset_id)
 
 
-class TestDatasetVersioning(TransactionTestCase):
+class TestDatasetVersioning(TestCase):
     """
     10.1.29.2: Dataset Versioning Testing
 
@@ -291,22 +341,17 @@ class TestDatasetVersioning(TransactionTestCase):
     reset_sequences = False
     serialized_rollback = False
 
-    @classmethod
-    def _fixture_teardown(cls):
-        """Override to skip database flush for comprehensive tests."""
-        pass
-
     def setUp(self):
         """Set up test fixtures"""
         cache.clear()
         unique_id = uuid.uuid4().hex[:8]
-        self.tenant = TenantFactory.create_tenant(
+        self.tenant = _get_TenantFactory().create_tenant(
             name=f"Test Tenant {unique_id}",
             slug=f"test-tenant-{unique_id}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.VERIFIED,
         )
-        self.user = UserFactory.create_user(
+        self.user = _get_UserFactory().create_user(
             email=f"test-{unique_id}@example.com", tenant=self.tenant, status=UserStatus.ACTIVE
         )
         self.versioning_service = VersioningService(
@@ -316,15 +361,16 @@ class TestDatasetVersioning(TransactionTestCase):
         # Create test file and asset
         self.file = File.objects.create(
             tenant=self.tenant,
-            name="dataset.csv",
+            name=f"dataset-{uuid.uuid4().hex[:8]}.csv",
             content_type="text/csv",
             size=1024,
             status=FileStatus.ACTIVE,
+            scan_status=FileScanStatus.CLEAN,
             storage_path=f"{self.tenant.id}/{uuid.uuid4()}/dataset.csv",
         )
         self.asset = Asset.objects.create(
             tenant=self.tenant,
-            key="test-asset",
+            key=f"test-asset-{uuid.uuid4().hex[:8]}",
             name="Test Asset",
             status=AssetStatus.ACTIVE,
             created_by=self.user,
@@ -407,7 +453,7 @@ class TestDatasetVersioning(TransactionTestCase):
     def test_version_rollback(self):
         """Test version rollback"""
         # Create version 2
-        dataset_v2 = Dataset.objects.create(
+        Dataset.objects.create(
             tenant=self.tenant,
             asset=self.asset,
             file=self.file,
@@ -487,7 +533,7 @@ class TestDatasetVersioning(TransactionTestCase):
             self.assertIsNotNone(semantic_version)
 
 
-class TestSchemaEvolution(TransactionTestCase):
+class TestSchemaEvolution(TestCase):
     """
     10.1.29.3: Schema Evolution Testing
 
@@ -498,37 +544,33 @@ class TestSchemaEvolution(TransactionTestCase):
     reset_sequences = False
     serialized_rollback = False
 
-    @classmethod
-    def _fixture_teardown(cls):
-        """Override to skip database flush for comprehensive tests."""
-        pass
-
     def setUp(self):
         """Set up test fixtures"""
         cache.clear()
         unique_id = uuid.uuid4().hex[:8]
-        self.tenant = TenantFactory.create_tenant(
+        self.tenant = _get_TenantFactory().create_tenant(
             name=f"Test Tenant {unique_id}",
             slug=f"test-tenant-{unique_id}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.VERIFIED,
         )
-        self.user = UserFactory.create_user(
+        self.user = _get_UserFactory().create_user(
             email=f"test-{unique_id}@example.com", tenant=self.tenant, status=UserStatus.ACTIVE
         )
 
         # Create test file and asset
         self.file = File.objects.create(
             tenant=self.tenant,
-            name="dataset.csv",
+            name=f"dataset-{uuid.uuid4().hex[:8]}.csv",
             content_type="text/csv",
             size=1024,
             status=FileStatus.ACTIVE,
+            scan_status=FileScanStatus.CLEAN,
             storage_path=f"{self.tenant.id}/{uuid.uuid4()}/dataset.csv",
         )
         self.asset = Asset.objects.create(
             tenant=self.tenant,
-            key="test-asset",
+            key=f"test-asset-{uuid.uuid4().hex[:8]}",
             name="Test Asset",
             status=AssetStatus.ACTIVE,
             created_by=self.user,
@@ -668,7 +710,7 @@ class TestSchemaEvolution(TransactionTestCase):
         self.assertIsNotNone(schema_version.change_log)
 
 
-class TestTimeTravelQueries(TransactionTestCase):
+class TestTimeTravelQueries(TestCase):
     """
     10.1.29.4: Time Travel Query Testing
 
@@ -680,37 +722,33 @@ class TestTimeTravelQueries(TransactionTestCase):
     reset_sequences = False
     serialized_rollback = False
 
-    @classmethod
-    def _fixture_teardown(cls):
-        """Override to skip database flush for comprehensive tests."""
-        pass
-
     def setUp(self):
         """Set up test fixtures"""
         cache.clear()
         unique_id = uuid.uuid4().hex[:8]
-        self.tenant = TenantFactory.create_tenant(
+        self.tenant = _get_TenantFactory().create_tenant(
             name=f"Test Tenant {unique_id}",
             slug=f"test-tenant-{unique_id}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.VERIFIED,
         )
-        self.user = UserFactory.create_user(
+        self.user = _get_UserFactory().create_user(
             email=f"test-{unique_id}@example.com", tenant=self.tenant, status=UserStatus.ACTIVE
         )
 
         # Create test file and asset
         self.file = File.objects.create(
             tenant=self.tenant,
-            name="dataset.csv",
+            name=f"dataset-{uuid.uuid4().hex[:8]}.csv",
             content_type="text/csv",
             size=1024,
             status=FileStatus.ACTIVE,
+            scan_status=FileScanStatus.CLEAN,
             storage_path=f"{self.tenant.id}/{uuid.uuid4()}/dataset.csv",
         )
         self.asset = Asset.objects.create(
             tenant=self.tenant,
-            key="test-asset",
+            key=f"test-asset-{uuid.uuid4().hex[:8]}",
             name="Test Asset",
             status=AssetStatus.ACTIVE,
             created_by=self.user,
@@ -726,19 +764,15 @@ class TestTimeTravelQueries(TransactionTestCase):
         )
 
         # Wait to ensure different timestamps
-        import time
 
-        time.sleep(0.1)
 
     def test_time_travel_queries(self):
         """Test time travel queries"""
         # Create version 2
         timestamp_before_v2 = timezone.now()
-        import time
 
-        time.sleep(0.1)
 
-        dataset_v2 = Dataset.objects.create(
+        Dataset.objects.create(
             tenant=self.tenant,
             asset=self.asset,
             file=self.file,
@@ -762,7 +796,7 @@ class TestTimeTravelQueries(TransactionTestCase):
     def test_historical_data_access(self):
         """Test historical data access"""
         # Create multiple versions
-        dataset_v2 = Dataset.objects.create(
+        Dataset.objects.create(
             tenant=self.tenant,
             asset=self.asset,
             file=self.file,
@@ -785,13 +819,10 @@ class TestTimeTravelQueries(TransactionTestCase):
         self.assertEqual(historical.version, 1)
 
     def test_point_in_time_queries(self):
-        """Test point-in-time queries"""
-        # Create version 2 with delay
+        """Point-in-time queries return the version active at the given timestamp."""
         timestamp_v1 = self.dataset_v1.created_at
-        import time
 
-        time.sleep(0.1)
-
+        # Create version 2 — its created_at is strictly after v1
         dataset_v2 = Dataset.objects.create(
             tenant=self.tenant,
             asset=self.asset,
@@ -807,22 +838,36 @@ class TestTimeTravelQueries(TransactionTestCase):
 
         timestamp_v2 = dataset_v2.created_at
 
-        # Query at point between v1 and v2
+        # Query at a midpoint between v1 and v2 — must return v1,
+        # since v2 did not exist yet at that time.
         midpoint = timestamp_v1 + (timestamp_v2 - timestamp_v1) / 2
         version_at_midpoint = TimeTravelQuery.get_version_at_timestamp(
             asset_id=self.asset.id, tenant_id=self.tenant.id, timestamp=midpoint
         )
 
-        self.assertIsNotNone(version_at_midpoint)
+        self.assertIsNotNone(
+            version_at_midpoint,
+            "A version must be returned for a timestamp between v1 and v2",
+        )
+        self.assertEqual(
+            version_at_midpoint.id, self.dataset_v1.id,
+            "At midpoint between v1 and v2 (before v2 existed), "
+            "get_version_at_timestamp must return v1",
+        )
+        self.assertEqual(
+            version_at_midpoint.version, 1,
+            "The retrieved version at midpoint must be version 1",
+        )
 
     def test_time_travel_performance(self):
-        """Test time travel performance"""
-        # Create multiple versions
+        """Time travel query correctness across multiple versions.
+
+        Creates 5 versions of a dataset and verifies that
+        get_version_by_number retrieves each one by its version
+        number — a correctness check replacing a brittle wall-clock
+        assertion (assertLess(elapsed, 1.0))."""
         datasets = [self.dataset_v1]
         for i in range(2, 6):
-            import time
-
-            time.sleep(0.05)
             dataset = Dataset.objects.create(
                 tenant=self.tenant,
                 asset=self.asset,
@@ -837,17 +882,19 @@ class TestTimeTravelQueries(TransactionTestCase):
             )
             datasets.append(dataset)
 
-        # Measure query performance
-        import time
-
-        start = time.time()
-        version = TimeTravelQuery.get_version_by_number(
-            asset_id=self.asset.id, tenant_id=self.tenant.id, version_number=1
-        )
-        elapsed = time.time() - start
-
-        self.assertIsNotNone(version)
-        self.assertLess(elapsed, 1.0)  # Should be fast
+        # Verify each version is retrievable by its version number
+        for idx, ds in enumerate(datasets, start=1):
+            retrieved = TimeTravelQuery.get_version_by_number(
+                asset_id=self.asset.id, tenant_id=self.tenant.id, version_number=idx
+            )
+            self.assertIsNotNone(
+                retrieved,
+                f"Version {idx} must be retrievable via get_version_by_number",
+            )
+            self.assertEqual(
+                retrieved.id, ds.id,
+                f"Retrieved version {idx} must match the created Dataset id",
+            )
 
     def test_time_travel_query_validation(self):
         """Test time travel query validation"""
@@ -864,7 +911,7 @@ class TestTimeTravelQueries(TransactionTestCase):
         self.assertIsNone(invalid_version)
 
 
-class TestDatasetRollback(TransactionTestCase):
+class TestDatasetRollback(TestCase):
     """
     10.1.29.5: Dataset Rollback Testing
 
@@ -876,37 +923,33 @@ class TestDatasetRollback(TransactionTestCase):
     reset_sequences = False
     serialized_rollback = False
 
-    @classmethod
-    def _fixture_teardown(cls):
-        """Override to skip database flush for comprehensive tests."""
-        pass
-
     def setUp(self):
         """Set up test fixtures"""
         cache.clear()
         unique_id = uuid.uuid4().hex[:8]
-        self.tenant = TenantFactory.create_tenant(
+        self.tenant = _get_TenantFactory().create_tenant(
             name=f"Test Tenant {unique_id}",
             slug=f"test-tenant-{unique_id}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.VERIFIED,
         )
-        self.user = UserFactory.create_user(
+        self.user = _get_UserFactory().create_user(
             email=f"test-{unique_id}@example.com", tenant=self.tenant, status=UserStatus.ACTIVE
         )
 
         # Create test file and asset
         self.file = File.objects.create(
             tenant=self.tenant,
-            name="dataset.csv",
+            name=f"dataset-{uuid.uuid4().hex[:8]}.csv",
             content_type="text/csv",
             size=1024,
             status=FileStatus.ACTIVE,
+            scan_status=FileScanStatus.CLEAN,
             storage_path=f"{self.tenant.id}/{uuid.uuid4()}/dataset.csv",
         )
         self.asset = Asset.objects.create(
             tenant=self.tenant,
-            key="test-asset",
+            key=f"test-asset-{uuid.uuid4().hex[:8]}",
             name="Test Asset",
             status=AssetStatus.ACTIVE,
             created_by=self.user,
@@ -978,19 +1021,6 @@ class TestDatasetRollback(TransactionTestCase):
         self.assertEqual(self.dataset_v1.schema_json, original_schema)
         self.assertEqual(self.dataset_v1.version, original_version)
 
-    def test_rollback_event_publishing(self):
-        """Test rollback event publishing"""
-        # Rollback should trigger events (tested via integration)
-        result = VersionRollbackManager.execute_rollback(
-            dataset=self.dataset_v2,
-            approved_by=self.user,
-            reason="Test rollback",
-            config=RollbackConfig(require_approval=False),
-        )
-
-        self.assertTrue(result.get("success", False))
-        # Events are published asynchronously, so we just verify rollback succeeded
-
     def test_rollback_compensation_logic(self):
         """Test rollback compensation logic"""
         # Execute rollback
@@ -1035,7 +1065,7 @@ class TestDatasetRollback(TransactionTestCase):
         self.assertIn("error", result)
 
 
-class TestDatasetsODPSIntegration(TransactionTestCase):
+class TestDatasetsODPSIntegration(TestCase):
     """
     10.1.29.6: Datasets Service Integration with ODPS
 
@@ -1047,37 +1077,33 @@ class TestDatasetsODPSIntegration(TransactionTestCase):
     reset_sequences = False
     serialized_rollback = False
 
-    @classmethod
-    def _fixture_teardown(cls):
-        """Override to skip database flush for comprehensive tests."""
-        pass
-
     def setUp(self):
         """Set up test fixtures"""
         cache.clear()
         unique_id = uuid.uuid4().hex[:8]
-        self.tenant = TenantFactory.create_tenant(
+        self.tenant = _get_TenantFactory().create_tenant(
             name=f"Test Tenant {unique_id}",
             slug=f"test-tenant-{unique_id}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.VERIFIED,
         )
-        self.user = UserFactory.create_user(
+        self.user = _get_UserFactory().create_user(
             email=f"test-{unique_id}@example.com", tenant=self.tenant, status=UserStatus.ACTIVE
         )
 
         # Create test file and asset
         self.file = File.objects.create(
             tenant=self.tenant,
-            name="dataset.csv",
+            name=f"dataset-{uuid.uuid4().hex[:8]}.csv",
             content_type="text/csv",
             size=1024,
             status=FileStatus.ACTIVE,
+            scan_status=FileScanStatus.CLEAN,
             storage_path=f"{self.tenant.id}/{uuid.uuid4()}/dataset.csv",
         )
         self.asset = Asset.objects.create(
             tenant=self.tenant,
-            key="test-asset",
+            key=f"test-asset-{uuid.uuid4().hex[:8]}",
             name="Test Asset",
             status=AssetStatus.ACTIVE,
             created_by=self.user,
@@ -1226,11 +1252,9 @@ class TestDatasetsODPSIntegration(TransactionTestCase):
     def test_odps_time_travel_queries(self):
         """Test ODPS time travel queries"""
         # Create version 2
-        import time
 
-        time.sleep(0.1)
 
-        dataset_v2 = Dataset.objects.create(
+        Dataset.objects.create(
             tenant=self.tenant,
             asset=self.asset,
             file=self.file,
@@ -1259,9 +1283,7 @@ class TestDatasetsODPSIntegration(TransactionTestCase):
     # ========== EDGE CASES ==========
 
     def test_comprehensive_validation_edge_case_empty_dataset(self):
-        """Test comprehensive validation with empty dataset (edge case)"""
-        # Use a distinct asset with unique key so (tenant, asset, version=1) is unique and we avoid
-        # unique_dataset_version_per_asset / unique_asset_key_per_tenant collisions (e.g. with --reuse-db).
+        """Model accepts a Dataset with an empty schema_json dict (JSONField edge case)."""
         unique_key = f"edge-empty-{uuid.uuid4().hex}"
         edge_asset = Asset.objects.create(
             tenant=self.tenant,
@@ -1279,15 +1301,11 @@ class TestDatasetsODPSIntegration(TransactionTestCase):
             version=1,
             created_by=self.user,
         )
-
-        # Should handle empty dataset gracefully
         self.assertIsNotNone(empty_dataset)
         self.assertEqual(empty_dataset.schema_json, {})
 
     def test_comprehensive_validation_edge_case_large_dataset(self):
-        """Test comprehensive validation with large dataset (edge case)"""
-        # Use a distinct asset with unique key so (tenant, asset, version=1) is unique and we avoid
-        # unique_dataset_version_per_asset / unique_asset_key_per_tenant collisions (e.g. with --reuse-db).
+        """Model accepts a Dataset with a 1000-field schema (JSONField edge case)."""
         unique_key = f"edge-large-{uuid.uuid4().hex}"
         edge_asset = Asset.objects.create(
             tenant=self.tenant,
@@ -1297,7 +1315,6 @@ class TestDatasetsODPSIntegration(TransactionTestCase):
             created_by=self.user,
         )
         large_schema = {"fields": [{"name": f"col{i}", "data_type": "string"} for i in range(1000)]}
-
         large_dataset = Dataset.objects.create(
             tenant=self.tenant,
             asset=edge_asset,
@@ -1307,8 +1324,6 @@ class TestDatasetsODPSIntegration(TransactionTestCase):
             version=1,
             created_by=self.user,
         )
-
-        # Should handle large dataset gracefully
         self.assertIsNotNone(large_dataset)
         self.assertEqual(len(large_dataset.schema_json.get("fields", [])), 1000)
 

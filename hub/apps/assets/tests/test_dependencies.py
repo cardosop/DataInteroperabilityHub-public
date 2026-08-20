@@ -4,6 +4,8 @@ Unit tests for Asset Dependencies Graph
 Tests for dependency graph generation and visualization.
 """
 
+import uuid
+
 import pytest
 from django.test import TestCase
 
@@ -21,12 +23,16 @@ class AssetDependencyServiceTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
 
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"user-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -52,7 +58,7 @@ class AssetDependencyServiceTest(TestCase):
     def test_generate_dependency_graph(self):
         """Test dependency graph generation"""
         # Create contracts with lineage
-        contract1 = Contract.objects.create(
+        Contract.objects.create(
             tenant=self.tenant,
             asset=self.asset1,
             original_spec_type=OriginalSpecType.ODCS,
@@ -66,7 +72,7 @@ class AssetDependencyServiceTest(TestCase):
             created_by=self.user,
         )
 
-        contract2 = Contract.objects.create(
+        Contract.objects.create(
             tenant=self.tenant,
             asset=self.asset2,
             original_spec_type=OriginalSpecType.ODCS,
@@ -89,8 +95,8 @@ class AssetDependencyServiceTest(TestCase):
         self.assertGreater(len(graph.nodes), 0)
         self.assertIn(str(self.asset1.id), graph.nodes)
 
-    def test_dependency_graph_to_dict_returns_json_format(self):
-        """Test dependency graph to_dict returns JSON format."""
+    def test_dependency_graph_format_outputs(self):
+        """Test to_dict returns JSON-serializable structure with correct keys."""
         graph = AssetDependencyGraph()
         graph.add_node("node1", self.asset1)
         graph.add_node("node2", self.asset2)
@@ -99,9 +105,11 @@ class AssetDependencyServiceTest(TestCase):
         json_data = graph.to_dict()
         self.assertIn("nodes", json_data)
         self.assertIn("edges", json_data)
+        self.assertEqual(len(json_data["nodes"]), 2)
+        self.assertEqual(len(json_data["edges"]), 1)
 
-    def test_dependency_graph_to_d3_format_returns_d3_structure(self):
-        """Test dependency graph to_d3_format returns D3 structure."""
+    def test_dependency_graph_to_d3_format(self):
+        """Test to_d3_format returns D3-compatible structure."""
         graph = AssetDependencyGraph()
         graph.add_node("node1", self.asset1)
         graph.add_node("node2", self.asset2)
@@ -110,9 +118,12 @@ class AssetDependencyServiceTest(TestCase):
         d3_data = graph.to_d3_format()
         self.assertIn("nodes", d3_data)
         self.assertIn("links", d3_data)
+        # nodes in D3 format should be a list
+        self.assertIsInstance(d3_data["nodes"], list)
+        self.assertIsInstance(d3_data["links"], list)
 
-    def test_dependency_graph_to_dot_format_returns_dot_string(self):
-        """Test dependency graph to_dot_format returns DOT string."""
+    def test_dependency_graph_to_dot_format(self):
+        """Test to_dot_format returns valid DOT digraph string."""
         graph = AssetDependencyGraph()
         graph.add_node("node1", self.asset1)
         graph.add_node("node2", self.asset2)
@@ -120,9 +131,11 @@ class AssetDependencyServiceTest(TestCase):
 
         dot_data = graph.to_dot_format()
         self.assertIn("digraph", dot_data)
+        self.assertIn("node1", dot_data)
+        self.assertIn("node2", dot_data)
 
-    def test_dependency_graph_to_mermaid_format_returns_mermaid_string(self):
-        """Test dependency graph to_mermaid_format returns Mermaid string."""
+    def test_dependency_graph_to_mermaid_format(self):
+        """Test to_mermaid_format returns valid Mermaid graph string."""
         graph = AssetDependencyGraph()
         graph.add_node("node1", self.asset1)
         graph.add_node("node2", self.asset2)
@@ -130,9 +143,11 @@ class AssetDependencyServiceTest(TestCase):
 
         mermaid_data = graph.to_mermaid_format()
         self.assertIn("graph", mermaid_data)
+        self.assertIn("node1", mermaid_data)
+        self.assertIn("node2", mermaid_data)
 
-    def test_dependency_stats_returns_node_count(self):
-        """Test dependency stats returns node_count."""
+    def test_dependency_stats_returns_correct_counts(self):
+        """Test dependency stats returns correct node_count and edge_count."""
         graph = AssetDependencyGraph()
         graph.add_node("node1", self.asset1)
         graph.add_node("node2", self.asset2)
@@ -140,162 +155,87 @@ class AssetDependencyServiceTest(TestCase):
 
         stats = AssetDependencyService.get_dependency_stats(graph)
         self.assertIn("node_count", stats)
-
-    def test_dependency_stats_returns_edge_count(self):
-        """Test dependency stats returns edge_count."""
-        graph = AssetDependencyGraph()
-        graph.add_node("node1", self.asset1)
-        graph.add_node("node2", self.asset2)
-        graph.add_edge("node1", "node2", metadata={"direction": "downstream"})
-
-        stats = AssetDependencyService.get_dependency_stats(graph)
         self.assertIn("edge_count", stats)
-
-    def test_dependency_stats_returns_correct_node_count(self):
-        """Test dependency stats returns correct node_count."""
-        graph = AssetDependencyGraph()
-        graph.add_node("node1", self.asset1)
-        graph.add_node("node2", self.asset2)
-        graph.add_edge("node1", "node2", metadata={"direction": "downstream"})
-
-        stats = AssetDependencyService.get_dependency_stats(graph)
         self.assertEqual(stats["node_count"], 2)
-
-    def test_dependency_stats_returns_correct_edge_count(self):
-        """Test dependency stats returns correct edge_count."""
-        graph = AssetDependencyGraph()
-        graph.add_node("node1", self.asset1)
-        graph.add_node("node2", self.asset2)
-        graph.add_edge("node1", "node2", metadata={"direction": "downstream"})
-
-        stats = AssetDependencyService.get_dependency_stats(graph)
         self.assertEqual(stats["edge_count"], 1)
 
-    # ========== SUCCESS SCENARIOS ==========
+    # ========== EDGE CASES ==========
 
-    def test_generate_dependency_graph_success(self):
-        """Test successful dependency graph generation (success scenario)"""
-        # Create contract with lineage
-        contract = Contract.objects.create(
-            tenant=self.tenant,
-            asset=self.asset1,
-            original_spec_type=OriginalSpecType.ODCS,
-            original_format=OriginalFormat.YAML,
-            original_raw='{"id": "contract-1"}',
-            hub_contract_json={"id": "contract-1"},
-            status=ContractStatus.ACTIVE,
-            created_by=self.user,
-        )
+    def test_generate_dependency_graph_nonexistent_asset(self):
+        """Test dependency graph with non-existent asset returns empty graph."""
+        fake_asset_id = str(uuid.uuid4())
 
-        # Generate graph
         graph = AssetDependencyService.generate_dependency_graph(
-            asset_id=str(self.asset1.id),
+            asset_id=fake_asset_id,
             tenant_id=str(self.tenant.id),
             direction="both",
             max_depth=10,
         )
-
-        # Should return graph
         self.assertIsNotNone(graph)
-        self.assertGreaterEqual(len(graph.nodes), 0)
-
-    # ========== FAILURE SCENARIOS ==========
-
-    def test_generate_dependency_graph_nonexistent_asset(self):
-        """Test dependency graph generation with non-existent asset (failure scenario)"""
-        import uuid
-
-        fake_asset_id = str(uuid.uuid4())
-
-        # Should handle non-existent asset gracefully
-        try:
-            graph = AssetDependencyService.generate_dependency_graph(
-                asset_id=fake_asset_id,
-                tenant_id=str(self.tenant.id),
-                direction="both",
-                max_depth=10,
-            )
-            # If succeeds, should return empty graph or handle gracefully
-            self.assertIsNotNone(graph)
-        except Exception:
-            # If fails, that's acceptable for non-existent asset
-            pass
+        self.assertEqual(len(graph.nodes), 0)
 
     def test_generate_dependency_graph_invalid_direction(self):
-        """Test dependency graph generation with invalid direction (failure scenario)"""
-        # Should handle invalid direction gracefully
-        try:
-            graph = AssetDependencyService.generate_dependency_graph(
-                asset_id=str(self.asset1.id),
-                tenant_id=str(self.tenant.id),
-                direction="INVALID",
-                max_depth=10,
-            )
-            # If succeeds, should use default direction
-            self.assertIsNotNone(graph)
-        except (ValueError, AttributeError):
-            # If fails, that's acceptable for invalid direction
-            pass
-
-    # ========== EDGE CASES ==========
+        """Invalid direction falls back to 'both' — the root node is
+        included with the correct name."""
+        graph = AssetDependencyService.generate_dependency_graph(
+            asset_id=str(self.asset1.id),
+            tenant_id=str(self.tenant.id),
+            direction="INVALID",
+            max_depth=10,
+        )
+        self.assertIsNotNone(graph)
+        self.assertIsInstance(graph.nodes, dict)
+        self.assertGreaterEqual(len(graph.nodes), 1)
+        self.assertIn(str(self.asset1.id), graph.nodes)
+        self.assertEqual(
+            graph.nodes[str(self.asset1.id)]["name"],
+            self.asset1.name,
+        )
 
     def test_generate_dependency_graph_zero_max_depth(self):
-        """Test dependency graph generation with zero max_depth (edge case)"""
-        # Should handle zero depth gracefully
-        try:
-            graph = AssetDependencyService.generate_dependency_graph(
-                asset_id=str(self.asset1.id),
-                tenant_id=str(self.tenant.id),
-                direction="both",
-                max_depth=0,
-            )
-            # Should return graph with only root node
-            self.assertIsNotNone(graph)
-            self.assertGreaterEqual(len(graph.nodes), 0)
-        except Exception:
-            # If fails, that's acceptable for zero depth
-            pass
+        """Zero max_depth returns exactly the root node — no traversal
+        occurs, so only the source asset is in the graph."""
+        graph = AssetDependencyService.generate_dependency_graph(
+            asset_id=str(self.asset1.id),
+            tenant_id=str(self.tenant.id),
+            direction="both",
+            max_depth=0,
+        )
+        self.assertIsNotNone(graph)
+        self.assertIsInstance(graph.nodes, dict)
+        self.assertEqual(
+            len(graph.nodes),
+            1,
+            "max_depth=0 must return exactly 1 node (the root asset "
+            "itself, with no dependencies traversed).",
+        )
 
     def test_generate_dependency_graph_very_large_max_depth(self):
-        """Test dependency graph generation with very large max_depth (edge case)"""
-        # Should handle large depth gracefully
-        try:
-            graph = AssetDependencyService.generate_dependency_graph(
-                asset_id=str(self.asset1.id),
-                tenant_id=str(self.tenant.id),
-                direction="both",
-                max_depth=999999,
-            )
-            # Should return graph
-            self.assertIsNotNone(graph)
-        except Exception:
-            # If fails, that's acceptable for very large depth
-            pass
+        """Very large max_depth traverses all reachable nodes — the root
+        is included and the graph is non-empty."""
+        graph = AssetDependencyService.generate_dependency_graph(
+            asset_id=str(self.asset1.id),
+            tenant_id=str(self.tenant.id),
+            direction="both",
+            max_depth=999999,
+        )
+        self.assertIsNotNone(graph)
+        self.assertIsInstance(graph.nodes, dict)
+        self.assertIn(str(self.asset1.id), graph.nodes)
+        self.assertGreaterEqual(len(graph.nodes), 1)
 
-    def test_dependency_graph_empty_graph_returns_structure(self):
-        """Test dependency graph with no nodes returns structure."""
+    def test_dependency_graph_empty_graph(self):
+        """Test empty dependency graph produces valid empty structure."""
         graph = AssetDependencyGraph()
 
         json_data = graph.to_dict()
         self.assertIn("nodes", json_data)
         self.assertIn("edges", json_data)
-
-    def test_dependency_graph_empty_graph_has_zero_nodes(self):
-        """Test dependency graph with no nodes has zero nodes."""
-        graph = AssetDependencyGraph()
-
-        json_data = graph.to_dict()
         self.assertEqual(len(json_data["nodes"]), 0)
-
-    def test_dependency_graph_empty_graph_has_zero_edges(self):
-        """Test dependency graph with no nodes has zero edges."""
-        graph = AssetDependencyGraph()
-
-        json_data = graph.to_dict()
         self.assertEqual(len(json_data["edges"]), 0)
 
-    def test_dependency_graph_circular_reference_handles_circular_edges(self):
-        """Test dependency graph with circular reference handles circular edges."""
+    def test_dependency_graph_circular_reference(self):
+        """Test circular reference produces correct edge count without infinite loop."""
         graph = AssetDependencyGraph()
         graph.add_node("node1", self.asset1)
         graph.add_node("node2", self.asset2)
@@ -305,48 +245,25 @@ class AssetDependencyServiceTest(TestCase):
         json_data = graph.to_dict()
         self.assertEqual(len(json_data["edges"]), 2)
 
-    # ========== ERROR HANDLING ==========
+    # ========== UTILITY TESTS ==========
 
-    def test_generate_dependency_graph_database_error_handling(self):
-        """Test error handling when database query fails"""
-        # Use valid asset
-        try:
-            graph = AssetDependencyService.generate_dependency_graph(
-                asset_id=str(self.asset1.id),
-                tenant_id=str(self.tenant.id),
-                direction="both",
-                max_depth=10,
-            )
-            # Should return graph or handle gracefully
-            self.assertIsNotNone(graph)
-        except Exception:
-            # If raises exception, that's a problem
-            self.fail("generate_dependency_graph should handle database errors gracefully")
-
-    def test_dependency_graph_add_node_error_handling(self):
-        """Test error handling when adding node fails"""
+    def test_dependency_graph_add_node(self):
+        """Test adding a node to the dependency graph."""
         graph = AssetDependencyGraph()
 
-        # Should handle errors gracefully
-        try:
-            graph.add_node("node1", self.asset1)
-            # Should succeed
-            self.assertIn("node1", graph.nodes)
-        except Exception:
-            # If raises exception, that's a problem
-            self.fail("add_node should handle errors gracefully")
+        graph.add_node("node1", self.asset1)
+        self.assertIn("node1", graph.nodes)
 
-    def test_dependency_graph_add_edge_error_handling(self):
-        """Test error handling when adding edge fails"""
+    def test_dependency_graph_add_edge(self):
+        """Test adding an edge between two nodes."""
         graph = AssetDependencyGraph()
         graph.add_node("node1", self.asset1)
         graph.add_node("node2", self.asset2)
 
-        # Should handle errors gracefully
-        try:
-            graph.add_edge("node1", "node2")
-            # Should succeed
-            self.assertGreater(len(graph.edges), 0)
-        except Exception:
-            # If raises exception, that's a problem
-            self.fail("add_edge should handle errors gracefully")
+        graph.add_edge("node1", "node2")
+        self.assertGreater(len(graph.edges), 0)
+        # Edges are stored as dicts with source/target keys
+        edge_sources = [e["source"] for e in graph.edges]
+        edge_targets = [e["target"] for e in graph.edges]
+        self.assertIn("node1", edge_sources)
+        self.assertIn("node2", edge_targets)

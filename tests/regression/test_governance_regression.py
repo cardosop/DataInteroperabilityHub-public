@@ -5,6 +5,8 @@ Per UPDATE_PLAN_MISSING_COVERAGE_5_6_1 §1.2 (P2) and REGRESSION_REVIEW_PHASE_5_
 Uses real APIClient and real DB; no mocks/stubs.
 """
 
+import uuid
+
 import pytest
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -25,11 +27,11 @@ class GovernanceRegressionTestBase(TestCase):
         super().setUp()
         self.client = APIClient()
         self.tenant = Tenant.objects.create(
-            name="Governance Regression Tenant",
+            name=f"Governance Regression Tenant {uuid.uuid4().hex[:8]}",
             slug="governance-regression",
         )
         self.user = User.objects.create_user(
-            email="governance@example.com",
+            email=f"governance-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,

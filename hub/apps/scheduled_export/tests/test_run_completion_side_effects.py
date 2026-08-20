@@ -11,14 +11,13 @@ Tests that PATCH run to COMPLETED/FAILED triggers:
 import uuid
 
 import pytest
-from django.test import TransactionTestCase
+from django.test import TestCase
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from hub.apps.audit.models import AuditEvent
 from hub.apps.auth.models import APIKey
-from hub.apps.scheduled_export.cost_tracking import CostTrackingManager
 from hub.apps.scheduled_export.internal_auth import SCOPE_SCHEDULED_EXPORT_INTERNAL
 from hub.apps.scheduled_export.models import (
     DestinationType,
@@ -34,7 +33,7 @@ from hub.apps.testing.billing_support import ensure_tenant_has_active_subscripti
 from hub.apps.users.models import User, UserStatus
 
 pytestmark = [
-    pytest.mark.django_db(transaction=True),
+    pytest.mark.django_db,
     pytest.mark.timeout(600),
 ]
 
@@ -52,16 +51,8 @@ def _create_worker_api_key(tenant, user):
     return plaintext
 
 
-class RunCompletionSideEffectsIntegrationTest(TransactionTestCase):
+class RunCompletionSideEffectsIntegrationTest(TestCase):
     """Integration tests for run completion side effects."""
-
-    reset_sequences = False
-    serialized_rollback = False
-
-    @classmethod
-    def _fixture_teardown(cls):
-        """Override to skip database flush for integration tests."""
-        pass
 
     def setUp(self):
         unique_id = uuid.uuid4().hex[:8]

@@ -10,6 +10,7 @@ import { ErrorDisplay } from '../../../shared/components/ErrorDisplay';
 import { isValidUUID } from '../../../shared/utils/validation';
 import { DomainStatus } from '../../../shared/types/mesh';
 import './MeshDomainCreatePage.css';
+import { Button } from '../../../shared/components/Button';
 
 export function MeshDomainCreatePage() {
   const navigate = useNavigate();
@@ -58,7 +59,7 @@ export function MeshDomainCreatePage() {
         status: formData.status,
       });
       navigate(`/mesh/${domain.id}`);
-    } catch (error) {
+    } catch {
       // Error handled by mutation
     }
   };
@@ -66,9 +67,9 @@ export function MeshDomainCreatePage() {
   return (
     <div className="mesh-domain-create-page">
       <div className="mesh-domain-create-header">
-        <button onClick={() => navigate('/mesh')} className="btn-back" type="button">
+        <Button onClick={() => navigate('/mesh')} variant="ghost">
           ← Back to Domains
-        </button>
+        </Button>
         <h1>Create Mesh Domain</h1>
       </div>
 
@@ -89,7 +90,7 @@ export function MeshDomainCreatePage() {
             id="name"
             type="text"
             value={formData.name}
-            onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+            onChange={(e) => setFormData((prev) => ({ ...prev, name: e.target.value }))}
             className={errors.name ? 'error' : ''}
             required
           />
@@ -101,7 +102,7 @@ export function MeshDomainCreatePage() {
           <textarea
             id="description"
             value={formData.description}
-            onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+            onChange={(e) => setFormData((prev) => ({ ...prev, description: e.target.value }))}
             rows={4}
           />
         </div>
@@ -112,7 +113,7 @@ export function MeshDomainCreatePage() {
             id="owner_id"
             type="text"
             value={formData.owner_id}
-            onChange={(e) => setFormData({ ...formData, owner_id: e.target.value })}
+            onChange={(e) => setFormData((prev) => ({ ...prev, owner_id: e.target.value }))}
             placeholder="UUID of the owner user"
             className={errors.owner_id ? 'error' : ''}
           />
@@ -124,7 +125,7 @@ export function MeshDomainCreatePage() {
           <select
             id="status"
             value={formData.status}
-            onChange={(e) => setFormData({ ...formData, status: e.target.value as DomainStatus })}
+            onChange={(e) => setFormData((prev) => ({ ...prev, status: e.target.value as DomainStatus }))}
           >
             <option value={DomainStatus.ACTIVE}>Active</option>
             <option value={DomainStatus.INACTIVE}>Inactive</option>
@@ -133,21 +134,18 @@ export function MeshDomainCreatePage() {
         </div>
 
         <div className="form-actions">
-          <button
-            type="button"
-            onClick={() => navigate('/mesh')}
-            className="btn-secondary"
-            disabled={createMutation.isPending}
-          >
+          <Button
+ onClick={() => navigate('/mesh')}
+ variant="secondary"
+ loading={createMutation.isPending}>
             Cancel
-          </button>
-          <button
-            type="submit"
-            className="btn-primary"
-            disabled={createMutation.isPending}
-          >
-            {createMutation.isPending ? 'Creating...' : 'Create Domain'}
-          </button>
+          </Button>
+          <Button
+ type="submit"
+ variant="primary"
+ loading={createMutation.isPending}>
+            Create Domain
+          </Button>
         </div>
       </form>
     </div>

@@ -11,10 +11,10 @@ Covers:
 Uses REAL services (no mocks).
 """
 
+import uuid
 from datetime import timedelta
 
 import pytest
-from django.test import TestCase
 from django.utils import timezone
 from rest_framework import status
 
@@ -25,7 +25,6 @@ from hub.apps.marketplace.models import (
     Listing,
     ListingStatus,
     Order,
-    OrderStatus,
     PricingModel,
 )
 from hub.apps.tenants.models import KYCStatus, Tenant
@@ -47,14 +46,18 @@ class EntitlementsE2ETest(E2ETestBase):
 
         # Create consumer tenant (must have active subscription for order creation)
         self.consumer_tenant = Tenant.objects.create(
-            name="Consumer Tenant", slug="consumer-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Consumer Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"consumer-tenant-{uuid.uuid4().hex[:8]}",
+            kyc_status=KYCStatus.VERIFIED,
         )
         from hub.apps.testing.billing_support import ensure_e2e_tenant_ready
         from hub.apps.users.models import User
 
         ensure_e2e_tenant_ready(self.consumer_tenant)
         self.consumer_user = User.objects.create_user(
-            email="consumer@example.com", password="testpass123", tenant=self.consumer_tenant
+            email=f"consumer-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=self.consumer_tenant,
         )
 
     def test_entitlement_creation_from_order(self):
@@ -133,7 +136,7 @@ class EntitlementsE2ETest(E2ETestBase):
         self.verify_entitlement_created(order.id, asset_id)
 
     def test_entitlement_expiration(self):
-        """Test entitlement expiration"""
+        """Test entitlement expiration via the model's expire() method."""
         # Create entitlement with expiration
         asset_id = self.create_asset(key="expiration-test", name="Expiration Test")
         asset = Asset.objects.get(id=asset_id)
@@ -150,8 +153,7 @@ class EntitlementsE2ETest(E2ETestBase):
             metadata_json={"title": "Test Listing"},
         )
 
-        # Create entitlement directly (for testing)
-        # Create first, then update expires_at to be in the past but after granted_at
+        # Create an ACTIVE entitlement
         entitlement = Entitlement.objects.create(
             tenant=self.consumer_tenant,
             asset=asset,
@@ -159,30 +161,22 @@ class EntitlementsE2ETest(E2ETestBase):
             status=EntitlementStatus.ACTIVE,
         )
         entitlement.refresh_from_db()
-        # Set expires_at to be in the past but after granted_at
+
+        # The model enforces expires_at > granted_at.  Set expires_at
+        # just after granted_at, then call expire() which transitions
+        # the status to EXPIRED even with a future expiry timestamp.
         if entitlement.granted_at:
-            # Set expires_at to be just after granted_at but in the past
-            expires_at = entitlement.granted_at + timedelta(seconds=1)
-            # But we want it expired, so set it to yesterday if granted_at allows
-            if entitlement.granted_at < timezone.now() - timedelta(days=1):
-                expires_at = timezone.now() - timedelta(days=1)
-            else:
-                # If granted_at is recent, just set expires_at to be slightly after
-                expires_at = entitlement.granted_at + timedelta(seconds=1)
-            entitlement.expires_at = expires_at
-            entitlement.status = EntitlementStatus.EXPIRED
-            entitlement.save(update_fields=["expires_at", "status"])
+            entitlement.expires_at = entitlement.granted_at + timedelta(seconds=1)
+            entitlement.save(update_fields=["expires_at"])
+
+        # Trigger the actual expiration transition (calls model.expire()).
+        entitlement.expire()
         entitlement.refresh_from_db()
 
-        # Verify entitlement is expired (is_active should return False for expired entitlements)
+        # Verify entitlement is expired.
         self.assertFalse(entitlement.is_active())
-        # Status may still be ACTIVE, but is_active() checks expiration
-        if entitlement.expires_at and entitlement.expires_at < timezone.now():
-            # Manually set status to EXPIRED if needed
-            entitlement.status = EntitlementStatus.EXPIRED
-            entitlement.save(update_fields=["status"])
-            entitlement.refresh_from_db()
         self.assertEqual(entitlement.status, EntitlementStatus.EXPIRED)
+        self.assertIsNotNone(entitlement.expires_at)
 
     def test_entitlement_revocation(self):
         """Test entitlement revocation"""
@@ -214,13 +208,12 @@ class EntitlementsE2ETest(E2ETestBase):
             f"/api/v1/marketplace/entitlements/{entitlement.id}/revoke/", format="json"
         )
 
-        # Revoke endpoint may not be available
+        # Revoke endpoint may not be available in this deployment.
         if response.status_code == status.HTTP_404_NOT_FOUND:
-            # Manually revoke for test
-            entitlement.revoke()
-            entitlement.refresh_from_db()
-            self.assertEqual(entitlement.status, EntitlementStatus.REVOKED)
-            return
+            pytest.skip(
+                "Entitlement revoke endpoint not available (404) — "
+                "feature may not be deployed in this environment"
+            )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual((get_response_data(response) or {})["status"], EntitlementStatus.REVOKED)
@@ -290,19 +283,23 @@ class EntitlementsE2ETest(E2ETestBase):
             f"/api/v1/marketplace/entitlements/?status={EntitlementStatus.ACTIVE}"
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        entitlement_statuses = {e["status"] for e in (get_response_data(response) or {}).get("results", [])}
-        # Filter may not be strictly enforced, so just check that ACTIVE is in results if any exist
-        if len(entitlement_statuses) > 0:
-            # If filter is working, all should be ACTIVE, but if not, at least ACTIVE should be present
-            if EntitlementStatus.ACTIVE not in entitlement_statuses:
-                # Verify we have ACTIVE entitlements in database
-                db_active = Entitlement.objects.filter(
-                    tenant=self.consumer_tenant, status=EntitlementStatus.ACTIVE
-                ).count()
-                self.assertGreater(db_active, 0, "Should have ACTIVE entitlements in database")
-            else:
-                # If ACTIVE is present, that's good enough
-                self.assertIn(EntitlementStatus.ACTIVE, entitlement_statuses)
+        # Verify no non-ACTIVE statuses leak through the filter.
+        statuses = {
+            e["status"] for e in (get_response_data(response) or {}).get("results", [])
+        }
+        for status_val in statuses:
+            self.assertEqual(
+                status_val,
+                EntitlementStatus.ACTIVE,
+                f"Filter should only return ACTIVE, got status: {status_val}",
+            )
+        # All returned entitlements should have ACTIVE status
+        for ent in (get_response_data(response) or {}).get("results", []):
+            self.assertEqual(
+                ent.get("status"),
+                EntitlementStatus.ACTIVE,
+                f"Filter should only return ACTIVE entitlements, got {ent.get('status')}",
+            )
 
     def test_get_entitlement_details(self):
         """Test retrieving entitlement details"""
@@ -337,7 +334,7 @@ class EntitlementsE2ETest(E2ETestBase):
 
         # Endpoint may not be available or may require different permissions
         if response.status_code == status.HTTP_404_NOT_FOUND:
-            pytest.skip("Entitlement detail endpoint not available")
+            pytest.skip("Entitlement detail endpoint not available")  # noqa: skip-in-body — runtime service dependency
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual((get_response_data(response) or {})["id"], str(entitlement.id))
@@ -362,7 +359,7 @@ class EntitlementsE2ETest(E2ETestBase):
         )
 
         # Create active entitlement
-        entitlement = Entitlement.objects.create(
+        Entitlement.objects.create(
             tenant=self.consumer_tenant,
             asset=asset,
             listing=listing,
@@ -379,10 +376,14 @@ class EntitlementsE2ETest(E2ETestBase):
 
         # Endpoint may not be available
         if response.status_code == status.HTTP_404_NOT_FOUND:
-            pytest.skip("Entitlement access check endpoint not available")
+            pytest.skip("Entitlement access check endpoint not available")  # noqa: skip-in-body — runtime service dependency
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertTrue((get_response_data(response) or {}).get("has_access"))
+        access_data = get_response_data(response) or {}
+        self.assertTrue(
+            access_data.get("has_access"),
+            f"Should have access with valid entitlement, got: {access_data}",
+        )
         self.assertEqual((get_response_data(response) or {}).get("asset_id"), str(asset_id))
 
     def test_entitlement_cross_tenant_isolation(self):
@@ -403,7 +404,7 @@ class EntitlementsE2ETest(E2ETestBase):
         )
 
         # Create entitlement for consumer tenant
-        entitlement = Entitlement.objects.create(
+        Entitlement.objects.create(
             tenant=self.consumer_tenant,
             asset=asset,
             listing=listing,
@@ -412,12 +413,16 @@ class EntitlementsE2ETest(E2ETestBase):
 
         # Create another tenant (no entitlement)
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"other-tenant-{uuid.uuid4().hex[:8]}",
+            kyc_status=KYCStatus.VERIFIED,
         )
         from hub.apps.users.models import User
 
         other_user = User.objects.create_user(
-            email="other@example.com", password="testpass123", tenant=other_tenant
+            email=f"other-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=other_tenant,
         )
 
         # Switch to other user (no entitlement)

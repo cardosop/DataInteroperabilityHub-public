@@ -1,38 +1,30 @@
-# Workflow implementations
+# Workflow implementations (Phase 313.1 — core workflows only).
 
-from .contract_creation import ContractCreationWorkflow
-from .scheduled_ingestion import ScheduledIngestionWorkflow
+# Paid workflows (api_key_management, marketplace_publication,
+# marketplace_sync, model_inference, model_training, product_creation,
+# marketplace_purchase_saga) moved to their owning apps'
+# workflows/ packages so the core boot path never imports paid code.
+
 from .access_request import AccessRequestWorkflow
-from .data_quality import DataQualityCheckWorkflow
-from .compliance_reporting import ComplianceReportingWorkflow
 from .asset_creation import AssetCreationWorkflow
-from .dataset_creation import DatasetCreationWorkflow
-from .version_creation import VersionCreationWorkflow
-from .marketplace_publication import MarketplacePublicationWorkflow
-from .product_creation import ProductCreationWorkflow
+from .compliance_reporting import ComplianceReportingWorkflow
+from .contract_creation import ContractCreationWorkflow
 from .data_mesh import DataMeshWorkflow
+from .data_quality import DataQualityCheckWorkflow
+from .dataset_creation import DatasetCreationWorkflow
+from .scheduled_ingestion import ScheduledIngestionWorkflow
+from .version_creation import VersionCreationWorkflow
 from .virtualization import VirtualizationWorkflow
-from .marketplace_sync import MarketplaceSyncWorkflow
-from .api_key_management import APIKeyManagementWorkflow
-from .model_training import ModelTrainingWorkflow
-from .model_inference import ModelInferenceWorkflow
 
 __all__ = [
-    'ContractCreationWorkflow',
-    'ScheduledIngestionWorkflow',
-    'AccessRequestWorkflow',
-    'DataQualityCheckWorkflow',
-    'ComplianceReportingWorkflow',
-    'AssetCreationWorkflow',
-    'DatasetCreationWorkflow',
-    'VersionCreationWorkflow',
-    'MarketplacePublicationWorkflow',
-    'ProductCreationWorkflow',
-    'DataMeshWorkflow',
-    'VirtualizationWorkflow',
-    'MarketplaceSyncWorkflow',
-    'APIKeyManagementWorkflow',
-    'ModelTrainingWorkflow',
-    'ModelInferenceWorkflow',
+    "AccessRequestWorkflow",
+    "AssetCreationWorkflow",
+    "ComplianceReportingWorkflow",
+    "ContractCreationWorkflow",
+    "DataMeshWorkflow",
+    "DataQualityCheckWorkflow",
+    "DatasetCreationWorkflow",
+    "ScheduledIngestionWorkflow",
+    "VersionCreationWorkflow",
+    "VirtualizationWorkflow",
 ]
-

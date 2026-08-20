@@ -13,6 +13,7 @@ import { LoadingSpinner } from '../../../shared/components/LoadingSpinner';
 import { ErrorDisplay } from '../../../shared/components/ErrorDisplay';
 import { MarketplaceType } from '../../../shared/types/integrations';
 import './MarketplaceConnectionCreatePage.css';
+import { Button } from '../../../shared/components/Button';
 
 const MARKETPLACE_TYPE_OPTIONS = Object.entries(MarketplaceType).map(([key, value]) => ({
   value,
@@ -57,7 +58,7 @@ export function MarketplaceConnectionEditPage() {
     }
     try {
       JSON.parse(formData.config_json || '{}');
-    } catch (e) {
+    } catch {
       newErrors.config_json = 'Config must be valid JSON';
     }
     setErrors(newErrors);
@@ -96,13 +97,11 @@ export function MarketplaceConnectionEditPage() {
   return (
     <div className="marketplace-connection-create-page marketplace-connection-edit-page">
       <div className="marketplace-connection-create-header">
-        <button
-          onClick={() => navigate(`/integrations/connections/${id}`)}
-          className="btn-back"
-          type="button"
-        >
+        <Button
+ onClick={() => navigate(`/integrations/connections/${id}`)}
+ variant="ghost">
           ← Back to Connection
-        </button>
+        </Button>
         <h1>Edit Marketplace Connection</h1>
       </div>
 
@@ -123,7 +122,7 @@ export function MarketplaceConnectionEditPage() {
             id="name"
             type="text"
             value={formData.name}
-            onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+            onChange={(e) => setFormData((prev) => ({ ...prev, name: e.target.value }))}
             className={errors.name ? 'error' : ''}
             required
           />
@@ -136,7 +135,7 @@ export function MarketplaceConnectionEditPage() {
             id="marketplace_type"
             value={formData.marketplace_type}
             onChange={(e) =>
-              setFormData({ ...formData, marketplace_type: e.target.value as MarketplaceType })
+              setFormData((prev) => ({ ...prev, marketplace_type: e.target.value as MarketplaceType }))
             }
           >
             {MARKETPLACE_TYPE_OPTIONS.map((opt) => (
@@ -152,7 +151,7 @@ export function MarketplaceConnectionEditPage() {
           <textarea
             id="config_json"
             value={formData.config_json}
-            onChange={(e) => setFormData({ ...formData, config_json: e.target.value })}
+            onChange={(e) => setFormData((prev) => ({ ...prev, config_json: e.target.value }))}
             className={errors.config_json ? 'error' : ''}
             rows={8}
           />
@@ -166,28 +165,25 @@ export function MarketplaceConnectionEditPage() {
             <input
               type="checkbox"
               checked={formData.is_active}
-              onChange={(e) => setFormData({ ...formData, is_active: e.target.checked })}
+              onChange={(e) => setFormData((prev) => ({ ...prev, is_active: e.target.checked }))}
             />
             Active (connection enabled for sync)
           </label>
         </div>
 
         <div className="form-actions">
-          <button
-            type="button"
-            onClick={() => navigate(`/integrations/connections/${id}`)}
-            className="btn-secondary"
-            disabled={updateMutation.isPending}
-          >
+          <Button
+ onClick={() => navigate(`/integrations/connections/${id}`)}
+ variant="secondary"
+ loading={updateMutation.isPending}>
             Cancel
-          </button>
-          <button
-            type="submit"
-            className="btn-primary"
-            disabled={updateMutation.isPending}
-          >
-            {updateMutation.isPending ? 'Saving...' : 'Save Changes'}
-          </button>
+          </Button>
+          <Button
+ type="submit"
+ variant="primary"
+ loading={updateMutation.isPending}>
+            Save Changes
+          </Button>
         </div>
       </form>
     </div>

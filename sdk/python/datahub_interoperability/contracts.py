@@ -4,20 +4,24 @@ Contract management operations for DataHub SDK.
 Provides high-level methods for managing contracts with support for
 all new objects (Contact, Server, Terms, Definition, Lineage, ServiceLevel, Models).
 """
+
 import re
 import uuid
-from typing import Dict, Any, List, Optional
+from typing import Any, Dict, List, Optional
+
 from .client import DataHubClient
 from .errors import (
-    ODPSValidationError,
+    ForbiddenError,
+    NetworkError,
+    NotFoundError,
+    ODCSExportError,
+    ODCSValidationError,
     ODPSExportError,
     ODPSLinkingError,
-    parse_odps_error,
-    ODCSValidationError,
-    ODCSExportError,
+    ODPSValidationError,
+    UnauthorizedError,
     parse_odcs_error,
-    ValidationError,
-    NotFoundError,
+    parse_odps_error,
 )
 
 
@@ -158,7 +162,7 @@ class ContractsAPI:
 
         # Check if version is supported
         # Supported ODCS versions (must match backend supported versions)
-        supported_versions = ['2.2.2', '3.0.0', '3.0.0-preview', '3.0.1', '3.0.2']
+        supported_versions = ["2.2.2", "3.0.0", "3.0.0-preview", "3.0.1", "3.0.2"]
         if version not in supported_versions:
             raise ODCSValidationError(
                 f"{param_name} '{version}' is not supported. Supported versions: {', '.join(supported_versions)}",
@@ -168,7 +172,9 @@ class ContractsAPI:
                 actual=version,
             )
 
-    def _validate_format(self, format: str, param_name: str = "format", allowed: Optional[List[str]] = None) -> None:
+    def _validate_format(
+        self, format: str, param_name: str = "format", allowed: Optional[List[str]] = None
+    ) -> None:
         """
         Validate format parameter.
 
@@ -261,10 +267,18 @@ class ContractsAPI:
         Returns:
             Mapped ODPS error or original error
         """
-        from .errors import DataHubError, NotFoundError
+        from .errors import DataHubError
 
         # If it's already an ODPS error, return it
         if isinstance(error, (ODPSValidationError, ODPSExportError, ODPSLinkingError)):
+            return error
+
+        # Preserve auth errors — they are not ODPS business errors
+        if isinstance(error, (ForbiddenError, UnauthorizedError)):
+            return error
+
+        # Preserve NetworkError — connectivity is not an ODPS concern
+        if isinstance(error, NetworkError):
             return error
 
         # Preserve NotFoundError for 404 cases
@@ -277,6 +291,10 @@ class ContractsAPI:
                 error.message,
                 error.request_id,
             )
+
+        # If it's a DataHubError with 403/401 status, preserve the auth error
+        if isinstance(error, DataHubError) and error.http_status in (401, 403):
+            return error
 
         # If it's a DataHubError, try to parse as ODPS error
         if isinstance(error, DataHubError):
@@ -314,18 +332,22 @@ class ContractsAPI:
         Returns:
             Mapped ODCS error or original error
         """
-        from .errors import DataHubError, NotFoundError, NetworkError
+        from .errors import DataHubError
 
         # If it's already an ODCS error, return it
         if isinstance(error, (ODCSValidationError, ODCSExportError)):
             return error
 
-        # Preserve NotFoundError for 404 cases
-        if isinstance(error, NotFoundError):
+        # Preserve auth errors — they are not ODCS business errors
+        if isinstance(error, (ForbiddenError, UnauthorizedError)):
             return error
 
         # Preserve NetworkError for network/timeout errors
         if isinstance(error, NetworkError):
+            return error
+
+        # Preserve NotFoundError for 404 cases
+        if isinstance(error, NotFoundError):
             return error
 
         # If it's a DataHubError with 404 status, return NotFoundError
@@ -334,6 +356,10 @@ class ContractsAPI:
                 error.message,
                 error.request_id,
             )
+
+        # If it's a DataHubError with 403/401 status, preserve the auth error
+        if isinstance(error, DataHubError) and error.http_status in (401, 403):
+            return error
 
         # If it's a DataHubError, try to parse as ODCS error
         if isinstance(error, DataHubError):
@@ -380,6 +406,7 @@ class ContractsAPI:
         spec_type: Optional[str] = None,
         odps_version: Optional[str] = None,
         has_odps_link: Optional[bool] = None,
+        spec_version: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         List contracts with filtering.
@@ -403,6 +430,7 @@ class ContractsAPI:
             spec_type: Filter by original spec type (e.g., "ODPS", "ODCS")
             odps_version: Filter by ODPS version (e.g., "4.1", "4.0"). Only applies to ODPS contracts
             has_odps_link: Filter by whether contract has an ODPS link (True/False). Only applies to ODCS contracts
+            spec_version: Filter by spec version (e.g., "4.1", "1.0"). Universal — works for both ODPS and ODCS
 
         Returns:
             Paginated response with contracts
@@ -444,6 +472,8 @@ class ContractsAPI:
             params["odps_version"] = odps_version
         if has_odps_link is not None:
             params["has_odps_link"] = has_odps_link
+        if spec_version:
+            params["spec_version"] = spec_version
 
         return await self.client.get("contracts/", params=params)
 
@@ -458,6 +488,46 @@ class ContractsAPI:
             Contract data
         """
         return await self.client.get(f"contracts/{contract_id}/")
+
+    async def export(
+        self,
+        contract_id: str,
+        format: str = "hubcontract",
+    ) -> Dict[str, Any]:
+        """
+        Export contract in specified format.
+
+        Args:
+            contract_id: Contract UUID
+            format: Export format - "hubcontract", "odps", or "odcs" (default: "hubcontract")
+
+        Returns:
+            Exported contract data
+        """
+        params: Dict[str, Any] = {}
+        if format:
+            params["format"] = format
+        return await self.client.get(f"contracts/{contract_id}/export/", params=params)
+
+    async def download(
+        self,
+        contract_id: str,
+        format: str = "hubcontract",
+    ) -> Dict[str, Any]:
+        """
+        Download contract in specified format.
+
+        Args:
+            contract_id: Contract UUID
+            format: Download format - "hubcontract", "odps", or "odcs" (default: "hubcontract")
+
+        Returns:
+            Downloaded contract data
+        """
+        params: Dict[str, Any] = {}
+        if format:
+            params["format"] = format
+        return await self.client.get(f"contracts/{contract_id}/download/", params=params)
 
     async def create(
         self,
@@ -559,7 +629,7 @@ class ContractsAPI:
         # Auto-detect format if not provided
         if not original_format:
             original_raw_stripped = original_raw.strip()
-            if original_raw_stripped.startswith('{'):
+            if original_raw_stripped.startswith("{"):
                 detected_format = "JSON"
             else:
                 detected_format = "YAML"
@@ -590,7 +660,9 @@ class ContractsAPI:
                 if odps_version:
                     link_data["odps_version"] = odps_version
 
-                return await self.client.post(f"contracts/{link_odcs_id}/link-odps/", data=link_data)
+                return await self.client.post(
+                    f"contracts/{link_odcs_id}/link-odps/", data=link_data
+                )
         except Exception as e:
             # Map and re-raise with ODPS error context
             raise self._handle_odps_error(e, "create") from e
@@ -784,7 +856,9 @@ class ContractsAPI:
             raise ODPSValidationError(
                 f"Parameter validation failed: {str(e)}",
                 error_code="VALIDATION_ERROR",
-                details={"context": {"operation": "unlink_odps_from_odcs", "original_error": str(e)}},
+                details={
+                    "context": {"operation": "unlink_odps_from_odcs", "original_error": str(e)}
+                },
             ) from e
 
         try:
@@ -1076,7 +1150,9 @@ class ContractsAPI:
 
         return None
 
-    def get_product_details(self, contract: Dict[str, Any], lang: str = "en") -> Optional[Dict[str, Any]]:
+    def get_product_details(
+        self, contract: Dict[str, Any], lang: str = "en"
+    ) -> Optional[Dict[str, Any]]:
         """
         Get product details from ODPS contract for a specific language.
 
@@ -1096,6 +1172,7 @@ class ContractsAPI:
         if original_raw:
             try:
                 import json
+
                 odps_data = json.loads(original_raw)
                 product = odps_data.get("product", {})
                 if isinstance(product, dict):
@@ -1189,7 +1266,9 @@ class ContractsAPI:
 
         # Use request() to handle both JSON and YAML responses
         try:
-            response = await self.client.request("GET", f"contracts/{contract_id}/export/", params=params)
+            response = await self.client.request(
+                "GET", f"contracts/{contract_id}/export/", params=params
+            )
         except Exception as e:
             # Map and re-raise with ODPS error context
             raise self._handle_odps_error(e, "export") from e
@@ -1209,6 +1288,7 @@ class ContractsAPI:
             try:
                 # Try parsing the response text as JSON (handles both JSON objects and JSON-encoded strings)
                 import json
+
                 parsed = json.loads(response.text)
                 # If the parsed result is a string, parse it again (handles double-encoded JSON)
                 if isinstance(parsed, str):
@@ -1265,7 +1345,9 @@ class ContractsAPI:
 
         # Use request() to get raw response for binary content
         try:
-            response = await self.client.request("GET", f"contracts/{contract_id}/download/", params=params)
+            response = await self.client.request(
+                "GET", f"contracts/{contract_id}/download/", params=params
+            )
             return response.content
         except Exception as e:
             # Map and re-raise with ODPS error context
@@ -1339,7 +1421,9 @@ class ContractsAPI:
 
         # Use request() to handle both JSON and YAML responses
         try:
-            response = await self.client.request("GET", f"contracts/{contract_id}/export/", params=params)
+            response = await self.client.request(
+                "GET", f"contracts/{contract_id}/export/", params=params
+            )
         except Exception as e:
             # Map and re-raise with ODCS error context
             raise self._handle_odcs_error(e, "export") from e
@@ -1359,6 +1443,7 @@ class ContractsAPI:
             try:
                 # Try parsing the response text as JSON (handles both JSON objects and JSON-encoded strings)
                 import json
+
                 parsed = json.loads(response.text)
                 # If the parsed result is a string, parse it again (handles double-encoded JSON)
                 if isinstance(parsed, str):
@@ -1367,4 +1452,3 @@ class ContractsAPI:
             except (json.JSONDecodeError, ValueError):
                 # Fallback to response.json() if direct parsing fails
                 return response.json()
-

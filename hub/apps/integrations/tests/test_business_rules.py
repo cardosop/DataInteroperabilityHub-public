@@ -4,6 +4,8 @@ Unit tests for MarketplaceIntegrationBusinessRules.
 Comprehensive tests without mocks/stubs, following engineering best practices.
 """
 
+import uuid
+
 import pytest
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -27,7 +29,6 @@ from hub.apps.integrations.models import (
     MarketplaceSyncJob,
 )
 from hub.apps.tenants.models import KYCStatus, Tenant
-from hub.apps.users.models import Role, UserRole, UserStatus
 
 pytestmark = pytest.mark.django_db(transaction=True)
 User = get_user_model()
@@ -44,8 +45,9 @@ class MarketplaceIntegrationBusinessRulesInitializationTest(TestCase):
 
     def test_initialization_with_tenant_id(self):
         """Test initialization with tenant_id"""
+        uid = uuid.uuid4().hex[:8]
         tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         rules = MarketplaceIntegrationBusinessRules(tenant_id=str(tenant.id))
         self.assertEqual(rules.tenant_id, str(tenant.id))
@@ -53,11 +55,12 @@ class MarketplaceIntegrationBusinessRulesInitializationTest(TestCase):
 
     def test_initialization_with_tenant_and_user(self):
         """Test initialization with tenant_id and user_id"""
+        uid = uuid.uuid4().hex[:8]
         tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=tenant
         )
         rules = MarketplaceIntegrationBusinessRules(tenant_id=str(tenant.id), user_id=str(user.id))
         self.assertEqual(rules.tenant_id, str(tenant.id))
@@ -109,8 +112,9 @@ class MarketplaceIntegrationRuleExecutionContextTest(TestCase):
         except (ImportError, AttributeError):
             pass
 
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.connection = MarketplaceConnection.objects.create(
             tenant=self.tenant,
@@ -162,11 +166,12 @@ class MarketplaceIntegrationBusinessRulesValidationTest(TestCase):
             post_save.disconnect(asset_saved, sender=Asset)
         except (ImportError, AttributeError):
             pass
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.rules = MarketplaceIntegrationBusinessRules(
             tenant_id=str(self.tenant.id), user_id=str(self.user.id)
@@ -252,8 +257,9 @@ class MarketplaceIntegrationBusinessRulesValidationTest(TestCase):
 
     def test_validate_connection_tenant_mismatch(self):
         """Test connection validation with tenant mismatch"""
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", kyc_status=KYCStatus.VERIFIED
         )
         rules = MarketplaceIntegrationBusinessRules(tenant_id=str(other_tenant.id))
 
@@ -456,11 +462,12 @@ class SyncValidationRulesTest(TestCase):
             post_save.disconnect(asset_saved, sender=Asset)
         except (ImportError, AttributeError):
             pass
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.rules = MarketplaceIntegrationBusinessRules(
             tenant_id=str(self.tenant.id), user_id=str(self.user.id)
@@ -536,7 +543,8 @@ class SyncValidationRulesTest(TestCase):
         result = self.rules.validate_sync_eligibility(connection=self.connection)
 
         self.assertIsInstance(result, ValidationResult)
-        # May have warnings if connector test fails, but should not have errors for active connection
+        self.assertTrue(result.is_valid, f"Expected valid but got errors: {result.errors}")
+        self.assertEqual(len(result.errors), 0, f"Expected no errors: {result.errors}")
         self.assertIn("connection_active", result.details)
         self.assertTrue(result.details["connection_active"])
 
@@ -555,7 +563,7 @@ class SyncValidationRulesTest(TestCase):
     def test_validate_sync_eligibility_conflicting_jobs(self):
         """Test sync eligibility validation with conflicting sync jobs"""
         # Create a running sync job
-        running_job = MarketplaceSyncJob.objects.create(
+        MarketplaceSyncJob.objects.create(
             tenant=self.tenant,
             connection=self.connection,
             direction=SyncDirection.PUSH.value,
@@ -563,7 +571,7 @@ class SyncValidationRulesTest(TestCase):
         )
 
         # Create a pending sync job
-        pending_job = MarketplaceSyncJob.objects.create(
+        MarketplaceSyncJob.objects.create(
             tenant=self.tenant,
             connection=self.connection,
             direction=SyncDirection.PULL.value,
@@ -602,7 +610,7 @@ class SyncValidationRulesTest(TestCase):
         # Validate eligibility for the same job (should not conflict with itself)
         result = self.rules.validate_sync_eligibility(connection=self.connection, sync_job=sync_job)
 
-        # Should not have conflicts with itself
+        self.assertTrue(result.is_valid, msg=result.errors)
         self.assertIn("has_conflicts", result.details)
         self.assertFalse(result.details["has_conflicts"])
 
@@ -662,7 +670,8 @@ class SyncValidationRulesTest(TestCase):
         )
 
         self.assertIsInstance(result, ValidationResult)
-        # May have warnings if listings don't exist, but structure should be valid
+        self.assertTrue(result.is_valid, f"Expected valid but got errors: {result.errors}")
+        self.assertEqual(len(result.errors), 0, f"Expected no errors: {result.errors}")
         self.assertIn("listing_ids_count", result.details)
         self.assertEqual(result.details["listing_ids_count"], 2)
 
@@ -715,7 +724,8 @@ class SyncValidationRulesTest(TestCase):
         result = self.rules.validate_sync_mapping(mapping=mapping)
 
         self.assertIsInstance(result, ValidationResult)
-        # May have warnings if listing doesn't exist via connector, but structure should be valid
+        self.assertTrue(result.is_valid, f"Expected valid but got errors: {result.errors}")
+        self.assertEqual(len(result.errors), 0, f"Expected no errors: {result.errors}")
         self.assertIn("mapping_id", result.details)
         self.assertEqual(result.details["mapping_id"], str(mapping.id))
 
@@ -723,7 +733,7 @@ class SyncValidationRulesTest(TestCase):
         """Test sync mapping validation with asset conflict"""
         asset = Asset.objects.create(tenant=self.tenant, name="Test Asset", key="test-asset-key")
         # Create first mapping
-        mapping1 = MarketplaceMapping.objects.create(
+        MarketplaceMapping.objects.create(
             tenant=self.tenant,
             connection=self.connection,
             hub_asset=asset,
@@ -750,7 +760,7 @@ class SyncValidationRulesTest(TestCase):
         asset1 = Asset.objects.create(tenant=self.tenant, name="Test Asset 1", key="test-asset-1")
         asset2 = Asset.objects.create(tenant=self.tenant, name="Test Asset 2", key="test-asset-2")
         # Create first mapping
-        mapping1 = MarketplaceMapping.objects.create(
+        MarketplaceMapping.objects.create(
             tenant=self.tenant,
             connection=self.connection,
             hub_asset=asset1,
@@ -790,11 +800,12 @@ class FederatedAssetValidationRulesTest(TestCase):
             post_save.disconnect(asset_saved, sender=Asset)
         except (ImportError, AttributeError):
             pass
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.rules = MarketplaceIntegrationBusinessRules(
             tenant_id=str(self.tenant.id), user_id=str(self.user.id)

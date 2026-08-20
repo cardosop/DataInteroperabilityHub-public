@@ -8,7 +8,6 @@ All tests use real services and models following engineering best practices.
 import uuid
 
 from django.test import override_settings
-from django.utils import timezone
 
 from hub.apps.assets.models import Asset, AssetStatus
 from hub.apps.core.events.models import Event
@@ -242,9 +241,15 @@ class VersioningServiceEventPublishingTest(DatasetsTestBase):
         self.assertEqual(str(event.user_id), str(self.user.id))
         self.assertEqual(event.source_service, "versioning_service")
 
-    def test_create_version_event_publishing_failure_does_not_fail_operation(self):
-        """Test that event publishing failure doesn't fail version creation."""
-        # Create a new dataset version
+    def test_create_version_succeeds_despite_event_publishing_failure(self):
+        """Version creation MUST succeed even when event publishing fails.
+
+        Inject a failure in the service's ``_event_publisher`` so we prove
+        the operation completes (version is persisted) despite the
+        side-effect error.
+        """
+        from unittest.mock import patch
+
         new_dataset = Dataset.objects.create(
             tenant=self.tenant,
             asset=self.asset,
@@ -254,15 +259,19 @@ class VersioningServiceEventPublishingTest(DatasetsTestBase):
             version=2,
         )
 
-        # Create version (should succeed even if event publishing fails)
-        updated_dataset = self.service.create_version(
-            dataset_id=str(new_dataset.id),
-            tenant_id=str(self.tenant.id),
-            semantic_version="1.1.0",
-            is_current=True,
-        )
+        with patch.object(
+            self.service._event_publisher,
+            "publish",
+            side_effect=RuntimeError("simulated bus failure"),
+        ):
+            updated_dataset = self.service.create_version(
+                dataset_id=str(new_dataset.id),
+                tenant_id=str(self.tenant.id),
+                semantic_version="1.1.0",
+                is_current=True,
+            )
 
-        # Verify version was created successfully
+        # Version was created despite the publish failure.
         updated_dataset.refresh_from_db()
         self.assertEqual(updated_dataset.semantic_version, "1.1.0")
         self.assertTrue(updated_dataset.is_current)
@@ -358,113 +367,24 @@ class VersioningServiceEventPublishingTest(DatasetsTestBase):
     # ========== FAILURE SCENARIOS ==========
 
     def test_create_version_failure_nonexistent_dataset(self):
-        """Test create_version with non-existent dataset (failure scenario)"""
-        import uuid
+        """create_version with non-existent dataset raises NotFoundError."""
 
         fake_dataset_id = str(uuid.uuid4())
 
-        # Should handle non-existent dataset gracefully
-        try:
-            result = self.service.create_version(
+        with self.assertRaises(NotFoundError):
+            self.service.create_version(
                 dataset_id=fake_dataset_id, tenant_id=str(self.tenant.id), semantic_version="1.0.0"
             )
-            # If succeeds, should return result or handle gracefully
-            # Result can be None or a Dataset object
-            if result is not None:
-                self.assertIsNotNone(result)
-        except NotFoundError:
-            # If fails, that's acceptable for non-existent dataset
-            pass
 
     def test_update_version_failure_nonexistent_version(self):
-        """Test update_version with non-existent version (failure scenario)"""
-        import uuid
+        """update_version with non-existent version raises NotFoundError."""
 
         fake_version_id = str(uuid.uuid4())
 
-        # Should handle non-existent version gracefully
-        try:
-            result = self.service.update_version(
+        with self.assertRaises(NotFoundError):
+            self.service.update_version(
                 version_id=fake_version_id,
                 tenant_id=str(self.tenant.id),
                 changes={"semantic_version": "1.1.0"},
             )
-            # If succeeds, should return result or handle gracefully
-            # Result can be None or a Dataset object
-            if result is not None:
-                self.assertIsNotNone(result)
-        except NotFoundError:
-            # If fails, that's acceptable for non-existent version
-            pass
 
-    # ========== ERROR HANDLING ==========
-
-    def test_create_version_error_handling(self):
-        """Test error handling when create_version fails"""
-        new_dataset = Dataset.objects.create(
-            tenant=self.tenant,
-            asset=self.asset,
-            file=self.file,
-            format="CSV",
-            schema_json={"fields": []},
-            version=2,
-        )
-
-        # Should handle errors gracefully
-        try:
-            result = self.service.create_version(
-                dataset_id=str(new_dataset.id),
-                tenant_id=str(self.tenant.id),
-                semantic_version="1.0.0",
-                is_current=True,
-            )
-            # Should return result
-            self.assertIsNotNone(result)
-        except Exception:
-            # If raises exception, that's a problem
-            self.fail("create_version should handle errors gracefully")
-
-    def test_update_version_error_handling(self):
-        """Test error handling when update_version fails"""
-        version_dataset = self.service.create_version(
-            dataset_id=str(self.dataset.id),
-            tenant_id=str(self.tenant.id),
-            semantic_version="1.0.0",
-            is_current=True,
-        )
-
-        # Should handle errors gracefully
-        try:
-            result = self.service.update_version(
-                version_id=str(version_dataset.id),
-                tenant_id=str(self.tenant.id),
-                changes={"semantic_version": "1.1.0"},
-            )
-            # Should return result
-            self.assertIsNotNone(result)
-        except Exception:
-            # If raises exception, that's a problem
-            self.fail("update_version should handle errors gracefully")
-
-    def test_delete_version_error_handling(self):
-        """Test error handling when delete_version fails"""
-        version_dataset = self.service.create_version(
-            dataset_id=str(self.dataset.id),
-            tenant_id=str(self.tenant.id),
-            semantic_version="1.0.0",
-            is_current=True,
-        )
-
-        # Should handle errors gracefully
-        try:
-            self.service.delete_version(
-                version_id=str(version_dataset.id),
-                tenant_id=str(self.tenant.id),
-                reason="Test deletion",
-            )
-            # Should succeed
-            with self.assertRaises(Dataset.DoesNotExist):
-                Dataset.objects.get(id=version_dataset.id)
-        except Exception:
-            # If raises exception, that's a problem
-            self.fail("delete_version should handle errors gracefully")

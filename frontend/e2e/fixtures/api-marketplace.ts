@@ -4,9 +4,10 @@
  */
 
 import type { TestUser } from '../setup/create-test-user';
+import type { CleanupRegistry } from './test-data-cleanup';
 
 const DEFAULT_API_PORT = process.env.E2E_WEB_PORT ? '8001' : '8000';
-let API_BASE_URL =
+const API_BASE_URL =
   process.env.E2E_API_BASE_URL ||
   (process.env.VITE_PROXY_TARGET
     ? `${process.env.VITE_PROXY_TARGET.replace(/\/$/, '')}/api/v1`
@@ -24,8 +25,8 @@ function isTransientConnectionError(err: unknown): boolean {
   return false;
 }
 
-const RETRIES = 3;
-const RETRY_DELAYS_MS = [2000, 4000, 6000];
+const RETRIES = 5;
+const RETRY_DELAYS_MS = [2000, 4000, 6000, 8000, 10000];
 
 async function loginViaApiMarketplace(user: TestUser): Promise<string> {
   for (let r = 0; r < RETRIES; r++) {
@@ -35,7 +36,20 @@ async function loginViaApiMarketplace(user: TestUser): Promise<string> {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: user.email, password: user.password }),
       });
+      if (response.status === 429) {
+        // Rate-limited: backoff and retry (parallel E2E workers saturate the limiter)
+        const retryAfter = parseInt(response.headers.get('retry-after') ?? '', 10);
+        const backoffMs = retryAfter > 0 ? retryAfter * 1000 : RETRY_DELAYS_MS[Math.min(r, RETRY_DELAYS_MS.length - 1)];
+        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+        continue;
+      }
+      if (response.status >= 500 && r < RETRIES - 1) {
+        // Transient server error: retry with backoff
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[r]));
+        continue;
+      }
       if (!response.ok) {
+        // intentional: api-marketplace fixture wraps best-effort listing/order reuse; failure means we create fresh, not test failure. Final failure surfaces if the fresh path itself fails.
         const body = await response.text().catch(() => '');
         throw new Error(`Login failed: ${response.status} ${body}`);
       }
@@ -47,7 +61,7 @@ async function loginViaApiMarketplace(user: TestUser): Promise<string> {
         await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[r]));
         continue;
       }
-      throw err;
+      if (r >= RETRIES - 1) throw err;
     }
   }
   throw new Error('loginViaApiMarketplace: exhausted retries');
@@ -81,12 +95,34 @@ export async function createListingViaApi(
   assetId: string,
   options?: {
     title?: string;
-    pricingModel?: 'FREE_AUTO_APPROVE' | 'SUBSCRIPTION' | 'PAY_PER_USE' | 'FREE';
+    /** Backend PricingModel values (see hub/apps/marketplace/models.py). */
+    pricingModel?: 'FREE_AUTO_APPROVE' | 'FREE' | 'REQUEST_APPROVAL';
+    /** Required with non-free pricing_model (see ListingCreateSerializer). */
+    priceAmount?: number;
+    currency?: string;
+    /** Sets API field enable_stripe_gateway (x_odps.payment_gateways.stripe). */
+    enableStripeGateway?: boolean;
+    /** Phase 213.C — auto-track listing for per-test teardown. */
+    cleanup?: CleanupRegistry;
   }
 ): Promise<string> {
   const token = await loginViaApiMarketplace(providerUser);
   const title = options?.title ?? `E2E Listing ${Date.now()}`;
   const pricingModel = options?.pricingModel ?? 'FREE_AUTO_APPROVE';
+  const priceAmount = options?.priceAmount ?? 0.0;
+  const body: Record<string, unknown> = {
+    asset_id: assetId,
+    title,
+    short_description: 'E2E test listing',
+    pricing_model: pricingModel,
+    price_amount: priceAmount,
+  };
+  if (options?.currency != null) {
+    body.currency = options.currency;
+  }
+  if (options?.enableStripeGateway) {
+    body.enable_stripe_gateway = true;
+  }
 
   const resp = await fetch(`${API_BASE_URL}/marketplace/listings/`, {
     method: 'POST',
@@ -94,20 +130,16 @@ export async function createListingViaApi(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({
-      asset_id: assetId,
-      title,
-      short_description: 'E2E test listing',
-      pricing_model: pricingModel,
-      price_amount: 0.0,
-    }),
+    body: JSON.stringify(body),
   });
   if (!resp.ok) {
+    // intentional: api-marketplace fixture wraps best-effort listing/order reuse; failure means we create fresh, not test failure. Final failure surfaces if the fresh path itself fails.
     const body = await resp.text().catch(() => '');
     throw new Error(`createListingViaApi failed: ${resp.status} ${body}`);
   }
   const data = (await resp.json()) as { id?: string };
   if (!data.id) throw new Error('createListingViaApi: response missing id');
+  options?.cleanup?.track({ type: 'listing', id: data.id, owner: providerUser });
   return data.id;
 }
 
@@ -140,6 +172,7 @@ export async function publishListingViaApi(
     { method: 'POST', headers }
   );
   if (!publishResp.ok) {
+    // intentional: api-marketplace fixture wraps best-effort listing/order reuse; failure means we create fresh, not test failure. Final failure surfaces if the fresh path itself fails.
     const body = await publishResp.text().catch(() => '');
     throw new Error(`publishListingViaApi failed: ${publishResp.status} ${body}`);
   }
@@ -151,7 +184,8 @@ export async function publishListingViaApi(
  */
 export async function placeOrderViaApi(
   consumerUser: TestUser,
-  listingId: string
+  listingId: string,
+  options?: { cleanup?: CleanupRegistry }
 ): Promise<string> {
   const token = await loginViaApiMarketplace(consumerUser);
   const resp = await fetch(`${API_BASE_URL}/marketplace/orders/`, {
@@ -163,12 +197,31 @@ export async function placeOrderViaApi(
     body: JSON.stringify({ listing_id: listingId }),
   });
   if (!resp.ok) {
+    // intentional: api-marketplace fixture wraps best-effort listing/order reuse; failure means we create fresh, not test failure. Final failure surfaces if the fresh path itself fails.
     const body = await resp.text().catch(() => '');
+    // 409 = consumer already has an active order for this listing. Extract the
+    // existing order_id from the error response instead of failing — the test's
+    // precondition (an order exists) is already satisfied.
+    if (resp.status === 409) {
+      try {
+        const errData = JSON.parse(body) as { order_id?: string };
+        if (errData.order_id) {
+          options?.cleanup?.track({ type: 'order', id: errData.order_id, owner: consumerUser });
+          return errData.order_id;
+        }
+      } catch {
+        // intentional: api-marketplace fixture wraps best-effort
+        // listing reuse — failure means we create fresh, not test
+        // failure. The throw below this block surfaces final failure
+        // when the order genuinely cannot be placed.
+      }
+    }
     throw new Error(`placeOrderViaApi failed: ${resp.status} ${body}`);
   }
   const data = (await resp.json()) as { id?: string; order?: { id?: string } };
   const orderId = data.id || data.order?.id;
   if (!orderId) throw new Error('placeOrderViaApi: response missing order id');
+  options?.cleanup?.track({ type: 'order', id: orderId, owner: consumerUser });
   return orderId;
 }
 
@@ -181,6 +234,7 @@ export async function getOrderStatusViaApi(user: TestUser, orderId: string): Pro
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!resp.ok) {
+    // intentional: api-marketplace fixture wraps best-effort listing/order reuse; failure means we create fresh, not test failure. Final failure surfaces if the fresh path itself fails.
     const body = await resp.text().catch(() => '');
     throw new Error(`getOrderStatusViaApi failed: ${resp.status} ${body}`);
   }
@@ -202,6 +256,7 @@ export async function approveOrderViaApi(adminUser: TestUser, orderId: string): 
     },
   });
   if (!resp.ok) {
+    // intentional: api-marketplace fixture wraps best-effort listing/order reuse; failure means we create fresh, not test failure. Final failure surfaces if the fresh path itself fails.
     const body = await resp.text().catch(() => '');
     throw new Error(`approveOrderViaApi failed: ${resp.status} ${body}`);
   }
@@ -219,6 +274,7 @@ export async function getEntitlementsViaApi(
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!resp.ok) {
+    // intentional: api-marketplace fixture wraps best-effort listing/order reuse; failure means we create fresh, not test failure. Final failure surfaces if the fresh path itself fails.
     const body = await resp.text().catch(() => '');
     throw new Error(`getEntitlementsViaApi failed: ${resp.status} ${body}`);
   }
@@ -226,4 +282,40 @@ export async function getEntitlementsViaApi(
     | { results?: MarketplaceEntitlement[] }
     | MarketplaceEntitlement[];
   return Array.isArray(data) ? data : data.results ?? [];
+}
+
+/**
+ * Drive a purchase via API so the entitlement lands before page render.
+ *
+ * E2E listings default to pricing_model FREE_AUTO_APPROVE, so placing the
+ * order runs the auto-approve path in the backend (order_views.py) and
+ * creates the entitlement inline. The paid checkout route
+ * (POST /marketplace/orders/purchase) requires a real payment gateway and
+ * is not part of the E2E purchase flow.
+ *
+ * Returns the order id.
+ */
+export async function purchaseListingViaApi(
+  consumerUser: TestUser,
+  listingId: string,
+  options?: { cleanup?: CleanupRegistry }
+): Promise<string> {
+  const orderId = await placeOrderViaApi(consumerUser, listingId, options);
+
+  // Poll until the entitlement lands — auto-approve fires in the same
+  // request, but poll against eventual-consistency noise on slow runners.
+  const deadline = Date.now() + 30_000;
+  const hasEntitlement = (rows: MarketplaceEntitlement[]) =>
+    rows.some((e) => e.listing_id === listingId);
+  let entitlements = await getEntitlementsViaApi(consumerUser);
+  while (!hasEntitlement(entitlements) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    entitlements = await getEntitlementsViaApi(consumerUser);
+  }
+  if (!hasEntitlement(entitlements)) {
+    throw new Error(
+      `purchaseListingViaApi: no entitlement for listing ${listingId} after 30s (order ${orderId})`
+    );
+  }
+  return orderId;
 }

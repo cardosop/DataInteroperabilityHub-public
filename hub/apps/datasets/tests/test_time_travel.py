@@ -4,14 +4,14 @@ Unit tests for Time-Travel Queries
 Tests for timestamp-based queries, version number queries, and snapshot operations.
 """
 
+import uuid
 from datetime import timedelta
 
 import pytest
 from django.utils import timezone
 
 from hub.apps.assets.models import Asset, AssetStatus
-from hub.apps.core.services.base import NotFoundError
-from hub.apps.datasets.models import Dataset, DatasetSnapshot
+from hub.apps.datasets.models import Dataset
 from hub.apps.datasets.tests.test_base import DatasetsTestBase
 from hub.apps.datasets.time_travel import TimeTravelQuery
 from hub.apps.datasets.versioning import VersionHistoryManager
@@ -74,36 +74,30 @@ class TimeTravelQueryTest(DatasetsTestBase):
         v2.save()
         VersionHistoryManager.create_version(v2, parent_version=v1, is_current=True)
 
-        # Query at different timestamps
-        # Note: This test may need adjustment based on TimeTravelQuery implementation
-        # For now, verify versions exist
-        self.assertIsNotNone(v1)
-        self.assertIsNotNone(v2)
-        self.assertEqual(v1.version, 1)
-        self.assertEqual(v2.version, 2)
-
-    # ========== SUCCESS SCENARIOS ==========
-
-    def test_get_version_at_timestamp_success(self):
-        """Test successfully getting version at specific timestamp"""
-        # Create version with known timestamp
-        v1 = Dataset.objects.create(
-            tenant=self.tenant,
-            asset=self.asset,
-            file=self.file,
-            schema_json={"fields": [{"name": "col1", "type": "string"}]},
-            format="CSV",
-            version=1,
-            created_by=self.user,
+        # Query at different timestamps — actually call TimeTravelQuery
+        t_between = v1.created_at + timedelta(hours=12)
+        result = TimeTravelQuery.get_version_at_timestamp(
+            asset_id=self.asset.id,
+            tenant_id=self.tenant.id,
+            timestamp=t_between,
         )
-        target_timestamp = timezone.now() - timedelta(days=2)
-        v1.created_at = target_timestamp
-        v1.save()
+        self.assertIsNotNone(
+            result, f"get_version_at_timestamp must return a version for t={t_between}"
+        )
+        self.assertEqual(
+            result.id, v1.id, "Between v1 and v2 timestamps, v1 should be the current version"
+        )
 
-        # Query should return the version
-        # Note: Actual implementation depends on TimeTravelQuery
-        self.assertIsNotNone(v1)
-        self.assertEqual(v1.version, 1)
+        t_after_v2 = v2.created_at + timedelta(hours=12)
+        result2 = TimeTravelQuery.get_version_at_timestamp(
+            asset_id=self.asset.id,
+            tenant_id=self.tenant.id,
+            timestamp=t_after_v2,
+        )
+        self.assertIsNotNone(
+            result2, f"get_version_at_timestamp must return a version for t={t_after_v2}"
+        )
+        self.assertEqual(result2.id, v2.id, "After v2 timestamp, v2 should be the current version")
 
     # ========== FAILURE SCENARIOS ==========
 
@@ -123,7 +117,6 @@ class TimeTravelQueryTest(DatasetsTestBase):
 
     def test_get_version_at_timestamp_invalid_dataset(self):
         """Test getting version at timestamp with invalid asset_id (failure scenario)"""
-        import uuid
 
         fake_asset_id = uuid.uuid4()
         target_timestamp = timezone.now()
@@ -153,11 +146,21 @@ class TimeTravelQueryTest(DatasetsTestBase):
             created_by=self.user,
         )
 
-        # Should return version created at exact timestamp
-        self.assertIsNotNone(v1)
         # Use approximate comparison due to microsecond differences
         time_diff = abs((v1.created_at - exact_timestamp).total_seconds())
         self.assertLess(time_diff, 1.0)  # Within 1 second
+
+        # Actually query: timestamp right after creation must return v1
+        t_later = exact_timestamp + timedelta(seconds=1)
+        result = TimeTravelQuery.get_version_at_timestamp(
+            asset_id=self.asset.id,
+            tenant_id=self.tenant.id,
+            timestamp=t_later,
+        )
+        self.assertIsNotNone(
+            result, f"get_version_at_timestamp must return the version created at {exact_timestamp}"
+        )
+        self.assertEqual(result.id, v1.id)
 
     def test_get_version_at_timestamp_future_timestamp(self):
         """Test getting version at future timestamp (edge case)"""
@@ -171,7 +174,7 @@ class TimeTravelQueryTest(DatasetsTestBase):
             version=1,
             created_by=self.user,
         )
-        
+
         future_timestamp = timezone.now() + timedelta(days=365)
 
         # Should return the latest version (v1) for future timestamp
@@ -220,17 +223,31 @@ class TimeTravelQueryTest(DatasetsTestBase):
             created_by=self.user,
         )
 
-        # Should return one of the versions (typically the latest)
-        self.assertIsNotNone(v1)
-        self.assertIsNotNone(v2)
+        # Should return one of the versions (typically the latest v2)
         # Use approximate comparison due to microsecond differences
         time_diff = abs((v1.created_at - v2.created_at).total_seconds())
         self.assertLess(time_diff, 1.0)  # Within 1 second
 
+        # Actually query: must return one of the two versions
+        t_after = same_timestamp + timedelta(seconds=1)
+        result = TimeTravelQuery.get_version_at_timestamp(
+            asset_id=self.asset.id,
+            tenant_id=self.tenant.id,
+            timestamp=t_after,
+        )
+        self.assertIsNotNone(
+            result, "get_version_at_timestamp must return a version when two exist at same time"
+        )
+        self.assertIn(
+            result.id,
+            {v1.id, v2.id},
+            f"Result must be one of the versions at the same timestamp; got {result.id}",
+        )
+
     # ========== ERROR HANDLING ==========
 
-    def test_get_version_at_timestamp_database_error_handling(self):
-        """Test error handling when database query fails"""
+    def test_get_version_at_timestamp_multiple_timestamps(self):
+        """Queries at various timestamps return the correct version or None."""
         # Create versions at different times
         v1 = Dataset.objects.create(
             tenant=self.tenant,

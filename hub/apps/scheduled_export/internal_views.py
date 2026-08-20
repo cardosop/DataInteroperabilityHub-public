@@ -7,7 +7,6 @@ All require worker authentication (HUB_WORKER_API_KEY or API key with scope sche
 
 import logging
 
-from django.db import transaction
 from django.utils import timezone
 from drf_spectacular.utils import (
     OpenApiResponse,
@@ -30,15 +29,13 @@ from hub.apps.observability.otel_metrics import (
 
 from .internal_auth import WorkerAPIKeyAuthentication, WorkerInternalAPIPermission
 from .internal_serializers import (
-    InternalCreateRunSerializer,
+    InternalCreateExportRunSerializer,
     InternalProcessExportSerializer,
-    InternalUpdateRunSerializer,
+    InternalUpdateExportRunSerializer,
 )
 from .models import (
     ScheduledExport,
     ScheduledExportRun,
-    ScheduledExportRunStatus,
-    ScheduledExportStatus,
 )
 from .services import ScheduledExportService
 
@@ -83,7 +80,7 @@ class InternalRunViewSet(ViewSet):
             "Idempotent by idempotency_key or prefect_flow_run_id. "
             "Requires worker authentication and X-Tenant-ID header."
         ),
-        request=InternalCreateRunSerializer,
+        request=InternalCreateExportRunSerializer,
         responses={
             201: OpenApiResponse(description="Run created successfully"),
             200: OpenApiResponse(description="Run already exists (idempotent replay)"),
@@ -95,7 +92,7 @@ class InternalRunViewSet(ViewSet):
     )
     def create(self, request):
         """POST .../internal/runs/ — create ScheduledExportRun (status RUNNING). Idempotent by idempotency_key or prefect_flow_run_id."""
-        serializer = InternalCreateRunSerializer(data=request.data)
+        serializer = InternalCreateExportRunSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         tenant_id = _get_tenant_id(request)
@@ -226,7 +223,7 @@ class InternalRunViewSet(ViewSet):
             "cost tracking, domain events). "
             "Requires worker authentication and X-Tenant-ID header."
         ),
-        request=InternalUpdateRunSerializer,
+        request=InternalUpdateExportRunSerializer,
         responses={
             200: OpenApiResponse(description="Run updated successfully"),
             400: OpenApiResponse(description="Validation error"),
@@ -256,7 +253,7 @@ class InternalRunViewSet(ViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        serializer = InternalUpdateRunSerializer(data=request.data, partial=True)
+        serializer = InternalUpdateExportRunSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
@@ -269,14 +266,14 @@ class InternalRunViewSet(ViewSet):
 
         # Prepare completed_at ISO string if provided
         completed_at_iso = None
-        if "completed_at" in data and data["completed_at"]:
+        if data.get("completed_at"):
             if hasattr(data["completed_at"], "isoformat"):
                 completed_at_iso = data["completed_at"].isoformat()
             else:
                 completed_at_iso = str(data["completed_at"])
 
         # Update run via service
-        updated_run = service.update_export_run(
+        service.update_export_run(
             run_id=str(run.id),
             tenant_id=tenant_id,
             user_id=str(request.user.id) if request.user else None,
@@ -425,7 +422,7 @@ class InternalProcessExportView(APIView):
                 user_id=str(request.user.id) if request.user else None,
             )
         except Exception as e:
-            logger.exception("process_export_item failed")
+            logger.warning("process_export_item failed", exc_info=True)
             try:
                 scheduled_export_items_failed_total.labels(
                     scheduled_export_id=scheduled_export_id,

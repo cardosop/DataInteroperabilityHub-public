@@ -28,6 +28,7 @@ from hub.apps.contracts.tests.test_base import ContractsAPITestBase
 from hub.apps.marketplace.models import Entitlement, Listing, ListingStatus, PricingModel
 from hub.apps.tenants.models import KYCStatus, Tenant, TenantStatus
 from hub.apps.users.models import User, UserStatus
+import uuid
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -58,16 +59,17 @@ class ExportEndpointsIntegrationTest(ContractsAPITestBase):
         self.provider_tenant = self.tenant
         self.provider_user = self.user
 
-        # Create consumer tenant
+        # Create consumer tenant (unique names avoid clashes on shared test DB / parallel runs)
+        _consumer_uid = uuid.uuid4().hex[:10]
         self.consumer_tenant = Tenant.objects.create(
-            name="Consumer Tenant",
-            slug="consumer-tenant",
+            name=f"Consumer Tenant {_consumer_uid}",
+            slug=f"consumer-tenant-{_consumer_uid}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.VERIFIED,
         )
 
         self.consumer_user = User.objects.create_user(
-            email="consumer@example.com",
+            email=f"consumer-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.consumer_tenant,
             status=UserStatus.ACTIVE,
@@ -420,14 +422,14 @@ class ExportEndpointsIntegrationTest(ContractsAPITestBase):
             f"/api/v1/contracts/{self.contract.id}/export/",
             {"format": "hubcontract", "output_format": "json"},
         )
-        hubcontract_data = json.loads(hubcontract_response.content)
+        hubcontract_data = hubcontract_response.data
 
         # Export as ODPS
         odps_response = self.client.get(
             f"/api/v1/contracts/{self.contract.id}/export/",
             {"format": "odps", "output_format": "json"},
         )
-        odps_data = json.loads(odps_response.content)
+        odps_data = odps_response.data
 
         # Verify core data is preserved in conversion
         hubcontract_core = self._extract_core_data(hubcontract_data, "hubcontract")
@@ -446,14 +448,14 @@ class ExportEndpointsIntegrationTest(ContractsAPITestBase):
             f"/api/v1/contracts/{self.contract.id}/export/",
             {"format": "odcs", "output_format": "json"},
         )
-        odcs_data = json.loads(odcs_response.content)
+        odcs_data = odcs_response.data
 
         # Export as HubContract
         hubcontract_response = self.client.get(
             f"/api/v1/contracts/{self.contract.id}/export/",
             {"format": "hubcontract", "output_format": "json"},
         )
-        hubcontract_data = json.loads(hubcontract_response.content)
+        hubcontract_data = hubcontract_response.data
 
         # Verify core data is preserved in conversion
         odcs_core = self._extract_core_data(odcs_data, "odcs")
@@ -472,7 +474,7 @@ class ExportEndpointsIntegrationTest(ContractsAPITestBase):
             f"/api/v1/contracts/{self.contract.id}/export/",
             {"format": "hubcontract", "output_format": "json"},
         )
-        json_data = json.loads(json_response.content)
+        json_data = json_response.data
 
         # Export as YAML
         yaml_response = self.client.get(
@@ -500,7 +502,7 @@ class ExportEndpointsIntegrationTest(ContractsAPITestBase):
             f"/api/v1/contracts/{self.contract.id}/export/",
             {"format": "hubcontract", "output_format": "json"},
         )
-        export_data = json.loads(export_response.content)
+        export_data = export_response.data
 
         # Download
         download_response = self.client.get(
@@ -526,7 +528,7 @@ class ExportEndpointsIntegrationTest(ContractsAPITestBase):
             f"/api/v1/contracts/{self.contract.id}/export/",
             {"format": "odps", "output_format": "json"},
         )
-        export_data = json.loads(export_response.content)
+        export_data = export_response.data
 
         # Download from marketplace endpoint (as consumer)
         self.client.force_authenticate(user=self.consumer_user)
@@ -554,7 +556,7 @@ class ExportEndpointsIntegrationTest(ContractsAPITestBase):
             f"/api/v1/contracts/{self.contract.id}/export/",
             {"format": "hubcontract", "output_format": "json"},
         )
-        export_data = json.loads(export_response.content)
+        export_data = export_response.data
 
         # Get data from contract download
         download_response = self.client.get(
@@ -647,8 +649,8 @@ class ExportEndpointsIntegrationTest(ContractsAPITestBase):
                     )
 
                     # Verify contract_content exists and is parseable
-                    self.assertIn("contract_content", response.data)
-                    contract_content = response.data["contract_content"]
+                    self.assertIn("contract_content", json.loads(response.content))
+                    contract_content = json.loads(response.content)["contract_content"]
 
                     if output_format == "yaml":
                         data = yaml.safe_load(contract_content)

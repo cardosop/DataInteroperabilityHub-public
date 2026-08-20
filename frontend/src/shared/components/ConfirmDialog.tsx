@@ -4,6 +4,7 @@
  * Reuses Modal for overlay, focus trap, and Escape handling.
  */
 
+import { Button } from './Button';
 import { Modal } from './Modal';
 import './ConfirmDialog.css';
 
@@ -18,6 +19,8 @@ export interface ConfirmDialogProps {
   confirmLabel?: string;
   cancelLabel?: string;
   variant?: ConfirmDialogVariant;
+  children?: React.ReactNode;
+  confirmDisabled?: boolean;
 }
 
 export function ConfirmDialog({
@@ -29,6 +32,8 @@ export function ConfirmDialog({
   confirmLabel = 'Confirm',
   cancelLabel = 'Cancel',
   variant = 'warning',
+  children,
+  confirmDisabled = false,
 }: ConfirmDialogProps) {
   return (
     <Modal
@@ -41,17 +46,18 @@ export function ConfirmDialog({
         <p id="confirm-dialog-message" className="confirm-dialog-message">
           {message}
         </p>
+        {children}
         <div className="confirm-dialog-actions">
-          <button type="button" className="btn-secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={onClose}>
             {cancelLabel}
-          </button>
-          <button
-            type="button"
-            className={variant === 'danger' ? 'btn-danger' : 'btn-primary'}
+          </Button>
+          <Button
+            variant={variant === 'danger' ? 'danger' : 'primary'}
             onClick={onConfirm}
+            disabled={confirmDisabled}
           >
             {confirmLabel}
-          </button>
+          </Button>
         </div>
       </div>
     </Modal>

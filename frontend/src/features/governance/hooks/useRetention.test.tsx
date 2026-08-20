@@ -5,7 +5,7 @@
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react';
-import type { AxiosInstance } from 'axios';
+import type { HttpClient } from '../../../shared/types/api';
 import { type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -21,34 +21,16 @@ import {
   useUpdateRetentionPolicy,
 } from './useRetention';
 
-// Mock axios at module level
-vi.mock('axios', () => {
-  const mockAxiosInstance = {
-    get: vi.fn(),
-    post: vi.fn(),
-    patch: vi.fn(),
-    delete: vi.fn(),
-    interceptors: {
-      request: { use: vi.fn() },
-      response: { use: vi.fn() },
-    },
-  } as unknown as AxiosInstance;
+// Mock API client at module level
+vi.mock('../../../shared/api/client');
 
-  return {
-    default: {
-      create: vi.fn(() => mockAxiosInstance),
-    },
-  };
-});
-
-import axios from 'axios';
 import { apiClient } from '../../../shared/api/client';
 
-const mockAxiosCreate = vi.mocked(axios.create);
+// Phase 209: uses shared API client mock
 
 describe('useRetention hooks', () => {
   let queryClient: QueryClient;
-  let mockAxiosInstance: AxiosInstance;
+  let mockClient: HttpClient;
   let wrapper: ({ children }: { children: ReactNode }) => ReactNode;
 
   beforeEach(() => {
@@ -69,11 +51,11 @@ describe('useRetention hooks', () => {
     );
 
     const realClient = apiClient.getClient();
-    mockAxiosInstance = realClient;
-    vi.mocked(mockAxiosInstance.get).mockClear();
-    vi.mocked(mockAxiosInstance.post).mockClear();
-    vi.mocked(mockAxiosInstance.patch).mockClear();
-    vi.mocked(mockAxiosInstance.delete).mockClear();
+    mockClient = realClient;
+    vi.mocked(mockClient.get).mockClear();
+    vi.mocked(mockClient.post).mockClear();
+    vi.mocked(mockClient.patch).mockClear();
+    vi.mocked(mockClient.delete).mockClear();
   });
 
   describe('useRetentionPolicies', () => {
@@ -91,9 +73,9 @@ describe('useRetention hooks', () => {
         ] as RetentionPolicy[],
       };
 
-      vi.mocked(mockAxiosInstance.get).mockResolvedValue({
+      vi.mocked(mockClient.get).mockResolvedValue({
         data: mockResponse,
-      } as any);
+      } as never);
 
       const { result } = renderHook(() => useRetentionPolicies({ page: 1 }), { wrapper });
 
@@ -131,9 +113,9 @@ describe('useRetention hooks', () => {
         updated_at: '2024-01-01T00:00:00Z',
       };
 
-      vi.mocked(mockAxiosInstance.get).mockResolvedValue({
+      vi.mocked(mockClient.get).mockResolvedValue({
         data: mockPolicy,
-      } as any);
+      } as never);
 
       const { result } = renderHook(() => useRetentionPolicy('policy-1'), { wrapper });
 
@@ -186,9 +168,9 @@ describe('useRetention hooks', () => {
         updated_at: '2024-01-01T00:00:00Z',
       };
 
-      vi.mocked(mockAxiosInstance.post).mockResolvedValue({
+      vi.mocked(mockClient.post).mockResolvedValue({
         data: mockCreatedPolicy,
-      } as any);
+      } as never);
 
       const invalidateQueriesSpy = vi.spyOn(queryClient, 'invalidateQueries');
 
@@ -238,9 +220,9 @@ describe('useRetention hooks', () => {
         updated_at: '2024-01-02T00:00:00Z',
       };
 
-      vi.mocked(mockAxiosInstance.patch).mockResolvedValue({
+      vi.mocked(mockClient.patch).mockResolvedValue({
         data: mockUpdatedPolicy,
-      } as any);
+      } as never);
 
       const invalidateQueriesSpy = vi.spyOn(queryClient, 'invalidateQueries');
 
@@ -264,9 +246,9 @@ describe('useRetention hooks', () => {
 
   describe('useDeleteRetentionPolicy', () => {
     it('should delete retention policy and invalidate queries', async () => {
-      vi.mocked(mockAxiosInstance.delete).mockResolvedValue({
+      vi.mocked(mockClient.delete).mockResolvedValue({
         status: 204,
-      } as any);
+      } as never);
 
       const invalidateQueriesSpy = vi.spyOn(queryClient, 'invalidateQueries');
 

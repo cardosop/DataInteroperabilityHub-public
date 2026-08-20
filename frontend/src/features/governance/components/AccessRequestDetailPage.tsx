@@ -6,17 +6,22 @@
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ErrorDisplay } from '../../../shared/components/ErrorDisplay';
-import { LoadingSpinner } from '../../../shared/components/LoadingSpinner';
+import { DetailPageSkeleton } from '../../../shared/components/skeletons/DetailPageSkeleton';
 import { AccessRequestStatus } from '../../../shared/types/governance';
 import { useAuthStore } from '../../auth/store/authStore';
 import {
   useAccessRequest,
   useApproveAccessRequest,
   useRejectAccessRequest,
+  useRevokeAccessRequest,
 } from '../hooks/useGovernance';
 import { UuidWithCopy } from '../../../shared/components/UuidWithCopy';
 import { Breadcrumbs } from '../../../shared/components/Breadcrumbs';
+import { ActivityTimeline } from '../../../shared/components/ActivityTimeline';
+import { InfoHint } from '../../../shared/components/InfoHint';
+import { AccessRequestCommentsThread } from './AccessRequestCommentsThread';
 import './AccessRequestDetailPage.css';
+import { Button } from '../../../shared/components/Button';
 
 function canApproveOrReject(roles: string[] | undefined): boolean {
   if (!roles || !Array.isArray(roles)) return false;
@@ -30,11 +35,24 @@ export function AccessRequestDetailPage() {
   const { data: accessRequest, isLoading, error, refetch } = useAccessRequest(id || null);
   const approveMutation = useApproveAccessRequest();
   const rejectMutation = useRejectAccessRequest();
+  const revokeMutation = useRevokeAccessRequest();
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
+  const [activeTab, setActiveTab] = useState<'details' | 'activity' | 'comments'>('details');
 
   const isAdmin = canApproveOrReject(user?.roles);
   const isPending = accessRequest?.status === AccessRequestStatus.PENDING;
+  const isApproved = accessRequest?.status === AccessRequestStatus.APPROVED;
+
+  const handleRevoke = async () => {
+    if (!id) return;
+    try {
+      await revokeMutation.mutateAsync(id);
+      refetch();
+    } catch {
+      // Error shown by mutation
+    }
+  };
 
   const handleApprove = async () => {
     if (!id) return;
@@ -60,7 +78,7 @@ export function AccessRequestDetailPage() {
   };
 
   if (isLoading) {
-    return <LoadingSpinner message="Loading access request..." />;
+    return <DetailPageSkeleton />;
   }
 
   if (error || !accessRequest) {
@@ -85,9 +103,9 @@ export function AccessRequestDetailPage() {
   return (
     <div className="governance-access-request-detail-page">
       <div className="governance-detail-header">
-        <button type="button" className="btn-back" onClick={() => navigate('/governance')}>
+        <Button variant="ghost" onClick={() => navigate('/governance')}>
           ← Back to Access Requests
-        </button>
+        </Button>
       </div>
 
       <div className="governance-detail-content">
@@ -98,14 +116,71 @@ export function AccessRequestDetailPage() {
             { label: 'Request' },
           ]}
         />
-        <h1>Access Request</h1>
+        <h1>
+          Access Request
+          <InfoHint
+            label="About Access Requests"
+            content="An Access Request is a formal, auditable ticket from a data consumer asking to use a specific asset, dataset, or file. When APPROVED by a governance admin, it becomes an entitlement that grants scoped READ/WRITE access for a bounded time window. Every status transition is captured in the audit log."
+          />
+        </h1>
         {id && (
           <div className="access-request-uuid" data-testid="access-request-uuid">
             <UuidWithCopy value={id} label="Access Request ID" />
           </div>
         )}
 
-        <div className="governance-detail-section">
+        {/* Phase 224.3.4 — Details/Activity tabs. */}
+        <div
+          className="governance-detail-tabs"
+          role="tablist"
+          aria-label="Access Request sections"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'details'}
+            className={`governance-detail-tab ${activeTab === 'details' ? 'active' : ''}`}
+            onClick={() => setActiveTab('details')}
+            data-testid="access-request-tab-details"
+          >
+            Details
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'activity'}
+            className={`governance-detail-tab ${activeTab === 'activity' ? 'active' : ''}`}
+            onClick={() => setActiveTab('activity')}
+            data-testid="access-request-tab-activity"
+          >
+            Activity
+          </button>
+          {/* Phase 272.1 — Comments tab */}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'comments'}
+            className={`governance-detail-tab ${activeTab === 'comments' ? 'active' : ''}`}
+            onClick={() => setActiveTab('comments')}
+            data-testid="access-request-tab-comments"
+          >
+            Comments
+          </button>
+        </div>
+
+        {activeTab === 'activity' && id && (
+          <div className="governance-detail-section" data-testid="access-request-activity">
+            <ActivityTimeline resourceType="ACCESS_REQUEST" resourceId={id} />
+          </div>
+        )}
+
+        {activeTab === 'comments' && id && (
+          <div className="governance-detail-section" data-testid="access-request-comments">
+            <AccessRequestCommentsThread accessRequestId={id} />
+          </div>
+        )}
+
+        <div className="governance-detail-section" hidden={activeTab !== 'details'}>
           <span className={`governance-status-badge ${accessRequest.status}`}>
             {accessRequest.status}
           </span>
@@ -150,29 +225,43 @@ export function AccessRequestDetailPage() {
             )}
           </div>
 
+          {accessRequest.order && (
+            <div className="metadata-item">
+              <label>Marketplace Order</label>
+              <a href={`/marketplace/orders/${accessRequest.order}`}>View order</a>
+            </div>
+          )}
+
           {isAdmin && isPending && (
             <div className="governance-detail-actions">
-              <button
-                type="button"
-                className="btn-primary btn-approve"
-                onClick={handleApprove}
-                disabled={approveMutation.isPending}
-              >
-                {approveMutation.isPending ? 'Approving…' : 'Approve'}
-              </button>
-              <button
-                type="button"
-                className="btn-primary btn-reject"
-                onClick={() => setRejectModalOpen(true)}
-                disabled={rejectMutation.isPending}
-              >
+              <Button
+ variant="primary" className="btn-approve"
+ onClick={handleApprove}
+ loading={approveMutation.isPending}>
+                Approve
+              </Button>
+              <Button
+ variant="primary" className="btn-reject"
+ onClick={() => setRejectModalOpen(true)}
+ loading={rejectMutation.isPending}>
                 Reject
-              </button>
+              </Button>
+            </div>
+          )}
+
+          {isAdmin && isApproved && (
+            <div className="governance-detail-actions">
+              <Button
+ variant="danger"
+ onClick={handleRevoke}
+ loading={revokeMutation.isPending}>
+                Revoke Access
+              </Button>
             </div>
           )}
         </div>
 
-        {(approveMutation.error || rejectMutation.error) && (
+        {!!(approveMutation.error || rejectMutation.error || revokeMutation.error) && (
           <div className="error-display" role="alert">
             {approveMutation.error instanceof Error
               ? approveMutation.error.message
@@ -202,20 +291,17 @@ export function AccessRequestDetailPage() {
                 placeholder="Enter rejection reason..."
               />
               <div className="governance-reject-modal-actions">
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => setRejectModalOpen(false)}
-                >
+                <Button
+ variant="secondary"
+ onClick={() => setRejectModalOpen(false)}>
                   Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="btn-primary btn-reject"
-                  disabled={!rejectReason.trim() || rejectMutation.isPending}
-                >
+                </Button>
+                <Button
+ type="submit"
+ variant="primary" className="btn-reject"
+ disabled={!rejectReason.trim() || rejectMutation.isPending}>
                   {rejectMutation.isPending ? 'Rejecting…' : 'Reject'}
-                </button>
+                </Button>
               </div>
             </form>
           </div>

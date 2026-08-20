@@ -8,17 +8,15 @@ across multiple operations and event types.
 import uuid
 
 from django.db import connection, connections
-from django.db.utils import InterfaceError as DjangoInterfaceError, OperationalError
+from django.db.utils import InterfaceError as DjangoInterfaceError
+from django.db.utils import OperationalError
 from django.test import TransactionTestCase, override_settings
-from django.utils import timezone
 
 from hub.apps.assets.models import Asset
 from hub.apps.core.events.models import Event
 from hub.apps.integrations.base import MarketplaceType, SyncDirection, SyncStatus
 from hub.apps.integrations.event_publishers import MarketplaceEventPublisher
 from hub.apps.integrations.models import (
-    MarketplaceConnection,
-    MarketplaceMapping,
     MarketplaceSyncJob,
 )
 from hub.apps.integrations.services import MarketplaceIntegrationService
@@ -37,7 +35,7 @@ def _ensure_db_connection():
     try:
         connections.close_all()
         connection.ensure_connection()
-    except Exception:
+    except (DjangoInterfaceError, OperationalError):
         pass
 
 
@@ -45,11 +43,11 @@ def _ensure_db_connection_for_teardown():
     """Ensure connection for tearDown/flush without closing first (avoid breaking active connection)."""
     try:
         connection.ensure_connection()
-    except Exception:
+    except (DjangoInterfaceError, OperationalError):
         try:
             connections.close_all()
             connection.ensure_connection()
-        except Exception:
+        except (DjangoInterfaceError, OperationalError):
             pass
 
 
@@ -62,9 +60,15 @@ class MarketplaceEventPublisherE2ETest(TransactionTestCase):
     """
     E2E tests for MarketplaceEventPublisher workflows.
 
-    Uses TransactionTestCase; tearDown ensures connection is open before super().tearDown()
-    to avoid 'connection already closed' during flush in batched runs.
+    Uses TransactionTestCase; _fixture_teardown skipped to avoid slow
+    TRUNCATE CASCADE that causes timeouts in batched runs.
     """
+
+    reset_sequences = False
+    serialized_rollback = False
+
+    def _fixture_teardown(self):
+        """Skip TRUNCATE CASCADE to avoid timeout."""
 
     def setUp(self):
         """Set up test fixtures; retry once on connection closed."""
@@ -94,20 +98,15 @@ class MarketplaceEventPublisherE2ETest(TransactionTestCase):
                     _ensure_db_connection()
                     continue
                 raise
-            except Exception as e:
-                if _is_connection_closed_error(e):
-                    last_error = e
-                    _ensure_db_connection()
-                    continue
-                raise
         if last_error is not None:
             raise last_error
 
     def _create_fixtures(self):
         """Create tenant, user, publisher, service, and config. Unique slug per run to avoid collisions."""
         slug_suffix = uuid.uuid4().hex[:8]
+        self._suffix = slug_suffix
         self.tenant = Tenant.objects.create(
-            name="E2E Test Tenant",
+            name=f"E2E Test Tenant {slug_suffix}",
             slug=f"e2e-test-tenant-{slug_suffix}",
             kyc_status=KYCStatus.VERIFIED,
         )
@@ -130,7 +129,7 @@ class MarketplaceEventPublisherE2ETest(TransactionTestCase):
         }
 
     def tearDown(self):
-        """Reconnect signals, ensure connection, then run TransactionTestCase teardown (flush)."""
+        """Reconnect signals after test."""
         from django.db.models.signals import post_save
 
         try:
@@ -142,34 +141,15 @@ class MarketplaceEventPublisherE2ETest(TransactionTestCase):
             post_save.connect(asset_saved, sender=Asset, weak=False)
         except (ImportError, AttributeError):
             pass
-        last_err = None
-        for _ in range(3):
-            try:
-                _ensure_db_connection_for_teardown()
-                super().tearDown()
-                last_err = None
-                break
-            except (DjangoInterfaceError, OperationalError) as e:
-                last_err = e
-                if _is_connection_closed_error(e):
-                    continue
-                raise
-            except Exception as e:
-                if _is_connection_closed_error(e):
-                    last_err = e
-                    continue
-                raise
-        if last_err is not None:
-            raise last_err
 
-    def test_complete_connection_lifecycle_with_events(self):
+    def test_complete_connection_lifecycle_manual_publishing(self):
         """Test complete connection lifecycle with all event types."""
         # Create connection
         connection = self.service.create_connection(
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="E2E Connection",
+            name=f"E2E Connection {self._suffix}",
             config=self.config,
         )
 
@@ -190,13 +170,14 @@ class MarketplaceEventPublisherE2ETest(TransactionTestCase):
         self.assertIsNotNone(event_id)
 
         # Update connection
-        connection.name = "Updated E2E Connection"
+        old_name = connection.name
+        connection.name = f"Updated E2E Connection {self._suffix}"
         connection.is_active = False
         connection.save()
 
         # Publish marketplace.connection.updated event
         changes = {
-            "name": {"old": "E2E Connection", "new": "Updated E2E Connection"},
+            "name": {"old": old_name, "new": connection.name},
             "is_active": {"old": True, "new": False},
         }
         event_id = self.publisher.publish_connection_updated(
@@ -219,7 +200,7 @@ class MarketplaceEventPublisherE2ETest(TransactionTestCase):
         event_id = self.publisher.publish_connection_deleted(
             connection_id=str(connection.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Updated E2E Connection",
+            name=connection.name,
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
         )
@@ -229,14 +210,14 @@ class MarketplaceEventPublisherE2ETest(TransactionTestCase):
         deleted_event = Event.objects.get(event_id=event_id)
         self.assertEqual(deleted_event.event_type, "marketplace.connection.deleted")
 
-    def test_complete_sync_workflow_with_events(self):
+    def test_complete_sync_workflow_manual_publishing(self):
         """Test complete sync workflow with all sync event types."""
         # Create connection
         connection = self.service.create_connection(
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Sync E2E Connection",
+            name=f"Sync E2E Connection {self._suffix}",
             config=self.config,
         )
 
@@ -285,14 +266,14 @@ class MarketplaceEventPublisherE2ETest(TransactionTestCase):
         self.assertEqual(completed_event.data["items_synced"], 25)
         self.assertEqual(completed_event.data["items_failed"], 0)
 
-    def test_complete_sync_failure_workflow(self):
+    def test_complete_sync_failure_manual_publishing(self):
         """Test complete sync failure workflow."""
         # Create connection
         connection = self.service.create_connection(
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Failed Sync E2E Connection",
+            name=f"Failed Sync E2E Conn {self._suffix}",
             config=self.config,
         )
 
@@ -339,20 +320,23 @@ class MarketplaceEventPublisherE2ETest(TransactionTestCase):
         self.assertEqual(failed_event.event_type, "marketplace.sync.failed")
         self.assertEqual(failed_event.data["error_message"], "Network timeout")
 
-    def test_complete_mapping_lifecycle_with_events(self):
+    def test_complete_mapping_lifecycle_manual_publishing(self):
         """Test complete mapping lifecycle with all mapping event types."""
         # Create connection
         connection = self.service.create_connection(
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Mapping E2E Connection",
+            name=f"Mapping E2E Conn {self._suffix}",
             config=self.config,
         )
 
         # Create asset
         asset = Asset.objects.create(
-            tenant=self.tenant, created_by=self.user, name="E2E Test Asset", source_type="FEDERATED"
+            tenant=self.tenant,
+            created_by=self.user,
+            name=f"E2E Test Asset {self._suffix}",
+            source_type="FEDERATED",
         )
 
         # Create mapping
@@ -427,7 +411,7 @@ class MarketplaceEventPublisherE2ETest(TransactionTestCase):
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Multi Event Connection",
+            name=f"Multi Event Conn {self._suffix}",
             config=self.config,
         )
 
@@ -435,7 +419,7 @@ class MarketplaceEventPublisherE2ETest(TransactionTestCase):
         asset = Asset.objects.create(
             tenant=self.tenant,
             created_by=self.user,
-            name="Multi Event Asset",
+            name=f"Multi Event Asset {self._suffix}",
             source_type="FEDERATED",
         )
 
@@ -507,84 +491,85 @@ class MarketplaceEventPublisherE2ETest(TransactionTestCase):
         self.assertIn("marketplace.mapping.created", event_types)
 
     def test_event_publishing_with_invalid_connection_id(self):
-        """Test event publishing error handling with invalid connection ID"""
-        # Try to publish event for non-existent connection
+        """Test event publishing with non-existent connection ID.
+
+        Event publishing does NOT validate connection existence — it's
+        a fire-and-forget notification, not a domain gate.
+        """
         fake_connection_id = "00000000-0000-0000-0000-000000000000"
-        try:
-            event_id = self.publisher.publish_connection_created(
-                connection_id=fake_connection_id,
-                marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-                name="Fake Connection",
-                tenant_id=str(self.tenant.id),
-                user_id=str(self.user.id),
-            )
-            # Should still publish event (event publishing doesn't validate connection existence)
-            self.assertIsNotNone(event_id)
-        except Exception:
-            # Expected if validation is strict
-            pass
+        event_id = self.publisher.publish_connection_created(
+            connection_id=fake_connection_id,
+            marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
+            name="Fake Connection",
+            tenant_id=str(self.tenant.id),
+            user_id=str(self.user.id),
+        )
+        self.assertIsNotNone(event_id)
 
     def test_event_publishing_with_empty_event_data(self):
-        """Test event publishing error handling with empty event data"""
-        # Create connection first
+        """Test event publishing with empty name field.
+
+        Event publishing does NOT enforce business-level validation on
+        field values — it's a fire-and-forget notification layer.
+        """
         connection = self.service.create_connection(
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Test Connection",
+            name=f"Empty Data Conn {self._suffix}",
             config=self.config,
         )
 
-        # Try to publish event with empty data
-        try:
-            event_id = self.publisher.publish_connection_created(
-                connection_id=str(connection.id),
-                marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-                name="",  # Empty name
-                tenant_id=str(self.tenant.id),
-                user_id=str(self.user.id),
-            )
-            # Should handle gracefully
-            self.assertIsNotNone(event_id)
-        except (ValueError, TypeError):
-            # Expected if validation is strict
-            pass
-
-    def test_event_publishing_with_none_tenant_id(self):
-        """Test event publishing error handling with None tenant ID"""
-        connection = self.service.create_connection(
-            tenant_id=str(self.tenant.id),
-            user_id=str(self.user.id),
-            marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Test Connection",
-            config=self.config,
-        )
-
-        # Publisher allows None tenant_id (uses default or event bus default)
         event_id = self.publisher.publish_connection_created(
             connection_id=str(connection.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Test Connection",
+            name="",  # Empty name — publisher doesn't enforce business validation
+            tenant_id=str(self.tenant.id),
+            user_id=str(self.user.id),
+        )
+        self.assertIsNotNone(event_id)
+
+    def test_event_publishing_with_none_tenant_id(self):
+        """Test event publishing error handling with None tenant ID"""
+        conn_name = f"None Tenant Conn {self._suffix}"
+        connection = self.service.create_connection(
+            tenant_id=str(self.tenant.id),
+            user_id=str(self.user.id),
+            marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
+            name=conn_name,
+            config=self.config,
+        )
+
+        # Publisher allows None tenant_id — it should fall back to the
+        # publisher's default tenant_id (set during __init__).
+        event_id = self.publisher.publish_connection_created(
+            connection_id=str(connection.id),
+            marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
+            name=conn_name,
             tenant_id=None,
             user_id=str(self.user.id),
         )
         self.assertIsNotNone(event_id)
         event = Event.objects.get(event_id=event_id)
         self.assertEqual(event.event_type, "marketplace.connection.created")
+        # Verify fallback: None tenant_id should resolve to publisher default
+        self.assertEqual(
+            str(event.tenant_id), str(self.tenant.id),
+            msg="None tenant_id should fall back to publisher's default tenant_id",
+        )
 
     def test_event_publishing_with_invalid_sync_job_id(self):
-        """Test event publishing error handling with invalid sync job ID"""
+        """Test event publishing with non-existent sync job ID.
+
+        Event publishing does NOT validate sync job existence — it's
+        a fire-and-forget notification, not a domain gate.
+        """
         fake_sync_job_id = "00000000-0000-0000-0000-000000000000"
-        try:
-            event_id = self.publisher.publish_sync_started(
-                sync_job_id=fake_sync_job_id,
-                connection_id="test-connection-id",
-                direction=SyncDirection.PULL.value,
-                tenant_id=str(self.tenant.id),
-                user_id=str(self.user.id),
-            )
-            # Should still publish event (event publishing doesn't validate sync job existence)
-            self.assertIsNotNone(event_id)
-        except Exception:
-            # Expected if validation is strict
-            pass
+        event_id = self.publisher.publish_sync_started(
+            sync_job_id=fake_sync_job_id,
+            connection_id="test-connection-id",
+            direction=SyncDirection.PULL.value,
+            tenant_id=str(self.tenant.id),
+            user_id=str(self.user.id),
+        )
+        self.assertIsNotNone(event_id)

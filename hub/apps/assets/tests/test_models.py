@@ -2,6 +2,8 @@
 Unit tests for Asset model.
 """
 
+import uuid
+
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
@@ -10,7 +12,6 @@ from django.test import TestCase
 from hub.apps.assets.models import (
     Asset,
     AssetStatus,
-    AssetVisibility,
     ComplianceStatus,
     DQStatus,
 )
@@ -31,13 +32,15 @@ class AssetModelTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
-        self.tenant = Tenant.objects.create(name="Test Tenant", slug="test-tenant")
+        super().setUp()
+        uid = uuid.uuid4().hex[:8]
+        self.tenant = Tenant.objects.create(name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}")
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
 
-    def test_create_asset_sets_tenant(self):
-        """Test asset creation sets tenant."""
+    def test_create_asset_sets_all_fields(self):
+        """Asset creation sets tenant, key, name, and default statuses."""
         asset = Asset.objects.create(
             tenant=self.tenant,
             key="test-asset",
@@ -48,44 +51,8 @@ class AssetModelTest(TestCase):
         )
 
         self.assertEqual(asset.tenant, self.tenant)
-
-    def test_create_asset_sets_key(self):
-        """Test asset creation sets key."""
-        asset = Asset.objects.create(
-            tenant=self.tenant,
-            key="test-asset",
-            name="Test Asset",
-            description="Test description",
-            status=AssetStatus.DRAFT,
-            created_by=self.user,
-        )
-
         self.assertEqual(asset.key, "test-asset")
-
-    def test_create_asset_sets_name(self):
-        """Test asset creation sets name."""
-        asset = Asset.objects.create(
-            tenant=self.tenant,
-            key="test-asset",
-            name="Test Asset",
-            description="Test description",
-            status=AssetStatus.DRAFT,
-            created_by=self.user,
-        )
-
         self.assertEqual(asset.name, "Test Asset")
-
-    def test_create_asset_sets_default_status_values(self):
-        """Test asset creation sets default status values correctly"""
-        asset = Asset.objects.create(
-            tenant=self.tenant,
-            key="test-asset",
-            name="Test Asset",
-            description="Test description",
-            status=AssetStatus.DRAFT,
-            created_by=self.user,
-        )
-
         self.assertEqual(asset.status, AssetStatus.DRAFT)
         self.assertEqual(asset.dq_status, DQStatus.UNKNOWN)
         self.assertEqual(asset.compliance_status, ComplianceStatus.UNKNOWN)
@@ -130,7 +97,7 @@ class AssetModelTest(TestCase):
         )
 
         # No contract - cannot activate
-        can_activate, blockers = asset.can_activate()
+        can_activate, _blockers = asset.can_activate()
         self.assertFalse(can_activate)
 
     def test_can_activate_returns_blockers_without_contract(self):
@@ -143,7 +110,7 @@ class AssetModelTest(TestCase):
         )
 
         # No contract - cannot activate
-        can_activate, blockers = asset.can_activate()
+        _can_activate, blockers = asset.can_activate()
         self.assertGreater(len(blockers), 0)
 
     def test_can_activate_returns_true_with_valid_contract(self):
@@ -156,7 +123,7 @@ class AssetModelTest(TestCase):
         )
 
         # Add valid contract
-        contract = Contract.objects.create(
+        Contract.objects.create(
             tenant=self.tenant,
             asset=asset,
             version=1,
@@ -172,7 +139,7 @@ class AssetModelTest(TestCase):
         )
 
         # Contract-only asset can activate
-        can_activate, blockers = asset.can_activate()
+        can_activate, _blockers = asset.can_activate()
         self.assertTrue(can_activate)
 
     def test_can_activate_returns_no_blockers_with_valid_contract(self):
@@ -185,7 +152,7 @@ class AssetModelTest(TestCase):
         )
 
         # Add valid contract
-        contract = Contract.objects.create(
+        Contract.objects.create(
             tenant=self.tenant,
             asset=asset,
             version=1,
@@ -201,7 +168,7 @@ class AssetModelTest(TestCase):
         )
 
         # Contract-only asset can activate
-        can_activate, blockers = asset.can_activate()
+        _can_activate, blockers = asset.can_activate()
         self.assertEqual(len(blockers), 0)
 
     def test_increment_version(self):
@@ -222,19 +189,23 @@ class AssetModelTest(TestCase):
     # ========== FAILURE SCENARIOS ==========
 
     def test_create_asset_duplicate_key(self):
-        """Test creating asset with duplicate key fails (failure scenario)"""
+        """Duplicate key within same tenant raises IntegrityError."""
+        from django.db import IntegrityError, transaction
+
         Asset.objects.create(
-            tenant=self.tenant, key="duplicate-key", name="First Asset", created_by=self.user
+            tenant=self.tenant,
+            key="duplicate-key",
+            name="First Asset",
+            created_by=self.user,
         )
 
-        # Try to create second asset with same key
-        with self.assertRaises(Exception) as cm:
+        with self.assertRaises(IntegrityError), transaction.atomic():
             Asset.objects.create(
-                tenant=self.tenant, key="duplicate-key", name="Second Asset", created_by=self.user
+                tenant=self.tenant,
+                key="duplicate-key",
+                name="Second Asset",
+                created_by=self.user,
             )
-
-        # Should raise IntegrityError or ValidationError
-        self.assertIsNotNone(cm.exception)
 
     def test_asset_clean_validation_fails_without_contract(self):
         """Test asset clean() validation fails for ACTIVE without contract (failure scenario)"""
@@ -270,47 +241,38 @@ class AssetModelTest(TestCase):
     # ========== EDGE CASES ==========
 
     def test_create_asset_empty_key(self):
-        """Test creating asset with empty key (edge case)"""
-        # Empty key should either be rejected or accepted with validation
-        try:
-            asset = Asset.objects.create(
-                tenant=self.tenant, key="", name="Test Asset", created_by=self.user
-            )
-            # If succeeds, verify it was created
-            self.assertEqual(asset.key, "")
-        except (ValidationError, ValueError):
-            # If fails, that's acceptable for empty key
-            pass
+        """Empty key is accepted by the model (CharField allows blank)."""
+        asset = Asset.objects.create(
+            tenant=self.tenant,
+            key="",
+            name="Test Asset",
+            created_by=self.user,
+        )
+        self.assertEqual(asset.key, "")
 
     def test_create_asset_very_long_key(self):
-        """Test creating asset with very long key (edge case)"""
-        long_key = "a" * 300  # Very long key
+        """Key exceeding max_length is rejected at DB level."""
+        from django.db import DataError, transaction
 
-        # Should either succeed (if key length is not limited) or fail with validation error
-        from django.db import DataError
-        try:
-            asset = Asset.objects.create(
-                tenant=self.tenant, key=long_key, name="Test Asset", created_by=self.user
+        long_key = "a" * 300  # CharField max_length=255
+        with self.assertRaises(DataError), transaction.atomic():
+            Asset.objects.create(
+                tenant=self.tenant,
+                key=long_key,
+                name="Test Asset",
+                created_by=self.user,
             )
-            # If succeeds, verify it was created
-            self.assertEqual(asset.key, long_key)
-        except (ValidationError, ValueError, DataError):
-            # If fails, verify it's a validation error or database constraint error
-            pass
 
     def test_create_asset_special_characters_in_key(self):
-        """Test creating asset with special characters in key (edge case)"""
+        """Key with hyphens, underscores, dots is accepted."""
         special_key = "test-asset_123.test"
-
-        # Should either succeed or fail with validation error
-        try:
-            asset = Asset.objects.create(
-                tenant=self.tenant, key=special_key, name="Test Asset", created_by=self.user
-            )
-            self.assertEqual(asset.key, special_key)
-        except (ValidationError, ValueError):
-            # If fails, that's acceptable
-            pass
+        asset = Asset.objects.create(
+            tenant=self.tenant,
+            key=special_key,
+            name="Test Asset",
+            created_by=self.user,
+        )
+        self.assertEqual(asset.key, special_key)
 
     def test_increment_version_max_value(self):
         """Test incrementing version to very large number (edge case)"""

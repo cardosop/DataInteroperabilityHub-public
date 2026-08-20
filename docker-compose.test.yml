@@ -61,6 +61,8 @@ services:
       -c shared_buffers=256MB
       -c work_mem=8MB
       -c max_connections=500
+      -c statement_timeout=300s
+      -c idle_in_transaction_session_timeout=300s
 
   # One-off: ensure hub_test database exists (handles volumes created without POSTGRES_DB=hub_test)
   ensure-test-db:
@@ -129,7 +131,7 @@ services:
       --timeout ${REDIS_TIMEOUT:-300}
       --tcp-keepalive ${REDIS_TCP_KEEPALIVE:-300}
     ports:
-      - "${REDIS_CACHE_TEST_PORT:-6379}:6379"
+      - "${REDIS_CACHE_TEST_PORT:-6479}:6379"
     volumes:
       - redis-cache-test-data:/data
     healthcheck:
@@ -161,7 +163,7 @@ services:
       --timeout ${REDIS_TIMEOUT:-300}
       --tcp-keepalive ${REDIS_TCP_KEEPALIVE:-300}
     ports:
-      - "${REDIS_QUEUE_TEST_PORT:-6380}:6379"
+      - "${REDIS_QUEUE_TEST_PORT:-6480}:6379"
     volumes:
       - redis-queue-test-data:/data
     healthcheck:
@@ -193,7 +195,7 @@ services:
       --timeout ${REDIS_TIMEOUT:-300}
       --tcp-keepalive ${REDIS_TCP_KEEPALIVE:-300}
     ports:
-      - "${REDIS_EVENTS_TEST_PORT:-6381}:6379"
+      - "${REDIS_EVENTS_TEST_PORT:-6481}:6379"
     volumes:
       - redis-events-test-data:/data
     healthcheck:
@@ -223,7 +225,7 @@ services:
       --timeout ${REDIS_TIMEOUT:-300}
       --tcp-keepalive ${REDIS_TCP_KEEPALIVE:-300}
     ports:
-      - "${REDIS_CHANNELS_TEST_PORT:-6382}:6379"
+      - "${REDIS_CHANNELS_TEST_PORT:-6482}:6379"
     volumes:
       - redis-channels-test-data:/data
     healthcheck:
@@ -283,7 +285,7 @@ services:
 
   # Redis Exporters for Testing
   redis-exporter-cache-test:
-    image: oliver006/redis_exporter:latest
+    image: oliver006/redis_exporter:v1.66.0
     container_name: hub-test-redis-exporter-cache
     command:
       - '--redis.addr=redis://redis-cache-test:6379'
@@ -297,7 +299,7 @@ services:
         condition: service_healthy
 
   redis-exporter-queue-test:
-    image: oliver006/redis_exporter:latest
+    image: oliver006/redis_exporter:v1.66.0
     container_name: hub-test-redis-exporter-queue
     command:
       - '--redis.addr=redis://redis-queue-test:6379'
@@ -311,7 +313,7 @@ services:
         condition: service_healthy
 
   redis-exporter-events-test:
-    image: oliver006/redis_exporter:latest
+    image: oliver006/redis_exporter:v1.66.0
     container_name: hub-test-redis-exporter-events
     command:
       - '--redis.addr=redis://redis-events-test:6379'
@@ -325,7 +327,7 @@ services:
         condition: service_healthy
 
   redis-exporter-channels-test:
-    image: oliver006/redis_exporter:latest
+    image: oliver006/redis_exporter:v1.66.0
     container_name: hub-test-redis-exporter-channels
     command:
       - '--redis.addr=redis://redis-channels-test:6379'
@@ -340,7 +342,7 @@ services:
 
   # MinIO (S3-compatible storage) for Testing
   minio-test:
-    image: minio/minio:latest
+    image: minio/minio:RELEASE.2025-02-28T09-55-16Z
     container_name: hub-test-minio
     command: server /data --console-address ":9001"
     environment:
@@ -365,22 +367,58 @@ services:
     networks:
       - hub-test-net
 
+  # ClamAV (Phase 203) — optional; not started unless profile clamav-test is enabled.
+  # Example: docker compose -f docker-compose.test.yml --profile clamav-test up -d clamav-test
+  # Then set CLAMAV_ENABLED=true for api-service-test / worker-service-test (or in .env.test).
+  clamav-test:
+    profiles:
+      - clamav-test
+    image: clamav/clamav:1.5
+    container_name: hub-test-clamav
+    ports:
+      - "127.0.0.1:${CLAMAV_TEST_PORT:-13310}:3310"
+    volumes:
+      - clamav-test-db:/var/lib/clamav
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+        reservations:
+          memory: 1g
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "echo PING | nc -w2 127.0.0.1 3310 | grep -q PONG",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    networks:
+      - hub-test-net
+
   # Apache Jena Fuseki (Triple Store) for Testing
   # Image has curl; $$ so compose passes literal $ to container for $/ping.
   # start_period 120s: fresh volume init can be slow; avoids "unhealthy" before dependent services start.
   fuseki-test:
-    image: stain/jena-fuseki:latest
+    image: stain/jena-fuseki:4.8.0
     container_name: hub-test-fuseki
+    user: root
     environment:
-      FUSEKI_DATASET: ${FUSEKI_DATASET:-hub_test}
+      FUSEKI_DATASET: ${FUSEKI_DATASET:-hub}
       ADMIN_PASSWORD: ${FUSEKI_ADMIN_PASSWORD:-admin}
       ENVIRONMENT: test
       DEBUG: "True"
       LOG_LEVEL: DEBUG
+      # Phase 18.5: reduce heap — FTS migrated to PostgreSQL, Fuseki is ODPS-only
+      JVM_ARGS: "-Xmx2g -Xms512m -XX:+UseG1GC"
     ports:
       - "${FUSEKI_TEST_PORT:-3031}:3030"
     volumes:
       - fuseki-test-data:/fuseki
+      # Phase 21: named-graph dataset config (ja:unionDefaultGraph false)
+      - ./infrastructure/fuseki/config.ttl:/fuseki/configuration/hub.ttl
     healthcheck:
       test: ["CMD-SHELL", "curl -f -s -o /dev/null --connect-timeout 5 'http://127.0.0.1:3030/$$/ping' || exit 1"]
       interval: 15s
@@ -389,10 +427,17 @@ services:
       start_period: 120s
     networks:
       - hub-test-net
+    # Fuseki was unbounded and grew to 3+ GiB, triggering OOM kills during E2E batch runs
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+        reservations:
+          memory: 512M
 
   # Jaeger (all-in-one) for Testing
   jaeger-test:
-    image: jaegertracing/all-in-one:latest
+    image: jaegertracing/all-in-one:1.58.0
     container_name: hub-test-jaeger
     environment:
       - COLLECTOR_OTLP_ENABLED=true
@@ -411,7 +456,7 @@ services:
 
   # Mock Server for Testing marketplace connectors
   mock-server-test:
-    image: mockserver/mockserver:latest
+    image: mockserver/mockserver:5.15.0
     container_name: hub-test-mock-server
     command: -serverPort 8080 -logLevel INFO
     ports:
@@ -442,6 +487,20 @@ services:
     container_name: hub-test-datacontract
     ports:
       - "${DATACONTRACT_TEST_PORT:-8093}:8080"
+    volumes:
+      # Live-mount all local source files so Phase 9+ changes are picked up
+      # without image rebuilds.  shared/metrics.py is deliberately excluded —
+      # mounting it would re-register Prometheus counters that are already baked
+      # into the image, causing duplicate registration errors.
+      - ./services/datacontract-service/main.py:/app/main.py:ro
+      - ./services/datacontract-service/cache.py:/app/cache.py:ro
+      - ./services/datacontract-service/normalize.py:/app/normalize.py:ro
+      - ./services/datacontract-service/hub_contract.py:/app/hub_contract.py:ro
+      - ./services/datacontract-service/normalize_endpoint.py:/app/normalize_endpoint.py:ro
+      - ./services/shared/auth.py:/app/shared/auth.py:ro
+      - ./services/shared/middleware.py:/app/shared/middleware.py:ro
+      - ./services/shared/__init__.py:/app/shared/__init__.py:ro
+      - ./services/datacontract-service/tests:/app/tests:ro
     networks:
       - hub-test-net
     healthcheck:
@@ -454,6 +513,10 @@ services:
       ENVIRONMENT: test
       DEBUG: "True"
       LOG_LEVEL: DEBUG
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-test-internal-api-key-for-test-env}
+      ODCS_VERSIONS_SUPPORTED: "2.2.2,3.0.0,3.0.1,3.0.2,3.1.0"
+      ODPS_VERSIONS_SUPPORTED: "1.x,2.x,3.x,4.0,4.1,4.2,bitol-0.9.0,bitol-1.0.0"
+      REDIS_CACHE_URL: redis://redis-cache-test:6379/0
     deploy:
       resources:
         limits:
@@ -472,6 +535,23 @@ services:
     container_name: hub-test-dq
     ports:
       - "${DQ_TEST_PORT:-8084}:8083"
+    volumes:
+      - ./services/dq-service/main.py:/app/main.py:ro
+      - ./services/shared/auth.py:/app/shared/auth.py:ro
+      - ./services/shared/middleware.py:/app/shared/middleware.py:ro
+      - ./services/shared/__init__.py:/app/shared/__init__.py:ro
+      - ./services/dq-service/tests:/app/tests:ro
+      # Phase 240.3.A — files added/refactored by the Soda engine
+      # work. Bind-mounted so iteration on adapter logic doesn't
+      # require an image rebuild every time. The image still bakes
+      # the previous content at build time as a fallback for any
+      # path that's not in this list.
+      - ./services/dq-service/adapters:/app/adapters:ro
+      - ./services/dq-service/dispatcher.py:/app/dispatcher.py:ro
+      - ./services/dq-service/gx_adapter.py:/app/gx_adapter.py:ro
+      - ./services/dq-service/soda_adapter.py:/app/soda_adapter.py:ro
+      - ./services/dq-service/dq_profile.py:/app/dq_profile.py:ro
+      - ./services/dq-service/pytest.ini:/app/pytest.ini:ro
     networks:
       - hub-test-net
     healthcheck:
@@ -484,6 +564,11 @@ services:
       ENVIRONMENT: test
       DEBUG: "True"
       LOG_LEVEL: DEBUG
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-test-internal-api-key-for-test-env}
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minio123}
+      AWS_S3_ENDPOINT_URL: http://minio-test:9000
+      AWS_STORAGE_BUCKET_NAME: hub-files
     deploy:
       resources:
         limits:
@@ -501,6 +586,19 @@ services:
     container_name: hub-test-compliance
     ports:
       - "${COMPLIANCE_TEST_PORT:-8085}:8082"
+    volumes:
+      - ./services/compliance-service/main.py:/app/main.py:ro
+      - ./services/compliance-service/async_scanner.py:/app/async_scanner.py:ro
+      - ./services/shared/auth.py:/app/shared/auth.py:ro
+      - ./services/shared/middleware.py:/app/shared/middleware.py:ro
+      - ./services/shared/__init__.py:/app/shared/__init__.py:ro
+      - ./services/compliance-service/tests:/app/tests:ro
+      # Canonical ManualTest CSV (outside /app/tests — tests volume is :ro)
+      - ./ManualTest/Front/05-SUPPORT-MATERIAL/data/sample-upload.csv:/app/manual-test-sample-upload.csv:ro
+      # Mount monitoring configs so test_19_13_observability.py can read alerts.yml
+      # and promtail.yaml; _resolve_project_root() resolves to "/" in-container and
+      # checks for /monitoring/prometheus/alerts.yml
+      - ./monitoring:/monitoring:ro
     networks:
       - hub-test-net
     healthcheck:
@@ -513,6 +611,17 @@ services:
       ENVIRONMENT: test
       DEBUG: "True"
       LOG_LEVEL: DEBUG
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-test-internal-api-key-for-test-env}
+      REDIS_QUEUE_URL: redis://redis-queue-test:6379/0
+      COMPLIANCE_WORKER_THREADS: "4"
+      COMPLIANCE_SCANNER_WORKERS: "4"
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minio123}
+      AWS_S3_ENDPOINT_URL: http://minio-test:9000
+      AWS_STORAGE_BUCKET_NAME: hub-files
+    depends_on:
+      redis-queue-test:
+        condition: service_healthy
     deploy:
       resources:
         limits:
@@ -522,6 +631,36 @@ services:
           cpus: "0.25"
           memory: 256M
 
+  # RQ worker for compliance-scan queue (processes async scan jobs)
+  compliance-rq-worker-test:
+    build:
+      context: .
+      dockerfile: services/compliance-service/Dockerfile
+    container_name: hub-test-compliance-rq-worker
+    restart: on-failure  # auto-restart on crash; warm-shutdown (exit 0) is a one-shot stop
+    command: ["rq", "worker", "compliance-scan", "--url", "redis://redis-queue-test:6379/0"]
+    networks:
+      - hub-test-net
+    environment:
+      ENVIRONMENT: test
+      LOG_LEVEL: DEBUG
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-test-internal-api-key-for-test-env}
+      REDIS_QUEUE_URL: redis://redis-queue-test:6379/0
+      COMPLIANCE_WORKER_THREADS: "4"
+    depends_on:
+      redis-queue-test:
+        condition: service_healthy
+      compliance-service-test:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+        reservations:
+          cpus: "0.1"
+          memory: 128M
+
   # Semantic Service for Testing
   semantic-service-test:
     build:
@@ -530,15 +669,37 @@ services:
     container_name: hub-test-semantic
     ports:
       - "${SEMANTIC_TEST_PORT:-8086}:8081"
+    volumes:
+      # Live-mount all local source files so Phase 9+ changes are picked up
+      # without image rebuilds.  shared/metrics.py is NOT mounted — it is baked
+      # into the image so sparql_query_optimization_total is registered only once
+      # (re-mounting causes duplicate Prometheus counter registration errors).
+      - ./services/semantic-service/main.py:/app/main.py:ro
+      - ./services/semantic-service/fuseki_client.py:/app/fuseki_client.py:ro
+      - ./services/semantic-service/cache.py:/app/cache.py:ro
+      - ./services/semantic-service/mapper.py:/app/mapper.py:ro
+      - ./services/semantic-service/ontology.py:/app/ontology.py:ro
+      - ./services/semantic-service/ontology.ttl:/app/ontology.ttl:ro
+      - ./services/semantic-service/generate_ontology.py:/app/generate_ontology.py:ro
+      - ./services/semantic-service/vocabulary_mappings.py:/app/vocabulary_mappings.py:ro
+      - ./services/semantic-service/uri_generator.py:/app/uri_generator.py:ro
+      - ./services/semantic-service/sparql_utils.py:/app/sparql_utils.py:ro
+      - ./services/semantic-service/odps_query_builder.py:/app/odps_query_builder.py:ro
+      - ./services/semantic-service/shapes:/app/shapes:ro
+      - ./services/shared/auth.py:/app/shared/auth.py:ro
+      - ./services/shared/middleware.py:/app/shared/middleware.py:ro
+      - ./services/shared/__init__.py:/app/shared/__init__.py:ro
+      - ./services/semantic-service/tests:/app/tests:ro
+      - ./services/semantic-service/pytest.ini:/app/pytest.ini:ro
     environment:
       FUSEKI_URL: http://fuseki-test:3030
-      FUSEKI_DATASET: ${FUSEKI_DATASET:-hub_test}
+      FUSEKI_DATASET: ${FUSEKI_DATASET:-hub}
       FUSEKI_ADMIN_PASSWORD: ${FUSEKI_ADMIN_PASSWORD:-admin}
       HUB_DOMAIN: ${HUB_DOMAIN:-test.hub.example.com}
       ENVIRONMENT: test
       DEBUG: "True"
       LOG_LEVEL: DEBUG
-    # No volume mount: use image's /app (includes shared from build) so sparql_query_optimization_total is available
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-test-internal-api-key-for-test-env}
     dns:
       - 8.8.8.8
       - 1.1.1.1
@@ -568,23 +729,42 @@ services:
       context: .
       dockerfile: services/api/Dockerfile
     container_name: hub-test-api
-    init: true  # Reap zombies and forward signals; avoids "PID is zombie and can not be killed" on restart
+    init: true
     restart: on-failure
-    command: ["sh", "-c", "exec python hub/manage.py runserver 0.0.0.0:8000 --noreload"]
+    command: ["gunicorn", "hub.asgi:application", "--config", "gunicorn.conf.py"]
     volumes:
       - .:/app
+      - /var/run/docker.sock:/var/run/docker.sock
+    group_add:
+      - "984"  # host docker group GID — grants appuser access to /var/run/docker.sock
     ports:
       - "${API_TEST_PORT:-8001}:8000"
+    env_file:
+      - path: .env.test
+        required: false  # untracked by design (313.0) — optional in fresh clones
     environment:
+      # Force Python to always read .py source instead of stale .pyc bytecode.
+      # Without this, root-owned .pyc files in __pycache__ persist across runs
+      # and prevent source changes on the host from taking effect in the container.
+      PYTHONDONTWRITEBYTECODE: "1"
+      # Ensure ENVIRONMENT=test so _user_lookup_alias() returns "default"
+      # and RLS BYPASSRLS/admin-specific paths are not used for test login.
+      ENVIRONMENT: test
+      # Force create_audit_event(tenant=None) to use the default connection
+      # with row_security=off instead of the admin alias (separate psycopg2
+      # connection unmanaged by TransactionTestCase/TestCase).  Prevents FK
+      # violations during fixture teardown.
+      SKIP_TEST_MIGRATIONS: "1"
       POSTGRES_HOST: postgres-test
       POSTGRES_PORT: "5432"
       POSTGRES_USER: ${POSTGRES_TEST_USER:-hub_test}
       POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD:-hub_test}
-      # Use hub_test_test_shared so runserver sees same data as pytest (TEST_DB_SUFFIX=shared)
+      # Use hub_test_test_shared so gunicorn sees same data as pytest (TEST_DB_SUFFIX=shared)
       # and Prefect worker API calls (get_export_config, patch_export_run) update the same run the test polls
       POSTGRES_DB: hub_test_test_shared
-      EMAIL_BACKEND: ${EMAIL_BACKEND:-smtp}
+      EMAIL_BACKEND: smtp
       EMAIL_BASE_URL: ${EMAIL_BASE_URL:-http://localhost:8001}
+      E2E_ENABLE_SMTP: "true"
       EMAIL_JOB_NOTIFICATIONS_ENABLED: ${EMAIL_JOB_NOTIFICATIONS_ENABLED:-false}
       SMTP_HOST: ${SMTP_HOST:-mailhog-test}
       SMTP_PORT: ${SMTP_PORT:-1025}
@@ -608,6 +788,15 @@ services:
       DATACONTRACT_SERVICE_URL: http://datacontract-service-test:8080
       DQ_SERVICE_URL: http://dq-service-test:8083
       COMPLIANCE_SERVICE_URL: http://compliance-service-test:8082
+      # Reduce retry backoff for test environments — when --no-deps is used
+      # the service is unreachable and every retry adds wasted delay.
+      COMPLIANCE_SERVICE_MAX_RETRIES: "0"
+      COMPLIANCE_SERVICE_BACKOFF_FACTOR: "0"
+      # Phase 26: Supported spec versions
+      ODCS_VERSIONS_SUPPORTED: "2.2.2,3.0.0,3.0.1,3.0.2,3.1.0"
+      ODPS_VERSIONS_SUPPORTED: "1.x,2.x,3.x,4.0,4.1,4.2,bitol-0.9.0,bitol-1.0.0"
+      HUBCONTRACT_BACKFILL_BATCH_SIZE: "200"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-test-internal-api-key-for-test-env}
       SEMANTIC_SERVICE_URL: http://semantic-service-test:8081
       SEMANTIC_SERVICE_TIMEOUT: "60"
       FUSEKI_URL: http://fuseki-test:3030
@@ -620,6 +809,7 @@ services:
       ODH_TRAINING_OPERATOR_URL: http://odh-training-operator-test:8080
       JAEGER_AGENT_HOST: jaeger-test
       JAEGER_AGENT_PORT: 6831
+      OPENTELEMETRY_ENABLED: false
       # Monitoring URLs for integration tests (batch 7, 8) - reachable from api-service-test
       PROMETHEUS_URL: http://prometheus-test:9090
       GRAFANA_URL: http://grafana-test:3000
@@ -632,9 +822,15 @@ services:
       ALERTMANAGER_URL: http://alertmanager-test:9093
       MINIO_HOST: minio-test
       MINIO_PORT: "9000"
-      ENVIRONMENT: test
+      # Phase 203: default off in test stack (no clamav-test unless --profile clamav-test).
+      CLAMAV_ENABLED: ${CLAMAV_ENABLED:-false}
+      CLAMAV_HOST: ${CLAMAV_HOST:-clamav-test}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
+      # Enable the ClamAV live-scanner test (test_scanner.ClamAVScannerLiveTest).
+      RUN_CLAMAV_LIVE_TESTS: "1"
+      CLAMAV_LIVE_TEST_HOST: ${CLAMAV_LIVE_TEST_HOST:-clamav-test}
       APP_VERSION: ${APP_VERSION:-1.0.0-test}
-      DEBUG: "True"
+      DEBUG: "False"
       LOG_LEVEL: DEBUG
       USE_PRODUCTION_DB_FOR_SDK_TESTS: "0"
       # Shared DB for E2E tests that need prefect-integration to see test data
@@ -642,14 +838,44 @@ services:
       PYTHONPATH: /app
       DJANGO_SETTINGS_MODULE: hub.settings
       ALLOWED_HOSTS: localhost,127.0.0.1,api-service,api-service-test,testserver
+      # dlt (data load tool) — suppress verbose output during tests
+      DLT_LOG_LEVEL: ERROR
+      DLT_DEV_MODE: "false"
       # E2E: relax auth rate limit for parallel Playwright workers (no mocks)
       RATE_LIMIT_E2E_RELAX: ${RATE_LIMIT_E2E_RELAX:-true}
+      # Disable rate limiting in the test stack so SDK auto-provisioning works.
+      # is_test_env detection only triggers inside pytest, not gunicorn.
+      RATE_LIMIT_ENABLED: "false"
+      # Shared secret for /test/ensure-e2e-* endpoints (must match the
+      # value used by the SDK test suite in E2E_TEST_SECRET env var).
+      E2E_TEST_SECRET: "e2e-test-secret-for-local-dev"
+      # 9 workers provides sufficient concurrency for sequential E2E suites
+      # (130+ tests making rapid login/logout calls after token invalidation)
+      # while staying within the memory ceiling for batch5 runs on a 61GiB host.
+      # Override via env to reduce: GUNICORN_WORKERS=5 docker compose up
+      GUNICORN_WORKERS: ${GUNICORN_WORKERS:-9}
+      # Real scheduled ingestion/export E2E: uses MinIO (S3-compatible) already in this stack
+      REAL_SCHEDULED_E2E: ${REAL_SCHEDULED_E2E:-1}
       # Optional: set STRIPE_SECRET_KEY (e.g. sk_test_...) to run billing Stripe-dependent tests (no mocks)
-      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-sk_test_51T412N79Dw5TG33rjI38jWadxupQAkI38O1kW1O6s3H1NFxdFFHwSCc30kZVRoOdEPV2Gvm6o852cJZ15Kkoydkh004dBPAwWK}
+      STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-pk_test_51T412N79Dw5TG33rxbm9F3zSZ1rPxI5En7Tb2n8OL65Cd9wwCdpuiPsIcmi5qQATGzx7pMrGNKKj1pQiwB7w45Hw004ICHrRJe}
       # Optional: set STRIPE_WEBHOOK_SECRET (e.g. whsec_...) so webhook signature test runs (test_stripe_webhook_invalid_signature)
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-whsec_test}
+      STRIPE_MARKETPLACE_WEBHOOK_SECRET: ${STRIPE_MARKETPLACE_WEBHOOK_SECRET:-whsec_test_marketplace}
+      # --- Marketplace connector credentials (from .env.test) ---
+      # CKAN: local instance in this compose stack
+      CKAN_TEST_URL: http://ckan-test:5000
+      # NB: CKAN_TEST_API_KEY, DADOS_GOV_BR_API_KEY, CKAN_DADOS_GOV_BR_API_KEY,
+      # AWS_DATA_EXCHANGE_*, Snowflake, GCP, Azure, and Databricks credentials
+      # are loaded exclusively via env_file (.env.test).  Do NOT repeat them
+      # here with ${VAR:-} empty defaults — the environment: section always
+      # overrides the env_file values, even when the substitution resolves to
+      # an empty string.
+      GCP_LOCATION: ${GCP_LOCATION:-US}
       # Suppress test env validation warning; dev default is fine for test
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-test-jwt-secret-key-for-pytest}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-test-jwt-secret-key-for-pytest-32b}
+      # Use HS256 in the test container (no RSA key pair available); RS256 is for production.
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       # Worker API key for scheduled export/ingestion internal endpoints (E2E test default)
       HUB_WORKER_API_KEY: ${HUB_WORKER_API_KEY:-e2e-test-worker-key-scheduled-export}
     depends_on:
@@ -683,6 +909,8 @@ services:
         condition: service_started
       mailhog-test:
         condition: service_started
+      ckan-test:
+        condition: service_healthy
       # worker-service-test: not in depends_on to avoid cycle (worker depends on api); API enqueues to Redis, worker polls when ready
       odh-inference-scheduler-test:
         condition: service_healthy
@@ -694,24 +922,32 @@ services:
       hub-test-net:
         aliases:
           - api-service
-    # Liveness: /health/live/ always 200 if process is up; /health/ checks DB+Redis and can 503 under load
-    # Migrations run in migrate-test-db; api starts runserver only. start_period 120s: under full-stack load
-    # Django startup + many deps can take 60s+; retries 15 gives ~4min after start_period.
+    # Liveness: /health/live/ always 200 if process is up; /health/ checks DB+Redis and can 503 under load.
+    # gunicorn spawns GUNICORN_WORKERS=5 worker processes; each worker starts Django app + loads settings,
+    # so startup is slower than runserver but the liveness endpoint is served by whichever worker is free.
+    # start_period 180s: gunicorn with 5 UvicornWorkers under full-stack load needs ~60–90s for all workers
+    # to finish Django app loading. retries 20 × interval 15s = 5min grace after start_period.
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live/', timeout=20).read()\" || exit 1"]
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live/', timeout=10).read()\" || exit 1"]
       interval: 15s
-      timeout: 25s
-      retries: 15
-      start_period: 120s
-    # 2.5G limit: runserver + pytest with large batches (e.g. scheduled_ingestion) need headroom; --no-cov used for heaviest batches to avoid OOM
+      timeout: 15s
+      retries: 20
+      start_period: 180s
+    # 8G limit: parallel E2E batch runs (batches 1+3+4 simultaneously) exhaust 4G under load.
+    # Host has 61GiB RAM; 8G is safe. Increased CPUs from 2→4 to handle concurrent requests.
     deploy:
       resources:
         limits:
-          cpus: "2"
-          memory: 4G
+          cpus: "4"
+          memory: 8G
         reservations:
           cpus: "0.5"
           memory: 512M
+
+  # MVP mode is controlled by the MVP_MODE env var (read per-request by
+  # MvpModeApiGateMiddleware), not by which container is running.  Tests
+  # exercise gated paths via @override_settings(MVP_MODE=True/False).
+  # There is one API backend — no need for separate mvp/full containers.
 
   # Worker Service for Testing
   worker-service-test:
@@ -726,13 +962,14 @@ services:
     volumes:
       - .:/app
     environment:
-      EMAIL_BACKEND: ${EMAIL_BACKEND:-smtp}
+      EMAIL_BACKEND: smtp
       EMAIL_BASE_URL: ${EMAIL_BASE_URL:-http://localhost:8001}
       EMAIL_JOB_NOTIFICATIONS_ENABLED: ${EMAIL_JOB_NOTIFICATIONS_ENABLED:-false}
       SMTP_HOST: ${SMTP_HOST:-mailhog-test}
       SMTP_PORT: ${SMTP_PORT:-1025}
       SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
       SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
+      E2E_ENABLE_SMTP: "true"
       SMTP_USERNAME: ${SMTP_USERNAME:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@test.hub.example.com}
@@ -746,6 +983,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD:-hub_test}
       # Use hub_test_test_shared so worker sees same data as api-service-test (password reset, etc.)
       POSTGRES_DB: hub_test_test_shared
+      TEST_DB_SUFFIX: "shared"
       REDIS_URL: redis://redis-cache-test:6379/0
       REDIS_HOST: redis-cache-test
       REDIS_CACHE_URL: redis://redis-cache-test:6379/0
@@ -759,13 +997,27 @@ services:
       COMPLIANCE_SERVICE_URL: http://compliance-service-test:8082
       DQ_SERVICE_URL: http://dq-service-test:8083
       MOCK_SERVER_URL: http://mock-server-test:8080
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-test-internal-api-key-for-test-env}
       JAEGER_AGENT_HOST: jaeger-test
       JAEGER_AGENT_PORT: 6831
+      OPENTELEMETRY_ENABLED: false
       ENVIRONMENT: test
       APP_VERSION: ${APP_VERSION:-1.0.0-test}
       DEBUG: "True"
+      # Prevent stale .pyc bytecode from masking source changes on the
+      # bind-mounted /app volume (same as api-service-test).
+      PYTHONDONTWRITEBYTECODE: "1"
       LOG_LEVEL: DEBUG
       DJANGO_SETTINGS_MODULE: hub.settings
+      # JWT settings must match api-service-test so tests that generate
+      # tokens (isolation, concurrency) use the same algorithm/key.
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-test-jwt-secret-key-for-pytest-32b}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      PYTHONPATH: /app:/app/compliance_engine
+      ALLOWED_HOSTS: localhost,127.0.0.1,api-service,api-service-test,testserver
+      CLAMAV_ENABLED: ${CLAMAV_ENABLED:-false}
+      CLAMAV_HOST: ${CLAMAV_HOST:-clamav-test}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
     depends_on:
       postgres-test:
         condition: service_healthy
@@ -800,10 +1052,10 @@ services:
           cpus: "0.25"
           memory: 256M
 
-  # Prefect Server for Testing (pin to explicit 2.x so client/server major versions match)
+  # Prefect Server for Testing (pin to explicit 3.x so client/server major versions match)
   # Waits for prefect-db, runs migrations explicitly (avoids TimeoutError in server lifespan), then starts server.
   prefect-server-test:
-    image: prefecthq/prefect:2.16.9-python3.12
+    image: prefecthq/prefect:3-python3.12
     container_name: hub-test-prefect-server
     restart: on-failure
     command: ["sh", "-c", "pip install --quiet asyncpg && python /wait_for_prefect_db.py && sleep 15 && prefect server database upgrade -y && exec prefect server start --host 0.0.0.0"]
@@ -933,11 +1185,15 @@ services:
         # Set to an absolute URL only for non-nginx deployments (e.g. CDN-hosted SPA).
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
         VITE_WS_BASE_URL: ${VITE_WS_BASE_URL:-}
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-}
+        NPM_USE_PUBLIC_DNS: ${NPM_USE_PUBLIC_DNS:-0}
     container_name: hub-test-frontend
     ports:
       - "${FRONTEND_TEST_PORT:-3010}:80"
     volumes:
-      - ./frontend/nginx.test.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./frontend/nginx.test.conf:/etc/nginx/templates/default.conf.template:ro
     environment:
       - VITE_ENV=${ENV:-development}
     networks:
@@ -951,64 +1207,6 @@ services:
       timeout: 10s
       retries: 5
       start_period: 40s
-
-  # Workflow Engine Service for Testing
-  # Depends on migrate-test-db (completed); migrations run once there, no concurrent migrate.
-  workflow-engine-service-test:
-    build:
-      context: .
-      dockerfile: services/workflow-engine/Dockerfile
-    container_name: hub-test-workflow-engine
-    restart: on-failure
-    command: ["sh", "-c", "exec python services/workflow-engine/main.py --poll-interval 5 --batch-size 10"]
-    ports:
-      - "${WORKFLOW_ENGINE_TEST_PORT:-8098}:8088"
-    volumes:
-      - .:/app
-    environment:
-      POSTGRES_HOST: postgres-test
-      POSTGRES_PORT: "5432"
-      # Use explicit hub_test so host env (e.g. POSTGRES_USER=hub) does not override
-      POSTGRES_USER: hub_test
-      POSTGRES_PASSWORD: hub_test
-      POSTGRES_DB: hub_test
-      PYTHONPATH: /app:/app/services
-      REDIS_CACHE_URL: redis://redis-cache-test:6379/0
-      REDIS_QUEUE_URL: redis://redis-queue-test:6379/0
-      REDIS_EVENTS_URL: redis://redis-events-test:6379/0
-      REDIS_CHANNELS_URL: redis://redis-channels-test:6379/0
-      REDIS_URL: redis://redis-cache-test:6379/0
-      DJANGO_SETTINGS_MODULE: hub.settings
-      JAEGER_AGENT_HOST: jaeger-test
-      JAEGER_AGENT_PORT: 6831
-      ENVIRONMENT: test
-      DEBUG: "True"
-    depends_on:
-      migrate-test-db:
-        condition: service_completed_successfully
-      ensure-test-db:
-        condition: service_completed_successfully
-      postgres-test:
-        condition: service_healthy
-      redis-cache-test:
-        condition: service_healthy
-      redis-queue-test:
-        condition: service_healthy
-      redis-events-test:
-        condition: service_healthy
-      redis-channels-test:
-        condition: service_healthy
-      jaeger-test:
-        condition: service_healthy
-    networks:
-      - hub-test-net
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://127.0.0.1:8088/healthz"]
-      interval: 30s
-      timeout: 10s
-      retries: 12
-      start_period: 600s
-
   # Prefect Integration Service for Testing
   prefect-integration-service-test:
     build:
@@ -1016,12 +1214,22 @@ services:
       dockerfile: services/prefect-integration/Dockerfile
     image: hub-test-prefect-integration:latest
     container_name: hub-test-prefect-integration
-    command: sh -c "cd /app/services/prefect-integration && PYTHONPATH=/app python -m uvicorn main:app --host 0.0.0.0 --port 8084"
+    user: root
+    command: sh -c "pip install --quiet sentry-sdk duckdb polars pyarrow pytest pytest-django pytest-asyncio pytest-mock httpx2 && cd /app/services/prefect-integration && PYTHONPATH=/app python -m uvicorn main:app --host 0.0.0.0 --port 8084"
     ports:
       - "${PREFECT_INTEGRATION_TEST_PORT:-8114}:8084"
     volumes:
       - .:/app
     environment:
+      # PYTHONPATH must be set at container level (not just in the command)
+      # so that `docker compose exec ... pytest` can import hub.settings
+      # before pytest-django's early plugin initialization.
+      PYTHONPATH: /app
+      # Reduce Redis connect timeout from default 5s to 0.5s so that
+      # django.setup() AppConfig.ready() event subscriptions fail fast
+      # when Redis is unreachable, instead of hanging 5s per subscription.
+      EVENT_BUS_REDIS_SOCKET_CONNECT_TIMEOUT: "0.5"
+      EVENT_BUS_REDIS_SOCKET_TIMEOUT: "1"
       POSTGRES_HOST: postgres-test
       POSTGRES_PORT: 5432
       POSTGRES_USER: ${POSTGRES_TEST_USER:-hub_test}
@@ -1040,6 +1248,14 @@ services:
       REDIS_URL: redis://redis-cache-test:6379/0
       HUB_BASE_URL: http://api-service-test:8000
       HUB_WORKER_API_KEY: ${HUB_WORKER_API_KEY:-e2e-test-worker-key-scheduled-export}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-test-internal-api-key-for-test-env}
+      # MinIO test credentials — sourced from the SAME substitution vars
+      # as the minio-test service so credential drift is impossible.
+      TEST_MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minio}
+      TEST_MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minio123}
+      # Prevent stale .pyc bytecode from masking source changes on the
+      # bind-mounted /app volume (same as api-service-test).
+      PYTHONDONTWRITEBYTECODE: "1"
       ENVIRONMENT: test
       DEBUG: "True"
     depends_on:
@@ -1053,6 +1269,13 @@ services:
         condition: service_healthy
       redis-cache-test:
         condition: service_healthy
+      minio-test:
+        condition: service_healthy
+      # NOTE: api-service-test is NOT listed here because it depends
+      # on prefect-integration-service-test (circular).  The 3
+      # scheduled-export hub-API integration tests skip gracefully
+      # when api-service-test is not running.  They pass when the
+      # full test stack is up (api-service-test starts after us).
     networks:
       - hub-test-net
     healthcheck:
@@ -1061,266 +1284,9 @@ services:
       timeout: 10s
       retries: 5
       start_period: 90s
-
-  # Search Service for Testing
-  search-service-test:
-    build:
-      context: .
-      dockerfile: services/search-service/Dockerfile
-    container_name: hub-test-search
-    ports:
-      - "${SEARCH_TEST_PORT:-8115}:8085"
-    environment:
-      DATABASE_URL: postgresql://hub_test:hub_test@postgres-test:5432/hub_test
-      POSTGRES_HOST: postgres-test
-      POSTGRES_PORT: 5432
-      POSTGRES_USER: ${POSTGRES_TEST_USER:-hub_test}
-      POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD:-hub_test}
-      POSTGRES_DB: ${POSTGRES_TEST_DB:-hub_test}
-      ENVIRONMENT: test
-      DEBUG: "True"
-    depends_on:
-      postgres-test:
-        condition: service_healthy
-    networks:
-      - hub-test-net
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8085/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 40s
-
-  # Observability Service for Testing
-  observability-service-test:
-    build:
-      context: .
-      dockerfile: services/observability-service/Dockerfile
-    container_name: hub-test-observability
-    ports:
-      - "${OBSERVABILITY_TEST_PORT:-8116}:8086"
-    environment:
-      DATABASE_URL: postgresql://hub_test:hub_test@postgres-test:5432/hub_test
-      POSTGRES_HOST: postgres-test
-      POSTGRES_PORT: 5432
-      POSTGRES_USER: ${POSTGRES_TEST_USER:-hub_test}
-      POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD:-hub_test}
-      POSTGRES_DB: ${POSTGRES_TEST_DB:-hub_test}
-      PROMETHEUS_URL: http://prometheus-test:9090
-      ENVIRONMENT: test
-      DEBUG: "True"
-    depends_on:
-      postgres-test:
-        condition: service_healthy
-      prometheus-test:
-        condition: service_healthy
-    networks:
-      - hub-test-net
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8086/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 40s
-
-  # Webhook Service for Testing
-  webhook-service-test:
-    build:
-      context: .
-      dockerfile: services/webhook-service/Dockerfile
-    container_name: hub-test-webhook
-    ports:
-      - "${WEBHOOK_TEST_PORT:-8092}:8087"
-    environment:
-      DATABASE_URL: postgresql://hub_test:hub_test@postgres-test:5432/hub_test
-      POSTGRES_HOST: postgres-test
-      POSTGRES_PORT: 5432
-      POSTGRES_USER: ${POSTGRES_TEST_USER:-hub_test}
-      POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD:-hub_test}
-      POSTGRES_DB: ${POSTGRES_TEST_DB:-hub_test}
-      ENVIRONMENT: test
-      DEBUG: "True"
-    depends_on:
-      postgres-test:
-        condition: service_healthy
-    networks:
-      - hub-test-net
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8087/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-
-  # API Gateway Service for Testing
-  api-gateway-test:
-    build:
-      context: .
-      dockerfile: services/api-gateway/Dockerfile
-    container_name: hub-test-api-gateway
-    command: ["sh", "-c", "cd /app/services/api-gateway && PYTHONPATH=/app uvicorn main:app --host 0.0.0.0 --port 8088"]
-    ports:
-      - "${API_GATEWAY_TEST_PORT:-8094}:8088"
-    volumes:
-      - .:/app
-    environment:
-      POSTGRES_HOST: postgres-test
-      POSTGRES_PORT: 5432
-      POSTGRES_USER: ${POSTGRES_TEST_USER:-hub_test}
-      POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD:-hub_test}
-      POSTGRES_DB: ${POSTGRES_TEST_DB:-hub_test}
-      REDIS_CACHE_URL: redis://redis-cache-test:6379/0
-      REDIS_URL: redis://redis-cache-test:6379/0
-      DJANGO_SETTINGS_MODULE: hub.settings
-      BACKEND_SERVICE_URL: http://api-service-test:8000
-      PORT: 8088
-      JAEGER_AGENT_HOST: jaeger-test
-      JAEGER_AGENT_PORT: 6831
-      ENVIRONMENT: test
-      DEBUG: "True"
-    depends_on:
-      postgres-test:
-        condition: service_healthy
-      redis-cache-test:
-        condition: service_healthy
-      api-service-test:
-        condition: service_started
-      jaeger-test:
-        condition: service_healthy
-    networks:
-      - hub-test-net
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8088/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 40s
-
-  # Event Bus Health Service for Testing
-  event-bus-health-service-test:
-    build:
-      context: .
-      dockerfile: services/event-bus/Dockerfile
-    container_name: hub-test-event-bus-health
-    ports:
-      - "${EVENT_BUS_HEALTH_TEST_PORT:-8090}:8090"
-    volumes:
-      - .:/app
-    environment:
-      POSTGRES_HOST: postgres-test
-      POSTGRES_PORT: 5432
-      POSTGRES_USER: ${POSTGRES_TEST_USER:-hub_test}
-      POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD:-hub_test}
-      POSTGRES_DB: ${POSTGRES_TEST_DB:-hub_test}
-      REDIS_CACHE_URL: redis://redis-cache-test:6379/0
-      REDIS_QUEUE_URL: redis://redis-queue-test:6379/0
-      REDIS_EVENTS_URL: redis://redis-events-test:6379/0
-      REDIS_CHANNELS_URL: redis://redis-channels-test:6379/0
-      REDIS_URL: redis://redis-cache-test:6379/0
-      DJANGO_SETTINGS_MODULE: hub.settings
-      EVENT_BUS_HEALTH_PORT: 8090
-      JAEGER_AGENT_HOST: jaeger-test
-      JAEGER_AGENT_PORT: 6831
-      ENVIRONMENT: test
-      DEBUG: "True"
-    depends_on:
-      postgres-test:
-        condition: service_healthy
-      redis-cache-test:
-        condition: service_healthy
-      redis-queue-test:
-        condition: service_healthy
-      redis-events-test:
-        condition: service_healthy
-      redis-channels-test:
-        condition: service_healthy
-      jaeger-test:
-        condition: service_healthy
-    networks:
-      - hub-test-net
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8090/healthz"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
-
-  # Event Schema Registry Service for Testing
-  event-schema-registry-service-test:
-    build:
-      context: .
-      dockerfile: services/event-schema-registry/Dockerfile
-    container_name: hub-test-event-schema-registry
-    ports:
-      - "${EVENT_SCHEMA_REGISTRY_TEST_PORT:-8091}:8091"
-    environment:
-      POSTGRES_HOST: postgres-test
-      POSTGRES_PORT: 5432
-      POSTGRES_USER: ${POSTGRES_TEST_USER:-hub_test}
-      POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD:-hub_test}
-      POSTGRES_DB: ${POSTGRES_TEST_DB:-hub_test}
-      DJANGO_SETTINGS_MODULE: hub.settings
-      JAEGER_AGENT_HOST: jaeger-test
-      JAEGER_AGENT_PORT: 6831
-      ENVIRONMENT: test
-      DEBUG: "True"
-    depends_on:
-      postgres-test:
-        condition: service_healthy
-      jaeger-test:
-        condition: service_healthy
-    networks:
-      - hub-test-net
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8091/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
-
-  # Workflow Registry Service for Testing
-  # Depends on migrate-test-db (completed); migrations run once there.
-  workflow-registry-service-test:
-    build:
-      context: .
-      dockerfile: services/workflow-registry/Dockerfile
-    container_name: hub-test-workflow-registry
-    command: ["sh", "-c", "exec uvicorn services.workflow-registry.main:app --host 0.0.0.0 --port 8089"]
-    ports:
-      - "${WORKFLOW_REGISTRY_TEST_PORT:-8089}:8089"
-    environment:
-      POSTGRES_HOST: postgres-test
-      POSTGRES_PORT: 5432
-      POSTGRES_USER: ${POSTGRES_TEST_USER:-hub_test}
-      POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD:-hub_test}
-      POSTGRES_DB: ${POSTGRES_TEST_DB:-hub_test}
-      DJANGO_SETTINGS_MODULE: hub.settings
-      JAEGER_AGENT_HOST: jaeger-test
-      JAEGER_AGENT_PORT: 6831
-      ENVIRONMENT: test
-      DEBUG: "True"
-    depends_on:
-      migrate-test-db:
-        condition: service_completed_successfully
-      ensure-test-db:
-        condition: service_completed_successfully
-      postgres-test:
-        condition: service_healthy
-      jaeger-test:
-        condition: service_healthy
-      workflow-engine-service-test:
-        condition: service_healthy
-    networks:
-      - hub-test-net
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8089/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 40s
-
   # Prometheus for Testing
   prometheus-test:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v2.53.0
     container_name: hub-test-prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
@@ -1336,21 +1302,12 @@ services:
       - prometheus-test-data:/prometheus
     networks:
       - hub-test-net
+    # Prometheus scrapes targets independently — it does not need scrape
+    # targets to be running at startup (it logs "target down" and retries).
+    # Removing the service depends_on avoids a circular chain
+    # (alertmanager → prometheus → api-service) that prevents Alertmanager
+    # from starting when only a subset of services is requested.
     depends_on:
-      - api-service-test
-      - worker-service-test
-      - semantic-service-test
-      - dq-service-test
-      - compliance-service-test
-      - datacontract-service-test
-      - prefect-integration-service-test
-      - search-service-test
-      - webhook-service-test
-      - api-gateway-test
-      - workflow-engine-service-test
-      - workflow-registry-service-test
-      - event-schema-registry-service-test
-      - event-bus-health-service-test
       - redis-exporter-cache-test
       - redis-exporter-queue-test
       - redis-exporter-events-test
@@ -1364,7 +1321,7 @@ services:
   # Grafana for Testing
   # Official image has no curl/wget; use nc to check port 3000 and start_period for slow boot.
   grafana-test:
-    image: grafana/grafana:latest
+    image: grafana/grafana:11.1.0
     container_name: hub-test-grafana
     environment:
       - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
@@ -1390,15 +1347,15 @@ services:
 
   # Alertmanager for Testing
   alertmanager-test:
-    image: prom/alertmanager:latest
+    image: prom/alertmanager:v0.27.0
     container_name: hub-test-alertmanager
     command:
-      - '--config.file=/etc/alertmanager/alertmanager.yml'
+      - '--config.file=/etc/alertmanager/alertmanager-test.yml'
       - '--storage.path=/alertmanager'
     ports:
       - "${ALERTMANAGER_TEST_PORT:-9093}:9093"
     volumes:
-      - ./monitoring/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./monitoring/alertmanager/alertmanager-test.yml:/etc/alertmanager/alertmanager-test.yml:ro
       - alertmanager-test-data:/alertmanager
     networks:
       - hub-test-net
@@ -1410,7 +1367,165 @@ services:
       timeout: 10s
       retries: 3
 
+  # CKAN Web Application for Testing
+  # Provides a local CKAN API at http://ckan-test:5000 for integration tests
+  # Uses the CKAN backing services below (DB, Solr, Redis)
+  ckan-test:
+    image: ckan/ckan-dev:2.10
+    container_name: hub-test-ckan-app
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        # Write DB/Solr/Redis URLs into ckan.ini (prerun.py does this but fails on db upgrade)
+        INI=/srv/app/ckan.ini
+        sed -i 's|^sqlalchemy.url = .*|sqlalchemy.url = postgresql://ckan:ckan@ckan-test-db-test:5432/ckan_test|' $$INI
+        sed -i 's|^solr_url = .*|solr_url = http://ckan-test-solr-test:8983/solr/ckan|' $$INI
+        sed -i 's|^ckan.redis.url = .*|ckan.redis.url = redis://ckan-test-redis-test:6379/0|' $$INI
+        sed -i 's|^ckan.site_url = .*|ckan.site_url = http://ckan-test:5000|' $$INI
+        sed -i 's|^beaker.session.secret =.*|beaker.session.secret = ckan-test-secret|' $$INI
+        # Disable datastore plugin (needs separate DB; not needed for CKAN API tests)
+        sed -i 's|ckan.plugins = .*|ckan.plugins = image_view text_view envvars|' $$INI
+        # Also set sqlalchemy.url in [app:main] if the key uses whitespace
+        python3 -c "
+        import re
+        with open('$$INI') as f: c = f.read()
+        c = re.sub(r'sqlalchemy\.url\s*=\s*[^\n]+', 'sqlalchemy.url = postgresql://ckan:ckan@ckan-test-db-test:5432/ckan_test', c)
+        with open('$$INI', 'w') as f: f.write(c)
+        "
+        # Verify the config was written
+        echo "[ckan-test] Config:" && grep -E "(sqlalchemy.url|solr_url|ckan.redis.url|ckan.plugins)" $$INI
+        # Wait for DB
+        for i in $$(seq 1 30); do
+          pg_isready -h ckan-test-db-test -U ckan -d ckan_test -q && break
+          echo "[ckan-test] Waiting for DB... $$i/30"
+          sleep 2
+        done
+        # Init DB
+        ckan -c $$INI db init 2>&1 || ckan -c $$INI db upgrade 2>&1
+        # Create sysadmin (ignore if exists)
+        ckan -c $$INI user add admin email=admin@test.local password=admin1234 2>&1 || true
+        ckan -c $$INI sysadmin add admin 2>&1 || true
+        # Seed test data (org + dataset with resource) — idempotent
+        ckan -c $$INI run --host 0.0.0.0 --port 5000 &
+        CKAN_PID=$$!
+        # Wait for CKAN to accept requests
+        for i in $$(seq 1 30); do
+          curl -sf http://localhost:5000/api/3/action/status_show >/dev/null 2>&1 && break
+          sleep 2
+        done
+        # Extra settling time — CKAN may accept status_show but still be
+        # initialising Solr / Redis connections needed for write operations.
+        sleep 10
+        # Create org + dataset if missing (with retries for write operations)
+        python3 -c "
+        import json, os, sys
+        try:
+            import requests
+        except ImportError:
+            print('[ckan-seed] requests not available, trying urllib fallback')
+            import urllib.request
+            requests = None
+        token = os.getenv('CKAN_SEED_TOKEN', '')
+        if not token:
+            # Generate a token via CLI
+            import subprocess
+            r = subprocess.run(['ckan', '-c', '$$INI', 'user', 'token', 'add', 'admin', 'seed_token'],
+                               capture_output=True, text=True)
+            for line in r.stdout.splitlines():
+                line = line.strip()
+                if line.startswith('eyJ'):
+                    token = line
+                    break
+        if not token:
+            print('[ckan-seed] No token, skipping seed'); sys.exit(0)
+        base = 'http://localhost:5000'
+        def _get(url, headers, timeout=30):
+            if requests:
+                return requests.get(url, headers=headers, timeout=timeout)
+            else:
+                req = urllib.request.Request(url, headers=headers)
+                return urllib.request.urlopen(req, timeout=timeout)
+        def _post(url, headers, json_data, timeout=30):
+            body = json.dumps(json_data).encode('utf-8')
+            headers2 = dict(headers)
+            headers2['Content-Type'] = headers2.get('Content-Type', 'application/json')
+            if requests:
+                return requests.post(url, headers=headers2, data=body, timeout=timeout)
+            else:
+                req = urllib.request.Request(url, data=body, headers=headers2, method='POST')
+                return urllib.request.urlopen(req, timeout=timeout)
+        def _status(r):
+            return r.status_code if requests else r.getcode()
+        def _json_body(r):
+            return r.json() if requests else json.loads(r.read().decode('utf-8'))
+        h = {'Authorization': token}
+        # Check if dataset exists
+        r = _get(f'{base}/api/3/action/package_show?id=meshant-test-dataset', headers=h)
+        if _status(r) == 200 and _json_body(r).get('success'):
+            print('[ckan-seed] Test dataset already exists'); sys.exit(0)
+        # Create org (retry up to 3 times — Solr warmup can be slow)
+        for attempt in range(1, 4):
+            try:
+                r_org = _post(f'{base}/api/3/action/organization_create', headers=h,
+                              json_data={'name': 'meshant-test-org', 'title': 'Meshant Test Org'})
+                break
+            except Exception as e:
+                if attempt < 3:
+                    print(f'[ckan-seed] org create attempt {attempt} failed ({e}), retrying...')
+                    import time
+                    time.sleep(5)
+                else:
+                    print(f'[ckan-seed] org create failed after 3 attempts: {e}')
+                    sys.exit(0)
+        # Create dataset
+        r = _post(f'{base}/api/3/action/package_create', headers=h,
+                  json_data={'name': 'meshant-test-dataset', 'title': 'Meshant Test Dataset',
+                             'notes': 'Sample dataset for integration testing', 'owner_org': 'meshant-test-org',
+                             'resources': [
+                                 {'name': 'sample.csv',
+                                  'url': 'http://ckan-test:5000/api/3/action/status_show',
+                                  'format': 'JSON', 'description': 'CKAN status endpoint (test download target)'},
+                                 {'name': 'package_search.json',
+                                  'url': 'http://ckan-test:5000/api/3/action/package_search?rows=1',
+                                  'format': 'JSON', 'description': 'CKAN search endpoint (test download target)'},
+                                 {'name': 'broken_url_test',
+                                  'url': 'http://ckan-test:5000/api/3/action/package_show?id=zzz-nonexistent-package-12345',
+                                  'format': 'JSON', 'description': 'Deliberately broken URL (404) for error-handling tests'}
+                             ]})
+        print(f'[ckan-seed] Created test dataset: {_json_body(r).get(\"success\")}')
+        " 2>&1
+        # Wait for foreground CKAN process
+        wait $$CKAN_PID
+    environment:
+      CKAN_SQLALCHEMY_URL: postgresql://ckan:ckan@ckan-test-db-test:5432/ckan_test
+      CKAN_SOLR_URL: http://ckan-test-solr-test:8983/solr/ckan
+      CKAN__REDIS__URL: redis://ckan-test-redis-test:6379/0
+      CKAN_SITE_URL: http://ckan-test:5000
+      CKAN_SITE_ID: default
+      CKAN___BEAKER__SESSION__SECRET: ckan-test-secret
+      # Fixed seed token so .env.test CKAN_TEST_API_KEY stays valid across restarts
+      CKAN_SEED_TOKEN: eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJqdGkiOiJXNFVXNTZLQW5yWjRzSGNQLXlNbTZkX08yS0dSb29VMGxDWlo2bGR3YXRVIiwiaWF0IjoxNzgxODMwMjI0fQ.YHmMeCW-WyivW4j1q2jsTBf3W8aZKIT44g80Rf3cnG4
+    ports:
+      - "${CKAN_TEST_PORT:-5100}:5000"
+    depends_on:
+      ckan-test-db-test:
+        condition: service_healthy
+      ckan-test-solr-test:
+        condition: service_healthy
+      ckan-test-redis-test:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:5000/api/3/action/status_show || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 180s
+    networks:
+      - hub-test-net
+
   # CKAN Test Database for Testing
+  # start_period + retries: recovery after unclean shutdown can fsync for many minutes on slow disks;
+  # without this, Compose marks the service unhealthy before pg_isready succeeds (blocks ckan-test).
   ckan-test-db-test:
     image: postgres:16-alpine
     container_name: hub-test-ckan-test-db
@@ -1424,30 +1539,28 @@ services:
     volumes:
       - ckan-test-db-test-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ckan -d ckan_test"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
+      test: ["CMD-SHELL", "pg_isready -U ckan -d ckan_test -t 5"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 600s
     networks:
       - hub-test-net
 
-  # CKAN Test Solr for Testing
+  # CKAN Test Solr for Testing (uses CKAN's custom Solr image with correct schema)
   ckan-test-solr-test:
-    image: solr:9
+    image: ckan/ckan-solr:2.10-solr9
     container_name: hub-test-ckan-test-solr
-    command:
-      - solr-precreate
-      - ckan
     ports:
       - "${CKAN_TEST_SOLR_TEST_PORT:-8983}:8983"
     volumes:
       - ckan-test-solr-test-data:/var/solr
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8983/api/node/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8983/solr/ckan/admin/ping"]
       interval: 30s
       timeout: 10s
-      retries: 5
-      start_period: 30s
+      retries: 10
+      start_period: 120s
     networks:
       - hub-test-net
 
@@ -1553,6 +1666,8 @@ volumes:
   redis-baas-test-data:
     driver: local
   minio-test-data:
+    driver: local
+  clamav-test-db:
     driver: local
   fuseki-test-data:
     driver: local

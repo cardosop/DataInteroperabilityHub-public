@@ -5,7 +5,9 @@ Enforces tenant suspension read-only behavior and tenant isolation.
 Also checks subscription status (Phase 25.2.4).
 """
 
-from django.http import HttpResponseForbidden, JsonResponse
+import contextlib
+
+from django.http import JsonResponse
 
 from .models import Tenant, TenantStatus
 
@@ -58,6 +60,8 @@ class TenantSuspensionMiddleware:
         "/api/health/",
         "/api/v1/auth/",
         "/api/v1/platform/",
+        "/api/v1/tenants/onboarding/",  # Platform admin creates tenants+subscriptions; must bypass subscription check
+        "/api/v1/test/",  # E2E test endpoints must bypass subscription check (they create subscriptions)
     ]
 
     def process_request(self, request):
@@ -125,10 +129,8 @@ class TenantSuspensionMiddleware:
                         tenant_id_set = True
                         # Also set request.tenant if not already set
                         if not hasattr(request, "tenant") or not request.tenant:
-                            try:
-                                request.tenant = Tenant.objects.get(id=tenant_id)
-                            except Tenant.DoesNotExist:
-                                pass
+                            with contextlib.suppress(Tenant.DoesNotExist):
+                                request.tenant = Tenant.all_objects.get(id=tenant_id)
                 except User.DoesNotExist:
                     # User doesn't exist in database - can't get tenant_id, try fallback
                     pass
@@ -149,10 +151,8 @@ class TenantSuspensionMiddleware:
                         tenant_id_set = True
                         # Try to get tenant object
                         if not hasattr(request, "tenant") or not request.tenant:
-                            try:
-                                request.tenant = Tenant.objects.get(id=tenant_id)
-                            except Tenant.DoesNotExist:
-                                pass
+                            with contextlib.suppress(Tenant.DoesNotExist):
+                                request.tenant = Tenant.all_objects.get(id=tenant_id)
                     elif hasattr(user, "tenant") and user.tenant:
                         tenant_id = user.tenant.id
                         request.tenant_id = tenant_id
@@ -165,10 +165,12 @@ class TenantSuspensionMiddleware:
             if tenant:
                 tenant_id = tenant.id
 
-        # Always fetch tenant directly from database to get latest status
+        # Always fetch tenant directly from database to get latest status.
+        # Use all_objects to include soft-deleted tenants so their status
+        # can be checked (DELETED tenants must be blocked, not silently skipped).
         if tenant_id:
             try:
-                tenant = Tenant.objects.get(id=tenant_id)
+                tenant = Tenant.all_objects.get(id=tenant_id)
                 # Update request.tenant with fresh object
                 request.tenant = tenant
             except Tenant.DoesNotExist:
@@ -195,43 +197,79 @@ class TenantSuspensionMiddleware:
             return JsonResponse({"error": "Tenant is deleted. All access is blocked."}, status=403)
 
         # Check subscription status (Phase 25.2.4)
-        # Block write operations if no subscription or subscription is inactive
+        # Block write operations if no subscription or subscription is inactive.
+        # Results are cached with a short TTL (30 s) to avoid a
+        # per-write-request DB round-trip while still responding to
+        # subscription status changes (e.g. payment processed) within a
+        # reasonable window.
         if request.method in self.WRITE_METHODS:
             try:
+                from django.core.cache import cache as _cache
+
                 from hub.apps.billing.models import Subscription, SubscriptionStatus
 
-                subscription = (
-                    Subscription.objects.filter(tenant_id=tenant_id).order_by("-created_at").first()
+                _BLOCKED_STATUSES = frozenset(
+                    {
+                        SubscriptionStatus.PAST_DUE,
+                        SubscriptionStatus.UNPAID,
+                        SubscriptionStatus.CANCELED,
+                        SubscriptionStatus.INCOMPLETE,
+                        SubscriptionStatus.INCOMPLETE_EXPIRED,
+                    }
                 )
+                _cache_key = f"tenant_sub_check:{tenant_id}"
 
-                if not subscription:
-                    return JsonResponse(
-                        {
-                            "error": "No active subscription",
-                            "code": "subscription_inactive",
-                            "details": {"tenant_id": str(tenant_id)},
-                        },
-                        status=403,
-                    )
+                # Try the cache first (fail gracefully if cache is down).
+                try:
+                    cached = _cache.get(_cache_key)
+                except Exception:
+                    cached = None
 
-                if subscription.status in [
-                    SubscriptionStatus.PAST_DUE,
-                    SubscriptionStatus.UNPAID,
-                    SubscriptionStatus.CANCELED,
-                    SubscriptionStatus.INCOMPLETE,
-                    SubscriptionStatus.INCOMPLETE_EXPIRED,
-                ]:
-                    return JsonResponse(
-                        {
-                            "error": "Subscription is inactive. Write operations are not allowed.",
-                            "code": "subscription_inactive",
-                            "details": {
-                                "subscription_id": str(subscription.id),
-                                "status": subscription.status,
+                if cached is not None:
+                    # cached is either "active" or one of the blocked statuses
+                    if cached in _BLOCKED_STATUSES:
+                        return JsonResponse(
+                            {
+                                "error": "Subscription is inactive. Write operations are not allowed.",
+                                "code": "subscription_inactive",
+                                "details": {"status": cached},
                             },
-                        },
-                        status=403,
+                            status=403,
+                        )
+                    # "active" → allow
+                else:
+                    subscription = (
+                        Subscription.objects.filter(tenant_id=tenant_id)
+                        .order_by("-created_at")
+                        .first()
                     )
+
+                    if not subscription:
+                        return JsonResponse(
+                            {
+                                "error": "No active subscription",
+                                "code": "subscription_inactive",
+                                "details": {"tenant_id": str(tenant_id)},
+                            },
+                            status=403,
+                        )
+
+                    # Cache the status string for 30 seconds.
+                    with contextlib.suppress(Exception):
+                        _cache.set(_cache_key, subscription.status, 30)
+
+                    if subscription.status in _BLOCKED_STATUSES:
+                        return JsonResponse(
+                            {
+                                "error": "Subscription is inactive. Write operations are not allowed.",
+                                "code": "subscription_inactive",
+                                "details": {
+                                    "subscription_id": str(subscription.id),
+                                    "status": subscription.status,
+                                },
+                            },
+                            status=403,
+                        )
             except Exception:
                 # Don't block on subscription check errors - allow request to proceed
                 pass

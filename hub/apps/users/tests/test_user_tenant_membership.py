@@ -76,9 +76,10 @@ class UserTenantMembershipServiceAddMembershipTest(TestCase):
         """add_membership(user, tenant) creates UserTenantMembership."""
         from hub.apps.users.services import UserTenantMembershipService
 
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant",
-            slug="other-tenant-add",
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-add-{_uid}",
         )
         service = UserTenantMembershipService()
         service.add_membership(self.user, other_tenant)
@@ -86,9 +87,7 @@ class UserTenantMembershipServiceAddMembershipTest(TestCase):
         from hub.apps.users.models import UserTenantMembership
 
         self.assertTrue(
-            UserTenantMembership.objects.filter(
-                user=self.user, tenant=other_tenant
-            ).exists()
+            UserTenantMembership.objects.filter(user=self.user, tenant=other_tenant).exists()
         )
 
     def test_add_membership_idempotent(self):
@@ -104,9 +103,7 @@ class UserTenantMembershipServiceAddMembershipTest(TestCase):
         service.add_membership(self.user, other_tenant)
         service.add_membership(self.user, other_tenant)
 
-        count = UserTenantMembership.objects.filter(
-            user=self.user, tenant=other_tenant
-        ).count()
+        count = UserTenantMembership.objects.filter(user=self.user, tenant=other_tenant).count()
         self.assertEqual(count, 1)
 
     def test_add_membership_for_primary_tenant_creates_membership(self):
@@ -118,9 +115,7 @@ class UserTenantMembershipServiceAddMembershipTest(TestCase):
         service.add_membership(self.user, self.tenant)
 
         self.assertTrue(
-            UserTenantMembership.objects.filter(
-                user=self.user, tenant=self.tenant
-            ).exists(),
+            UserTenantMembership.objects.filter(user=self.user, tenant=self.tenant).exists(),
             "add_membership for primary tenant should create membership",
         )
 

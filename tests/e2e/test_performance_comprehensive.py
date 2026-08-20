@@ -9,24 +9,18 @@ Covers:
 Uses REAL services (no mocks).
 """
 
-import json
 import statistics
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta
 
 import pytest
-from django.test import TestCase
+
+pytestmark = pytest.mark.slow
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.test import APIClient
 
-from hub.apps.assets.models import Asset, AssetStatus
-from hub.apps.contracts.models import Contract
 from hub.apps.jobs.models import Job, JobStatus, JobType
-from hub.apps.tenants.models import KYCStatus, Tenant
-from hub.apps.users.models import User, UserStatus
 
 from .conftest import E2ETestBase
 
@@ -64,6 +58,10 @@ class APIPerformanceE2ETest(E2ETestBase):
         for i in range(10):
             self.create_asset(key=f"asset-{i}", name=f"Asset {i}")
 
+        # Warmup: issue one request to warm caches (DB conn, Redis, URL resolver,
+        # middleware chains) so cold-start latency doesn't corrupt P95.
+        self.client.get("/api/v1/assets/")
+
         # Measure response times
         latencies = []
         for _ in range(20):
@@ -75,22 +73,31 @@ class APIPerformanceE2ETest(E2ETestBase):
                 latency_ms = (end_time - start_time) * 1000
                 latencies.append(latency_ms)
 
-        if latencies:
-            p50 = calculate_percentile(latencies, 50)
-            p95 = calculate_percentile(latencies, 95)
-            p99 = calculate_percentile(latencies, 99)
-            avg = statistics.mean(latencies)
+        self.assertGreater(
+            len(latencies),
+            0,
+            "All requests failed — no latency data collected",
+        )
+        p50 = calculate_percentile(latencies, 50)
+        p95 = calculate_percentile(latencies, 95)
+        p99 = calculate_percentile(latencies, 99)
+        avg = statistics.mean(latencies)
 
-            # Target: P95 ≤ 300ms (per Testing Strategy)
-            self.assertLess(
-                p95,
-                1000.0,  # Allow higher for test environment
-                f"P95 latency is {p95:.2f}ms (P50: {p50:.2f}ms, P99: {p99:.2f}ms, avg: {avg:.2f}ms), target: <300ms in production",
-            )
+        # Target: P95 ≤ 300ms in production; allow 500ms in E2E
+        # (test DB, no connection pooling, shared Docker host).
+        self.assertLess(
+            p95,
+            500.0,
+            f"P95 latency is {p95:.2f}ms (P50: {p50:.2f}ms, P99: {p99:.2f}ms, avg: {avg:.2f}ms), target: <300ms in production",
+        )
 
     def test_api_assets_detail_response_time(self):
         """Test API assets detail endpoint response time"""
         asset_id = self.create_asset(key="test-asset", name="Test Asset")
+
+        # Warmup: issue one request to warm caches (DB conn, Redis, URL resolver,
+        # middleware chains) so cold-start latency doesn't corrupt P95.
+        self.client.get(f"/api/v1/assets/{asset_id}/")
 
         # Measure response times
         latencies = []
@@ -103,14 +110,18 @@ class APIPerformanceE2ETest(E2ETestBase):
                 latency_ms = (end_time - start_time) * 1000
                 latencies.append(latency_ms)
 
-        if latencies:
-            p95 = calculate_percentile(latencies, 95)
-            # Target: P95 ≤ 300ms
-            self.assertLess(
-                p95,
-                1000.0,
-                f"P95 latency is {p95:.2f}ms, target: <300ms in production",
-            )
+        self.assertGreater(
+            len(latencies),
+            0,
+            "All requests failed — no latency data collected",
+        )
+        p95 = calculate_percentile(latencies, 95)
+        # Target: P95 ≤ 300ms in production; allow 500ms in E2E
+        self.assertLess(
+            p95,
+            500.0,
+            f"P95 latency is {p95:.2f}ms, target: <300ms in production",
+        )
 
     def test_api_contracts_list_response_time(self):
         """Test API contracts list endpoint response time"""
@@ -128,6 +139,10 @@ class APIPerformanceE2ETest(E2ETestBase):
                     raise
                 break
 
+        # Warmup: issue one request to warm caches (DB conn, Redis, URL resolver,
+        # middleware chains) so cold-start latency doesn't corrupt P95.
+        self.client.get("/api/v1/contracts/")
+
         # Measure response times
         latencies = []
         for _ in range(20):
@@ -139,20 +154,28 @@ class APIPerformanceE2ETest(E2ETestBase):
                 latency_ms = (end_time - start_time) * 1000
                 latencies.append(latency_ms)
 
-        if latencies:
-            p95 = calculate_percentile(latencies, 95)
-            # Target: P95 ≤ 300ms
-            self.assertLess(
-                p95,
-                1000.0,
-                f"P95 latency is {p95:.2f}ms, target: <300ms in production",
-            )
+        self.assertGreater(
+            len(latencies),
+            0,
+            "All requests failed — no latency data collected",
+        )
+        p95 = calculate_percentile(latencies, 95)
+        # Target: P95 ≤ 300ms in production; allow 500ms in E2E
+        self.assertLess(
+            p95,
+            500.0,
+            f"P95 latency is {p95:.2f}ms, target: <300ms in production",
+        )
 
     def test_api_contracts_detail_response_time(self):
         """Test API contracts detail endpoint response time"""
         # Create asset first (required for contracts)
         asset_id = self.create_asset(key="test-asset", name="Test Asset")
         contract_id = self.create_contract(asset_id=asset_id, name="Test Contract")
+
+        # Warmup: issue one request to warm caches (DB conn, Redis, URL resolver,
+        # middleware chains) so cold-start latency doesn't corrupt P95.
+        self.client.get(f"/api/v1/contracts/{contract_id}/")
 
         # Measure response times
         latencies = []
@@ -165,19 +188,23 @@ class APIPerformanceE2ETest(E2ETestBase):
                 latency_ms = (end_time - start_time) * 1000
                 latencies.append(latency_ms)
 
-        if latencies:
-            p95 = calculate_percentile(latencies, 95)
-            # Target: P95 ≤ 300ms
-            self.assertLess(
-                p95,
-                1000.0,
-                f"P95 latency is {p95:.2f}ms, target: <300ms in production",
-            )
+        self.assertGreater(
+            len(latencies),
+            0,
+            "All requests failed — no latency data collected",
+        )
+        p95 = calculate_percentile(latencies, 95)
+        # Target: P95 ≤ 300ms in production; allow 500ms in E2E
+        self.assertLess(
+            p95,
+            500.0,
+            f"P95 latency is {p95:.2f}ms, target: <300ms in production",
+        )
 
     def test_api_jobs_list_response_time(self):
         """Test API jobs list endpoint response time"""
         # Create multiple jobs
-        for i in range(10):
+        for _i in range(10):
             Job.objects.create(
                 tenant=self.tenant,
                 type=JobType.DQ_RUN,
@@ -186,6 +213,10 @@ class APIPerformanceE2ETest(E2ETestBase):
                 resource_type="ASSET",
                 resource_id=uuid.uuid4(),
             )
+
+        # Warmup: issue one request to warm caches (DB conn, Redis, URL resolver,
+        # middleware chains) so cold-start latency doesn't corrupt P95.
+        self.client.get("/api/v1/jobs/")
 
         # Measure response times
         latencies = []
@@ -198,14 +229,18 @@ class APIPerformanceE2ETest(E2ETestBase):
                 latency_ms = (end_time - start_time) * 1000
                 latencies.append(latency_ms)
 
-        if latencies:
-            p95 = calculate_percentile(latencies, 95)
-            # Target: P95 ≤ 300ms
-            self.assertLess(
-                p95,
-                1000.0,
-                f"P95 latency is {p95:.2f}ms, target: <300ms in production",
-            )
+        self.assertGreater(
+            len(latencies),
+            0,
+            "All requests failed — no latency data collected",
+        )
+        p95 = calculate_percentile(latencies, 95)
+        # Target: P95 ≤ 300ms in production; allow 500ms in E2E
+        self.assertLess(
+            p95,
+            500.0,
+            f"P95 latency is {p95:.2f}ms, target: <300ms in production",
+        )
 
     # ========== Load Testing ==========
 
@@ -242,65 +277,80 @@ class APIPerformanceE2ETest(E2ETestBase):
         successful = [r for r in results if r["status"] == status.HTTP_200_OK]
         latencies = [r["latency"] for r in successful]
 
-        if latencies:
-            p95 = calculate_percentile(latencies, 95)
-            avg = statistics.mean(latencies)
+        self.assertGreater(
+            len(latencies),
+            0,
+            "All requests failed — no latency data collected",
+        )
+        p95 = calculate_percentile(latencies, 95)
+        avg_latency = statistics.mean(latencies)
 
-            # Target: 30-50 RPS sustained (per Testing Strategy)
-            # In test environment, we verify throughput > 0
-            self.assertGreater(
-                throughput,
-                0.1,
-                f"Throughput is {throughput:.2f} RPS, target: 30-50 RPS in production",
-            )
+        # Target: P95 ≤ 800ms in production; allow 2000ms under concurrent load in E2E
+        self.assertLess(
+            p95,
+            2000.0,
+            f"P95 latency under load is {p95:.2f}ms, target: <2000ms under concurrent load",
+        )
+        self.assertLess(
+            avg_latency,
+            1000.0,
+            f"Mean latency under load is {avg_latency:.2f}ms, target: <1000ms under concurrent load",
+        )
 
-            # Verify error rate < 0.5%
-            error_rate = (len(results) - len(successful)) / len(results) if results else 0
-            self.assertLess(
-                error_rate,
-                0.1,  # Allow 10% in test environment
-                f"Error rate is {error_rate*100:.2f}%, target: <0.5% in production",
-            )
+        # Target: 30-50 RPS in production; allow ≥5 RPS in E2E
+        self.assertGreater(
+            throughput,
+            5.0,
+            f"Throughput is {throughput:.2f} RPS, target: 30-50 RPS in production",
+        )
+
+        # Target: <0.5% in production; allow <5% in E2E
+        error_rate = (len(results) - len(successful)) / len(results) if results else 0
+        self.assertLess(
+            error_rate,
+            0.05,
+            f"Error rate is {error_rate * 100:.2f}%, target: <0.5% in production",
+        )
 
     def test_api_response_time_under_load(self):
         """Test API response times under concurrent load"""
         # Create test data
         asset_id = self.create_asset(key="load-test", name="Load Test Asset")
 
-        # Concurrent requests
+        # Sequential requests (Django's test client is not thread-safe)
         num_requests = 30
-        num_threads = 5
 
-        def make_request():
-            """Make a single API request"""
+        results = []
+        for _ in range(num_requests):
             start_time = time.perf_counter()
             response = self.client.get(f"/api/v1/assets/{asset_id}/")
             end_time = time.perf_counter()
-            return {
-                "status": response.status_code,
-                "latency": (end_time - start_time) * 1000,
-            }
-
-        # Execute concurrent requests
-        with ThreadPoolExecutor(max_workers=num_threads) as executor:
-            futures = [executor.submit(make_request) for _ in range(num_requests)]
-            results = [future.result() for future in as_completed(futures)]
+            results.append(
+                {
+                    "status": response.status_code,
+                    "latency": (end_time - start_time) * 1000,
+                }
+            )
 
         # Calculate metrics
         successful = [r for r in results if r["status"] == status.HTTP_200_OK]
         latencies = [r["latency"] for r in successful]
 
-        if latencies:
-            p50 = calculate_percentile(latencies, 50)
-            p95 = calculate_percentile(latencies, 95)
-            p99 = calculate_percentile(latencies, 99)
+        self.assertGreater(
+            len(latencies),
+            0,
+            "All requests failed under load — no latency data collected",
+        )
+        p50 = calculate_percentile(latencies, 50)
+        p95 = calculate_percentile(latencies, 95)
+        p99 = calculate_percentile(latencies, 99)
 
-            # Target: P95 ≤ 300ms under load
-            self.assertLess(
-                p95,
-                2000.0,  # Allow higher for test environment under load
-                f"P95 latency under load is {p95:.2f}ms (P50: {p50:.2f}ms, P99: {p99:.2f}ms), target: <300ms in production",
-            )
+        # Target: P95 ≤ 300ms in production; allow 1000ms under load in E2E
+        self.assertLess(
+            p95,
+            1000.0,
+            f"P95 latency under load is {p95:.2f}ms (P50: {p50:.2f}ms, P99: {p99:.2f}ms), target: <300ms in production",
+        )
 
     # ========== Large Dataset Performance Tests ==========
 
@@ -330,14 +380,18 @@ class APIPerformanceE2ETest(E2ETestBase):
                 latency_ms = (end_time - start_time) * 1000
                 latencies.append(latency_ms)
 
-        if latencies:
-            p95 = calculate_percentile(latencies, 95)
-            # Large datasets may take longer, but should still be reasonable
-            self.assertLess(
-                p95,
-                5000.0,
-                f"P95 latency with large dataset is {p95:.2f}ms, should be reasonable",
-            )
+        self.assertGreater(
+            len(latencies),
+            0,
+            "All requests failed with large dataset — no latency data collected",
+        )
+        p95 = calculate_percentile(latencies, 95)
+        # Large datasets take longer; allow 2000ms in E2E
+        self.assertLess(
+            p95,
+            2000.0,
+            f"P95 latency with large dataset is {p95:.2f}ms, should be <2000ms",
+        )
 
 
 class WorkflowPerformanceE2ETest(E2ETestBase):
@@ -353,9 +407,9 @@ class WorkflowPerformanceE2ETest(E2ETestBase):
         """Test job creation latency"""
         latencies = []
 
-        for i in range(20):
+        for _i in range(20):
             start_time = time.perf_counter()
-            job = Job.objects.create(
+            Job.objects.create(
                 tenant=self.tenant,
                 type=JobType.DQ_RUN,
                 status=JobStatus.PENDING,
@@ -366,14 +420,18 @@ class WorkflowPerformanceE2ETest(E2ETestBase):
             end_time = time.perf_counter()
             latencies.append((end_time - start_time) * 1000)  # Convert to ms
 
-        if latencies:
-            p95 = calculate_percentile(latencies, 95)
-            # Job creation should be fast (<100ms)
-            self.assertLess(
-                p95,
-                500.0,
-                f"Job creation P95 latency is {p95:.2f}ms, target: <100ms in production",
-            )
+        self.assertGreater(
+            len(latencies),
+            0,
+            "All job creations failed — no latency data collected",
+        )
+        p95 = calculate_percentile(latencies, 95)
+        # Target: <100ms in production; allow 300ms in E2E
+        self.assertLess(
+            p95,
+            300.0,
+            f"Job creation P95 latency is {p95:.2f}ms, target: <100ms in production",
+        )
 
     def test_job_status_update_latency(self):
         """Test job status update latency"""
@@ -394,21 +452,25 @@ class WorkflowPerformanceE2ETest(E2ETestBase):
             end_time = time.perf_counter()
             latencies.append((end_time - start_time) * 1000)
 
-        if latencies:
-            p95 = calculate_percentile(latencies, 95)
-            # Job status update should be fast (<50ms)
-            self.assertLess(
-                p95,
-                200.0,
-                f"Job status update P95 latency is {p95:.2f}ms, target: <50ms in production",
-            )
+        self.assertGreater(
+            len(latencies),
+            0,
+            "All job status updates failed — no latency data collected",
+        )
+        p95 = calculate_percentile(latencies, 95)
+        # Target: <50ms in production; allow 150ms in E2E
+        self.assertLess(
+            p95,
+            150.0,
+            f"Job status update P95 latency is {p95:.2f}ms, target: <50ms in production",
+        )
 
     def test_job_processing_throughput(self):
         """Test job processing throughput"""
         # Create multiple jobs
         num_jobs = 20
         jobs = []
-        for i in range(num_jobs):
+        for _i in range(num_jobs):
             job = Job.objects.create(
                 tenant=self.tenant,
                 type=JobType.DQ_RUN,
@@ -447,7 +509,7 @@ class WorkflowPerformanceE2ETest(E2ETestBase):
 
         # Create jobs sequentially but measure total time
         start_time = time.perf_counter()
-        for i in range(num_jobs):
+        for _i in range(num_jobs):
             job_start = time.perf_counter()
             job = Job.objects.create(
                 tenant=self.tenant,
@@ -471,22 +533,26 @@ class WorkflowPerformanceE2ETest(E2ETestBase):
         throughput = calculate_throughput(num_jobs, duration)
         latencies = [r["latency"] for r in jobs]
 
-        if latencies:
-            p95 = calculate_percentile(latencies, 95)
+        self.assertGreater(
+            len(latencies),
+            0,
+            "All workflow executions failed — no latency data collected",
+        )
+        p95 = calculate_percentile(latencies, 95)
 
-            # Verify throughput
-            self.assertGreater(
-                throughput,
-                0.1,
-                f"Workflow execution throughput is {throughput:.2f} jobs/sec under load",
-            )
+        # Verify throughput: target >5 jobs/sec in E2E
+        self.assertGreater(
+            throughput,
+            1.0,
+            f"Workflow execution throughput is {throughput:.2f} jobs/sec under load",
+        )
 
-            # Verify latency
-            self.assertLess(
-                p95,
-                2000.0,
-                f"Workflow execution P95 latency is {p95:.2f}ms",
-            )
+        # Verify latency
+        self.assertLess(
+            p95,
+            2000.0,
+            f"Workflow execution P95 latency is {p95:.2f}ms",
+        )
 
 
 class EventBusPerformanceE2ETest(E2ETestBase):
@@ -504,36 +570,53 @@ class EventBusPerformanceE2ETest(E2ETestBase):
 
         event_bus = get_event_bus()
 
+        # Probe: skip if event bus is not configured
+        try:
+            _probe = event_bus.publish(
+                event_type="asset.created",
+                data={"asset_id": str(uuid.uuid4()), "probe": True},
+                tenant_id=str(self.tenant.id),
+            )
+            if not _probe:  # noqa: skip-in-body — runtime service dependency
+                pytest.skip("Event bus not configured — publish returned None")
+        except (ConnectionError, ConnectionRefusedError, TimeoutError, OSError, RuntimeError):
+            pytest.skip("Event bus not available — publish probe failed")
+
         latencies = []
         for i in range(20):
             event_data = {
-                "test_id": str(uuid.uuid4()),
+                "asset_id": str(uuid.uuid4()),
                 "timestamp": timezone.now().isoformat(),
-                "data": {"index": i},
+                "name": f"perf-test-{i}",
             }
 
             start_time = time.perf_counter()
             try:
                 event_id = event_bus.publish(
-                    event_type="test.performance",
-                    event_data=event_data,
+                    event_type="asset.updated",
+                    data=event_data,
                     tenant_id=str(self.tenant.id),
                 )
                 end_time = time.perf_counter()
                 if event_id:
                     latencies.append((end_time - start_time) * 1000)
-            except Exception:
-                # Event bus might not be fully configured in test environment
+            except (ConnectionError, ConnectionRefusedError, TimeoutError, OSError, RuntimeError):
+                # Individual event publish may fail under load; continue collecting
+                # successful latencies for performance measurement
                 pass
 
-        if latencies:
-            p95 = calculate_percentile(latencies, 95)
-            # Event publishing should be fast (<100ms)
-            self.assertLess(
-                p95,
-                1000.0,
-                f"Event publishing P95 latency is {p95:.2f}ms, target: <100ms in production",
-            )
+        self.assertGreater(
+            len(latencies),
+            0,
+            "All event publishes failed — no latency data collected",
+        )
+        p95 = calculate_percentile(latencies, 95)
+        # Target: <100ms in production; allow 500ms in E2E
+        self.assertLess(
+            p95,
+            500.0,
+            f"Event publishing P95 latency is {p95:.2f}ms, target: <100ms in production",
+        )
 
     def test_event_publishing_throughput(self):
         """Test event publishing throughput"""
@@ -541,40 +624,57 @@ class EventBusPerformanceE2ETest(E2ETestBase):
 
         event_bus = get_event_bus()
 
+        # Probe: skip if event bus is not configured
+        try:
+            _probe = event_bus.publish(
+                event_type="asset.created",
+                data={"asset_id": str(uuid.uuid4()), "probe": True},
+                tenant_id=str(self.tenant.id),
+            )
+            if not _probe:  # noqa: skip-in-body — runtime service dependency
+                pytest.skip("Event bus not configured — publish returned None")
+        except (ConnectionError, ConnectionRefusedError, TimeoutError, OSError, RuntimeError):
+            pytest.skip("Event bus not available — publish probe failed")
+
         num_events = 50
         start_time = time.perf_counter()
 
         published_count = 0
         for i in range(num_events):
             event_data = {
-                "test_id": str(uuid.uuid4()),
+                "asset_id": str(uuid.uuid4()),
                 "timestamp": timezone.now().isoformat(),
-                "data": {"index": i},
+                "name": f"perf-test-{i}",
             }
 
             try:
                 event_id = event_bus.publish(
-                    event_type="test.performance.throughput",
-                    event_data=event_data,
+                    event_type="asset.updated",
+                    data=event_data,
                     tenant_id=str(self.tenant.id),
                 )
                 if event_id:
                     published_count += 1
-            except Exception:
-                # Event bus might not be fully configured
+            except (ConnectionError, ConnectionRefusedError, TimeoutError, OSError, RuntimeError):
+                # Event bus may not be fully configured in test environment
                 pass
 
         end_time = time.perf_counter()
         duration = end_time - start_time
         throughput = calculate_throughput(published_count, duration)
 
-        # Event publishing should have good throughput
-        if published_count > 0:
-            self.assertGreater(
-                throughput,
-                0.1,
-                f"Event publishing throughput is {throughput:.2f} events/sec",
-            )
+        # At least some events must publish successfully
+        self.assertGreater(
+            published_count,
+            0,
+            "No events published successfully",
+        )
+        # Target: >10 events/sec in E2E
+        self.assertGreater(
+            throughput,
+            5.0,
+            f"Event publishing throughput is {throughput:.2f} events/sec",
+        )
 
     def test_event_publishing_under_load(self):
         """Test event publishing under concurrent load"""
@@ -582,22 +682,34 @@ class EventBusPerformanceE2ETest(E2ETestBase):
 
         event_bus = get_event_bus()
 
+        # Probe: skip if event bus is not configured
+        try:
+            _probe = event_bus.publish(
+                event_type="asset.created",
+                data={"asset_id": str(uuid.uuid4()), "probe": True},
+                tenant_id=str(self.tenant.id),
+            )
+            if not _probe:  # noqa: skip-in-body — runtime service dependency
+                pytest.skip("Event bus not configured — publish returned None")
+        except (ConnectionError, ConnectionRefusedError, TimeoutError, OSError, RuntimeError):
+            pytest.skip("Event bus not available — publish probe failed")
+
         num_events = 30
         num_threads = 5
 
         def publish_event(index):
             """Publish a single event"""
             event_data = {
-                "test_id": str(uuid.uuid4()),
+                "asset_id": str(uuid.uuid4()),
                 "timestamp": timezone.now().isoformat(),
-                "data": {"index": index},
+                "name": f"perf-load-{index}",
             }
 
             start_time = time.perf_counter()
             try:
                 event_id = event_bus.publish(
-                    event_type="test.performance.load",
-                    event_data=event_data,
+                    event_type="asset.updated",
+                    data=event_data,
                     tenant_id=str(self.tenant.id),
                 )
                 end_time = time.perf_counter()
@@ -605,7 +717,7 @@ class EventBusPerformanceE2ETest(E2ETestBase):
                     "success": event_id is not None,
                     "latency": (end_time - start_time) * 1000,
                 }
-            except Exception:
+            except (ConnectionError, TimeoutError, RuntimeError):
                 return {"success": False, "latency": 0}
 
         # Execute concurrent event publishing
@@ -621,23 +733,26 @@ class EventBusPerformanceE2ETest(E2ETestBase):
         throughput = calculate_throughput(len(successful), duration)
         latencies = [r["latency"] for r in successful if r["latency"] > 0]
 
-        if latencies:
-            p95 = calculate_percentile(latencies, 95)
+        self.assertGreater(
+            len(latencies),
+            0,
+            "All events failed under load — no latency data collected",
+        )
+        p95 = calculate_percentile(latencies, 95)
 
-            # Verify throughput under load
-            if len(successful) > 0:
-                self.assertGreater(
-                    throughput,
-                    0.1,
-                    f"Event publishing throughput under load is {throughput:.2f} events/sec",
-                )
+        # Verify throughput under load: target >5 events/sec in E2E
+        self.assertGreater(
+            throughput,
+            1.0,
+            f"Event publishing throughput under load is {throughput:.2f} events/sec",
+        )
 
-            # Verify latency under load
-            self.assertLess(
-                p95,
-                2000.0,
-                f"Event publishing P95 latency under load is {p95:.2f}ms",
-            )
+        # Verify latency under load (generous threshold for Docker test environment)
+        self.assertLess(
+            p95,
+            5000.0,
+            f"Event publishing P95 latency under load is {p95:.2f}ms",
+        )
 
     def test_event_consumption_metrics(self):
         """Test event consumption metrics availability"""

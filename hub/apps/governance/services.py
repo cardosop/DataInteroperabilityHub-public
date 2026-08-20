@@ -6,9 +6,12 @@ Extracts governance logic from access_requests.py and views.
 All create/update/approve paths call GovernanceBusinessRules before mutation.
 """
 
-from typing import Any, Dict, List, Optional
+import contextlib
+import logging
+from datetime import timedelta
+from typing import Any
 
-from django.db import transaction
+from django.db import models, transaction
 from django.utils import timezone
 
 from hub.apps.audit.utils import create_audit_event
@@ -25,6 +28,8 @@ from hub.apps.orchestration.workflows.access_request import (
     AccessRequestWorkflow as WorkflowAccessRequestWorkflow,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class GovernanceService(BaseService, AccessEventPublisher):
     """
@@ -38,7 +43,7 @@ class GovernanceService(BaseService, AccessEventPublisher):
 
     service_name = "governance_service"
 
-    def __init__(self, tenant_id: Optional[str] = None, user_id: Optional[str] = None):
+    def __init__(self, tenant_id: str | None = None, user_id: str | None = None):
         """
         Initialize GovernanceService.
 
@@ -56,12 +61,12 @@ class GovernanceService(BaseService, AccessEventPublisher):
         self,
         tenant_id: str,
         requested_by_id: str,
-        asset_id: Optional[str] = None,
-        dataset_id: Optional[str] = None,
-        file_id: Optional[str] = None,
-        reason: Optional[str] = None,
+        asset_id: str | None = None,
+        dataset_id: str | None = None,
+        file_id: str | None = None,
+        reason: str | None = None,
         requested_access_type: str = "READ",
-        expires_at: Optional[str] = None,
+        expires_at: str | None = None,
     ) -> AccessRequest:
         """
         Create an access request using workflow orchestration.
@@ -101,14 +106,24 @@ class GovernanceService(BaseService, AccessEventPublisher):
         self,
         tenant_id: str,
         requested_by_id: str,
-        asset_id: Optional[str] = None,
-        dataset_id: Optional[str] = None,
-        file_id: Optional[str] = None,
-        reason: Optional[str] = None,
+        asset_id: str | None = None,
+        dataset_id: str | None = None,
+        file_id: str | None = None,
+        reason: str | None = None,
         requested_access_type: str = "READ",
-        expires_at: Optional[str] = None,
+        expires_at: str | None = None,
     ) -> AccessRequest:
         """Internal implementation of access request creation."""
+        # Plan limit enforcement (monthly)
+        from hub.apps.tenants.services import PlanLimitService
+
+        plan_limit_service = PlanLimitService(tenant_id=tenant_id)
+        plan_limit_service.check_limit(
+            tenant_id=tenant_id,
+            limit_key="max_access_requests_per_month",
+            delta=1,
+        )
+
         from hub.apps.assets.models import Asset
         from hub.apps.datasets.models import Dataset
         from hub.apps.files.models import File
@@ -208,7 +223,8 @@ class GovernanceService(BaseService, AccessEventPublisher):
         access_request_id: str,
         tenant_id: str,
         approver_id: str,
-        comments: Optional[str] = None,
+        comments: str | None = None,
+        force_approve: bool = False,
     ) -> AccessRequest:
         """
         Approve an access request.
@@ -218,6 +234,8 @@ class GovernanceService(BaseService, AccessEventPublisher):
             tenant_id: Tenant ID
             approver_id: User ID approving the request
             comments: Optional approval comments
+            force_approve: If True, bypass the compliance gate
+                (PLATFORM_ADMIN only — caller must enforce this).
 
         Returns:
             Updated AccessRequest instance
@@ -225,47 +243,423 @@ class GovernanceService(BaseService, AccessEventPublisher):
         Raises:
             NotFoundError: If access request not found
             ValidationError: If GovernanceBusinessRules reject approval
+                or compliance gate blocks
         """
-        access_request = self.get_resource_or_raise(
-            AccessRequest, access_request_id, tenant_id=tenant_id
-        )
-
+        from hub.apps.governance.models import AccessRequestComment
         from hub.apps.tenants.models import Tenant
         from hub.apps.users.models import User
 
-        approver_user = User.objects.get(id=approver_id)
-        tenant = Tenant.objects.get(id=tenant_id)
-
-        # Validate approval via GovernanceBusinessRules before mutation
-        rules = GovernanceBusinessRules(
-            tenant_id=tenant_id,
-            user_id=approver_id,
-        )
-        result = rules.validate(
-            access_request=access_request,
-            tenant=tenant,
-            approver=approver_user,
-            validation_type="approval",
-        )
-        if not result.is_valid:
+        try:
+            approver_user = User.objects.get(id=approver_id)
+        except User.DoesNotExist:
             raise ValidationError(
-                "; ".join(result.errors),
-                code="BUSINESS_RULES_VALIDATION",
-                details=result.details,
+                f"Approver with id {approver_id} not found.",
+                code="USER_NOT_FOUND",
+                details={"approver_id": approver_id},
+            )
+        tenant_obj = Tenant.objects.get(id=tenant_id)
+
+        # Phase 220.5: wrap the entire approve → entitlement → fulfill chain
+        # in a single transaction with row-level locking.
+        with transaction.atomic():
+            # Lock the access request row to prevent double-approve.
+            try:
+                access_request = AccessRequest.objects.select_for_update().get(
+                    id=access_request_id, tenant_id=tenant_id
+                )
+            except AccessRequest.DoesNotExist:
+                raise NotFoundError(
+                    f"AccessRequest with id {access_request_id} not found",
+                    details={
+                        "resource_type": "AccessRequest",
+                        "resource_id": access_request_id,
+                    },
+                )
+
+            # Validate approval via GovernanceBusinessRules before mutation
+            rules = GovernanceBusinessRules(
+                tenant_id=tenant_id,
+                user_id=approver_id,
+            )
+            result = rules.validate(
+                access_request=access_request,
+                tenant=tenant_obj,
+                approver=approver_user,
+                validation_type="approval",
+            )
+            if not result.is_valid:
+                raise ValidationError(
+                    "; ".join(result.errors),
+                    code="BUSINESS_RULES_VALIDATION",
+                    details=result.details,
+                )
+
+            # Phase 272.2 — compliance gate on approval.
+            # When enabled, the latest ComplianceRun for the resource must
+            # exist and have allowed_to_store=True. PLATFORM_ADMIN can
+            # override via force_approve.
+            if getattr(tenant_obj, "access_request_compliance_gate_enabled", False):
+                self._check_compliance_gate(
+                    access_request=access_request,
+                    tenant=tenant_obj,
+                    approver=approver_user,
+                    force_approve=force_approve,
+                )
+
+            # Phase 272.3 — ABAC evaluation on approval.
+            # After compliance gate, evaluate ABAC policies for the
+            # approver+resource+action. DENY policy blocks approval;
+            # PERMIT or no-matching-policy proceeds.
+            self._evaluate_abac_for_approval(
+                access_request=access_request,
+                tenant=tenant_obj,
+                approver=approver_user,
             )
 
-        # Update access request
-        access_request.status = AccessRequestStatus.APPROVED
-        access_request.approved_by = approver_user
-        access_request.approved_at = timezone.now()
-        # Note: approval_comments field doesn't exist in AccessRequest model
-        # Comments would need to be stored in metadata_json if needed
-        access_request.save()
+            # Phase 272.1 — persist comment when provided.
+            if comments and comments.strip():
+                AccessRequestComment.objects.create(
+                    tenant=tenant_obj,
+                    access_request=access_request,
+                    author=approver_user,
+                    body=comments.strip(),
+                )
+
+            # Phase 272.4 — multi-step approval state machine.
+            is_final_step = self._advance_approval_workflow(
+                access_request=access_request,
+                tenant=tenant_obj,
+                approver=approver_user,
+            )
+
+            # Update access request.
+            access_request.approved_by = approver_user
+            access_request.approved_at = timezone.now()
+            if is_final_step:
+                access_request.status = AccessRequestStatus.APPROVED
+                if not access_request.expires_at:
+                    access_request.expires_at = timezone.now() + timedelta(days=90)
+            else:
+                access_request.status = AccessRequestStatus.PENDING_NEXT_APPROVER
+            access_request.save()
+
+            # Cascade to marketplace only on final step.
+            # Phase 313 paid-ward FK — the link resolves through the hook.
+            from hub.apps.core.commercial_hooks import get_access_request_order
+
+            order = get_access_request_order(access_request)
+            if is_final_step and order is not None:
+                # Marketplace final-step cascade (REQUESTED-status check,
+                # approve, entitlement creation, fulfill) — paid-provider
+                # hook; a no-op in core-only mode.
+                from hub.apps.core.commercial_hooks import finalize_order_approval
+
+                finalize_order_approval(order=order, approved_by_user=approver_user)
+
+        # Phase 223.1 — in-app inbox notification for the requester.
+        # Runs after the atomic block so a notification write failure
+        # can never roll back the approval.
+        try:
+            from hub.apps.notifications.utils import create_user_notification
+
+            create_user_notification(
+                user=access_request.requested_by,
+                tenant=tenant_obj,
+                title="Access request approved",
+                message=(
+                    f"Your access request for "
+                    f"{access_request.asset_id or access_request.dataset_id or access_request.file_id} "
+                    f"was approved."
+                ),
+                notification_type="SUCCESS",
+                category="GOVERNANCE",
+                resource_type="ACCESS_REQUEST",
+                resource_id=access_request.id,
+            )
+        except Exception:
+            logger.exception("Failed to deliver approval notification")
 
         return access_request
 
+    @staticmethod
+    def _evaluate_abac_for_approval(*, access_request, tenant, approver):
+        """Phase 272.3 — evaluate ABAC before approving.
+
+        Calls ABACEngine.evaluate_access() with the approver as
+        subject and the resource as the target. DENY → 403.
+        PERMIT or no policy → proceeds.
+        """
+        from hub.apps.audit.event_types import ABAC_DECISION_RECORDED
+        from hub.apps.audit.utils import create_audit_event
+        from hub.apps.governance.abac import ABACEngine
+        from hub.apps.governance.metrics import governance_abac_decisions_total
+
+        resource_type = None
+        resource_id = None
+        if access_request.asset_id:
+            resource_type = "ASSET"
+            resource_id = str(access_request.asset_id)
+        elif access_request.dataset_id:
+            resource_type = "DATASET"
+            resource_id = str(access_request.dataset_id)
+        elif access_request.file_id:
+            resource_type = "FILE"
+            resource_id = str(access_request.file_id)
+
+        if not resource_type:
+            return
+
+        result = ABACEngine.evaluate_access(
+            user_id=str(approver.id),
+            tenant_id=str(tenant.id),
+            resource_type=resource_type,
+            resource_id=resource_id,
+            access_type="approve_access_request",
+        )
+
+        with contextlib.suppress(Exception):
+            governance_abac_decisions_total.labels(
+                decision="PERMIT" if result.allowed else "DENY",
+                policy_id=str(result.policy.id) if result.policy else "none",
+            ).inc()
+
+        create_audit_event(
+            resource_type="ACCESS_REQUEST",
+            action=ABAC_DECISION_RECORDED,
+            actor_user=approver,
+            tenant=tenant,
+            resource_id=str(access_request.id),
+            result="SUCCESS" if result.allowed else "DENIED",
+            details={
+                "decision": "PERMIT" if result.allowed else "DENY",
+                "policy_id": str(result.policy.id) if result.policy else None,
+                "access_request_id": str(access_request.id),
+            },
+        )
+
+        if not result.allowed:
+            raise ValidationError(
+                "ABAC policy denied approval.",
+                code="ABAC_POLICY_DENIED",
+                details={
+                    "policy_id": str(result.policy.id) if result.policy else None,
+                    "access_request_id": str(access_request.id),
+                },
+                http_status=403,
+            )
+
+    @staticmethod
+    def _advance_approval_workflow(*, access_request, tenant, approver):
+        """Phase 272.4 — advance the multi-step approval workflow.
+
+        Returns True if this is the final approval step (entitlement
+        should be created). Returns False if more steps remain.
+
+        On the first approval (null/empty approval_workflow), looks up
+        the AccessPolicy for the resource and snapshots its
+        ``required_approval_chain``. If no chain is found, the request
+        is treated as single-step (always final).
+
+        Emits ACCESS_REQUEST_STEP_TRANSITIONED audit events.
+        """
+        from hub.apps.audit.event_types import ACCESS_REQUEST_STEP_TRANSITIONED
+        from hub.apps.audit.utils import create_audit_event
+        from hub.apps.governance.models import AccessPolicy
+
+        workflow = access_request.approval_workflow or []
+
+        # First approval — snapshot chain from policy if available.
+        if not workflow:
+            resource_q = models.Q()
+            if access_request.asset_id:
+                resource_q |= models.Q(asset_id=access_request.asset_id)
+            if access_request.dataset_id:
+                resource_q |= models.Q(dataset_id=access_request.dataset_id)
+            if access_request.file_id:
+                resource_q |= models.Q(file_id=access_request.file_id)
+
+            # Prefer the ALLOW policy that defines an approval chain.
+            # A DENY→ALLOW change leaves a policy with priority 0 but
+            # no chain — that policy should NOT control the workflow.
+            policy = (
+                AccessPolicy.objects.filter(
+                    tenant=tenant, enabled=True, effect="ALLOW"
+                )
+                .filter(resource_q if resource_q else models.Q())
+                .exclude(
+                    models.Q(required_approval_chain=[])
+                    | models.Q(required_approval_chain__isnull=True)
+                )
+                .order_by("priority")
+                .first()
+            )
+            # Fallback: any ALLOW policy (even without a chain) so the
+            # approval can still complete as single-step.
+            if policy is None:
+                policy = (
+                    AccessPolicy.objects.filter(
+                        tenant=tenant, enabled=True, effect="ALLOW"
+                    )
+                    .filter(resource_q if resource_q else models.Q())
+                    .order_by("priority")
+                    .first()
+                )
+
+            chain = getattr(policy, "required_approval_chain", None) if policy else None
+            if chain and isinstance(chain, list) and len(chain) > 0:
+                workflow = chain
+                access_request.approval_workflow = list(chain)
+                access_request.current_approval_step = 0
+            else:
+                # Single-step — no chain to snapshot.
+                access_request.approval_workflow = []
+                access_request.current_approval_step = 0
+                return True  # final step
+
+        current_step = access_request.current_approval_step
+        total_steps = len(workflow)
+
+        from_step = current_step
+        if current_step >= total_steps - 1:
+            # Final step — all done.
+            to_step = total_steps
+            access_request.current_approval_step = total_steps
+            is_final = True
+        else:
+            # Intermediate step — advance.
+            access_request.current_approval_step = current_step + 1
+            to_step = access_request.current_approval_step
+            is_final = False
+
+        create_audit_event(
+            resource_type="ACCESS_REQUEST",
+            action=ACCESS_REQUEST_STEP_TRANSITIONED,
+            actor_user=approver,
+            tenant=tenant,
+            resource_id=str(access_request.id),
+            result="SUCCESS",
+            details={
+                "from_step": from_step,
+                "to_step": to_step,
+                "approver_id": str(approver.id),
+                "policy_id": None,
+            },
+        )
+
+        return is_final
+
+    @staticmethod
+    def _check_compliance_gate(*, access_request, tenant, approver, force_approve=False):
+        """Phase 272.2 — enforce compliance gate on approval.
+
+        Queries the latest ComplianceRun for the access request's
+        resource. Blocks approval when:
+        - No ComplianceRun exists → 422 ``compliance_run_required``
+        - allowed_to_store is False → 422 ``compliance_not_allowed_to_store``
+
+        PLATFORM_ADMIN can bypass with ``force_approve=True``, which
+        emits ACCESS_REQUEST_COMPLIANCE_GATE_OVERRIDDEN instead of
+        ACCESS_REQUEST_BLOCKED_COMPLIANCE.
+        """
+        from hub.apps.audit.event_types import (
+            ACCESS_REQUEST_BLOCKED_COMPLIANCE,
+            ACCESS_REQUEST_COMPLIANCE_GATE_OVERRIDDEN,
+        )
+        from hub.apps.audit.utils import create_audit_event
+        from hub.apps.compliance.models import ComplianceRun
+
+        # Resolve which resource to check.
+        resource_id = access_request.asset_id or access_request.dataset_id or access_request.file_id
+        if not resource_id:
+            # No resource linked — nothing to compliance-check.
+            return
+
+        latest_run = (
+            ComplianceRun.objects.filter(
+                tenant=tenant,
+                status__in=("SUCCEEDED", "PASS"),
+            )
+            .filter(
+                models.Q(asset_id=resource_id)
+                | models.Q(dataset_id=resource_id)
+                | models.Q(file_id=resource_id)
+            )
+            .order_by("-completed_at")
+            .first()
+        )
+
+        if force_approve:
+            create_audit_event(
+                resource_type="ACCESS_REQUEST",
+                action=ACCESS_REQUEST_COMPLIANCE_GATE_OVERRIDDEN,
+                actor_user=approver,
+                tenant=tenant,
+                resource_id=str(access_request.id),
+                result="SUCCESS",
+                details={
+                    "access_request_id": str(access_request.id),
+                    "compliance_run_id": str(latest_run.id) if latest_run else None,
+                },
+            )
+            return
+
+        if latest_run is None:
+            create_audit_event(
+                resource_type="ACCESS_REQUEST",
+                action=ACCESS_REQUEST_BLOCKED_COMPLIANCE,
+                actor_user=approver,
+                tenant=tenant,
+                resource_id=str(access_request.id),
+                result="BLOCKED",
+                details={
+                    "reason": "compliance_run_required",
+                    "access_request_id": str(access_request.id),
+                },
+            )
+            from hub.apps.governance.metrics import record_compliance_blocked
+
+            record_compliance_blocked(str(tenant.id), "compliance_run_required")
+            raise ValidationError(
+                "A compliance scan is required before this access request can be approved.",
+                code="COMPLIANCE_RUN_REQUIRED",
+                details={"resource_id": str(resource_id)},
+                http_status=422,
+            )
+
+        if latest_run.allowed_to_store is False:
+            create_audit_event(
+                resource_type="ACCESS_REQUEST",
+                action=ACCESS_REQUEST_BLOCKED_COMPLIANCE,
+                actor_user=approver,
+                tenant=tenant,
+                resource_id=str(access_request.id),
+                result="BLOCKED",
+                details={
+                    "reason": "compliance_not_allowed_to_store",
+                    "access_request_id": str(access_request.id),
+                    "compliance_run_id": str(latest_run.id),
+                },
+            )
+            from hub.apps.governance.metrics import record_compliance_blocked
+
+            record_compliance_blocked(str(tenant.id), "compliance_not_allowed_to_store")
+            raise ValidationError(
+                "The latest compliance scan determined this data is not allowed to be stored.",
+                code="COMPLIANCE_NOT_ALLOWED_TO_STORE",
+                details={
+                    "resource_id": str(resource_id),
+                    "compliance_run_id": str(latest_run.id),
+                },
+                http_status=422,
+            )
+
     def reject_access_request(
-        self, access_request_id: str, tenant_id: str, approver_id: str, reason: str
+        self,
+        access_request_id: str,
+        tenant_id: str,
+        approver_id: str,
+        reason: str,
+        comments: str | None = None,
     ) -> AccessRequest:
         """
         Reject an access request.
@@ -275,6 +669,7 @@ class GovernanceService(BaseService, AccessEventPublisher):
             tenant_id: Tenant ID
             approver_id: User ID rejecting the request
             reason: Rejection reason
+            comments: Optional rejection comments
 
         Returns:
             Updated AccessRequest instance
@@ -287,10 +682,18 @@ class GovernanceService(BaseService, AccessEventPublisher):
             AccessRequest, access_request_id, tenant_id=tenant_id
         )
 
+        from hub.apps.governance.models import AccessRequestComment
         from hub.apps.tenants.models import Tenant
         from hub.apps.users.models import User
 
-        rejector_user = User.objects.get(id=approver_id)
+        try:
+            rejector_user = User.objects.get(id=approver_id)
+        except User.DoesNotExist:
+            raise ValidationError(
+                f"Rejector with id {approver_id} not found.",
+                code="USER_NOT_FOUND",
+                details={"approver_id": approver_id},
+            )
         tenant = Tenant.objects.get(id=tenant_id)
 
         # Validate approval path (same as approve: must be pending, rejector authorized)
@@ -311,6 +714,15 @@ class GovernanceService(BaseService, AccessEventPublisher):
                 details=result.details,
             )
 
+        # Phase 272.1 — persist comment when provided.
+        if comments and comments.strip():
+            AccessRequestComment.objects.create(
+                tenant=tenant,
+                access_request=access_request,
+                author=rejector_user,
+                body=comments.strip(),
+            )
+
         # Update access request
         access_request.status = AccessRequestStatus.REJECTED
         access_request.rejected_by = rejector_user
@@ -318,10 +730,138 @@ class GovernanceService(BaseService, AccessEventPublisher):
         access_request.rejection_reason = reason
         access_request.save()
 
+        # Cascade to marketplace: reject the linked order.
+        # Phase 313 paid-ward FK — the link resolves through the commercial
+        # hook (marketplace registers the reverse lookup); None in core-only.
+        from hub.apps.core.commercial_hooks import get_access_request_order
+
+        order = get_access_request_order(access_request)
+        if order:
+            # Marketplace rejection cascade (REQUESTED-status check +
+            # order.reject) — paid-provider hook; no-op in core-only mode.
+            from hub.apps.core.commercial_hooks import finalize_order_rejection
+
+            finalize_order_rejection(
+                order=order,
+                rejected_by_user=rejector_user,
+                reason=reason,
+            )
+
+        # Phase 223.1 — inbox notification for the requester.
+        try:
+            from hub.apps.notifications.utils import create_user_notification
+
+            create_user_notification(
+                user=access_request.requested_by,
+                tenant=tenant,
+                title="Access request rejected",
+                message=reason or "Your access request was rejected.",
+                notification_type="WARNING",
+                category="GOVERNANCE",
+                resource_type="ACCESS_REQUEST",
+                resource_id=access_request.id,
+            )
+        except Exception:
+            logger.exception("Failed to deliver rejection notification")
+
+        return access_request
+
+    def revoke_access_request(
+        self,
+        access_request_id: str,
+        tenant_id: str,
+        revoker_id: str,
+        reason: str,
+    ) -> AccessRequest:
+        """
+        Phase 272.6 — revoke an approved access request.
+
+        Moves the revoke logic from the view into the service layer
+        so entitlement revocation and notifications are co-located.
+
+        Args:
+            access_request_id: Access request ID
+            tenant_id: Tenant ID
+            revoker_id: User ID performing the revocation
+            reason: Revocation reason (required)
+
+        Returns:
+            Updated AccessRequest instance
+
+        Raises:
+            ValidationError: If reason is empty or status is not APPROVED
+        """
+        from hub.apps.users.models import User
+
+        if not reason or not reason.strip():
+            raise ValidationError(
+                "revocation_reason is required.",
+                code="REVOCATION_REASON_REQUIRED",
+            )
+
+        access_request = self.get_resource_or_raise(
+            AccessRequest,
+            access_request_id,
+            tenant_id=tenant_id,
+        )
+
+        if access_request.status != AccessRequestStatus.APPROVED:
+            raise ValidationError(
+                f"Only approved requests can be revoked (status: {access_request.status})",
+                code="BUSINESS_RULES_VALIDATION",
+                details={"status": access_request.status},
+            )
+
+        try:
+            User.objects.get(id=revoker_id)
+        except User.DoesNotExist:
+            raise ValidationError(
+                f"Revoker with id {revoker_id} not found.",
+                code="USER_NOT_FOUND",
+                details={"revoker_id": revoker_id},
+            )
+
+        access_request.status = AccessRequestStatus.REVOKED
+        access_request.revocation_reason = reason.strip()
+        access_request.save(update_fields=["status", "revocation_reason", "updated_at"])
+
+        # Cascade to marketplace entitlement.
+        # Phase 313 paid-ward FK — link resolves through the commercial hook.
+        from hub.apps.core.commercial_hooks import get_access_request_order
+
+        order = get_access_request_order(access_request)
+        if order:
+            # Marketplace entitlement revocation — paid-provider hook
+            # (registered by marketplace's AppConfig.ready()); no-op in
+            # core-only mode.
+            from hub.apps.core.commercial_hooks import revoke_order_entitlement
+
+            revoke_order_entitlement(
+                order,
+                reason=f"Governance access revoked: {reason.strip()}",
+            )
+
+        # Notify requester.
+        try:
+            from hub.apps.notifications.utils import create_user_notification
+
+            create_user_notification(
+                user=access_request.requested_by,
+                tenant=access_request.tenant,
+                title="Access request revoked",
+                message=reason.strip(),
+                notification_type="WARNING",
+                category="GOVERNANCE",
+                resource_type="ACCESS_REQUEST",
+                resource_id=access_request.id,
+            )
+        except Exception:
+            logger.exception("Failed to deliver revocation notification")
+
         return access_request
 
     def get_access_request(
-        self, access_request_id: str, tenant_id: Optional[str] = None
+        self, access_request_id: str, tenant_id: str | None = None
     ) -> AccessRequest:
         """
         Get access request by ID.
@@ -342,11 +882,11 @@ class GovernanceService(BaseService, AccessEventPublisher):
 
     def list_access_requests(
         self,
-        tenant_id: Optional[str] = None,
-        status: Optional[str] = None,
-        requested_by_id: Optional[str] = None,
-        asset_id: Optional[str] = None,
-    ) -> List[AccessRequest]:
+        tenant_id: str | None = None,
+        status: str | None = None,
+        requested_by_id: str | None = None,
+        asset_id: str | None = None,
+    ) -> list[AccessRequest]:
         """
         List access requests with filters.
 
@@ -411,8 +951,8 @@ class GovernanceService(BaseService, AccessEventPublisher):
             )
 
     def validate_resource_quota_allocation(
-        self, tenant_id: str, requested_quota: Dict[str, Any]
-    ) -> Dict[str, Any]:
+        self, tenant_id: str, requested_quota: dict[str, Any]
+    ) -> dict[str, Any]:
         """
         Validate resource quota allocation via GovernanceService.
 
@@ -453,7 +993,7 @@ class GovernanceService(BaseService, AccessEventPublisher):
         # Return validated quota (may be adjusted in future)
         return requested_quota.copy()
 
-    def check_tenant_resource_limits(self, tenant_id: str, requested_quota: Dict[str, Any]) -> None:
+    def check_tenant_resource_limits(self, tenant_id: str, requested_quota: dict[str, Any]) -> None:
         """
         Enforce tenant-level resource limits.
 
@@ -516,18 +1056,19 @@ class GovernanceService(BaseService, AccessEventPublisher):
         user_id: str,
         name: str,
         policy_type: str,
-        asset_id: Optional[str] = None,
-        dataset_id: Optional[str] = None,
-        file_id: Optional[str] = None,
-        description: Optional[str] = None,
-        retention_period_days: Optional[int] = None,
-        event_trigger: Optional[str] = None,
+        asset_id: str | None = None,
+        dataset_id: str | None = None,
+        file_id: str | None = None,
+        description: str | None = None,
+        retention_period_days: int | None = None,
+        event_trigger: str | None = None,
         action: str = "SOFT_DELETE",
         grace_period_days: int = 30,
         legal_hold: bool = False,
-        legal_hold_reason: Optional[str] = None,
-        legal_hold_expires_at: Optional[Any] = None,
+        legal_hold_reason: str | None = None,
+        legal_hold_expires_at: Any | None = None,
         enabled: bool = True,
+        regulation_keys: list[str] | None = None,
     ) -> RetentionPolicy:
         """
         Create a retention policy.
@@ -552,6 +1093,7 @@ class GovernanceService(BaseService, AccessEventPublisher):
             legal_hold_reason: Reason for legal hold
             legal_hold_expires_at: When legal hold expires
             enabled: Whether policy is enabled
+            regulation_keys: Optional regime identifiers (uppercase strings) for automatic horizons
 
         Returns:
             Created RetentionPolicy instance
@@ -613,18 +1155,35 @@ class GovernanceService(BaseService, AccessEventPublisher):
                 )
 
         # Validate policy_type-specific requirements
+        rk_norm: list[str] = list(regulation_keys) if regulation_keys is not None else []
+        if policy_type != RetentionPolicyType.TIME_BASED.value:
+            rk_norm = []
+        resolved_retention_days = retention_period_days
         if policy_type == RetentionPolicyType.TIME_BASED.value:
-            if not retention_period_days:
+            if rk_norm:
+                from hub.apps.regulation_policies.registry import (
+                    data_retention_period_days_for_regime_keys,
+                )
+
+                derived = data_retention_period_days_for_regime_keys(rk_norm)
+                if derived <= 0:
+                    raise ValidationError(
+                        "regulation_keys could not be mapped to retention_period_days > 0",
+                        code="VALIDATION_ERROR",
+                        details={"regulation_keys": rk_norm},
+                    )
+                resolved_retention_days = derived
+            elif not resolved_retention_days:
                 raise ValidationError(
-                    "retention_period_days is required for time-based policies",
+                    "retention_period_days is required unless regulation_keys is supplied",
                     code="VALIDATION_ERROR",
                     details={"policy_type": policy_type},
                 )
-            if retention_period_days is not None and retention_period_days < 0:
+            if resolved_retention_days is not None and resolved_retention_days < 0:
                 raise ValidationError(
                     "retention_period_days must be >= 0",
                     code="VALIDATION_ERROR",
-                    details={"retention_period_days": retention_period_days},
+                    details={"retention_period_days": resolved_retention_days},
                 )
         if grace_period_days is not None and grace_period_days < 0:
             raise ValidationError(
@@ -632,13 +1191,12 @@ class GovernanceService(BaseService, AccessEventPublisher):
                 code="VALIDATION_ERROR",
                 details={"grace_period_days": grace_period_days},
             )
-        elif policy_type == RetentionPolicyType.EVENT_BASED.value:
-            if not event_trigger:
-                raise ValidationError(
-                    "event_trigger is required for event-based policies",
-                    code="VALIDATION_ERROR",
-                    details={"policy_type": policy_type},
-                )
+        if policy_type == RetentionPolicyType.EVENT_BASED.value and not event_trigger:
+            raise ValidationError(
+                "event_trigger is required for event-based policies",
+                code="VALIDATION_ERROR",
+                details={"policy_type": policy_type},
+            )
 
         # Apply GovernanceBusinessRules validation
         # Create a temporary policy instance for validation
@@ -650,13 +1208,14 @@ class GovernanceService(BaseService, AccessEventPublisher):
             dataset=dataset,
             file=file_obj,
             policy_type=policy_type,
-            retention_period_days=retention_period_days,
+            retention_period_days=resolved_retention_days,
             event_trigger=event_trigger,
             action=action,
             grace_period_days=grace_period_days,
             legal_hold=legal_hold,
             legal_hold_reason=legal_hold_reason,
             legal_hold_expires_at=legal_hold_expires_at,
+            regulation_keys=rk_norm,
             enabled=enabled,
             created_by=user,
         )
@@ -679,13 +1238,14 @@ class GovernanceService(BaseService, AccessEventPublisher):
             dataset=dataset,
             file=file_obj,
             policy_type=policy_type,
-            retention_period_days=retention_period_days,
+            retention_period_days=resolved_retention_days,
             event_trigger=event_trigger,
             action=action,
             grace_period_days=grace_period_days,
             legal_hold=legal_hold,
             legal_hold_reason=legal_hold_reason,
             legal_hold_expires_at=legal_hold_expires_at,
+            regulation_keys=rk_norm,
             enabled=enabled,
             created_by=user,
         )
@@ -773,6 +1333,8 @@ class GovernanceService(BaseService, AccessEventPublisher):
                 "created_by",
                 "created_at",
                 "updated_at",
+                "tombstoned_at",
+                "hard_delete_scheduled_at",
             ]:
                 setattr(policy, field, value)
 
@@ -797,6 +1359,65 @@ class GovernanceService(BaseService, AccessEventPublisher):
             details={
                 "changes": update_data,
                 "original": original_data,
+            },
+        )
+
+        return policy
+
+    @transaction.atomic
+    def set_retention_policy_legal_hold(
+        self,
+        *,
+        policy_id: str,
+        tenant_id: str,
+        user_id: str,
+        legal_hold: bool,
+        legal_hold_reason: str | None,
+        legal_hold_expires_at: Any | None,
+    ) -> RetentionPolicy:
+        """
+        Privileged setter (TENANT_ADMIN / LEGAL_ADMIN / platform admins at the view).
+
+        Separate from generic ``update_retention_policy`` for distinct audit wording.
+        """
+        from hub.apps.audit import event_types as audit_event_constants
+        from hub.apps.tenants.models import Tenant
+        from hub.apps.users.models import User
+
+        policy = self.get_resource_or_raise(RetentionPolicy, policy_id, tenant_id=tenant_id)
+        Tenant.objects.get(id=tenant_id)  # fail fast for tenant drift
+        user = User.objects.get(id=user_id)
+
+        before = {
+            "legal_hold": policy.legal_hold,
+            "legal_hold_reason": policy.legal_hold_reason,
+            "legal_hold_expires_at": policy.legal_hold_expires_at,
+        }
+
+        policy.legal_hold = bool(legal_hold)
+        policy.legal_hold_reason = legal_hold_reason or ""
+        policy.legal_hold_expires_at = legal_hold_expires_at
+
+        policy.full_clean()
+        policy.save()
+
+        create_audit_event(
+            resource_type="RETENTION_POLICY",
+            action=audit_event_constants.RETENTION_POLICY_LEGAL_HOLD_UPDATED,
+            actor_user=user,
+            tenant=policy.tenant,
+            resource_id=str(policy.id),
+            details={
+                "before": before,
+                "after": {
+                    "legal_hold": policy.legal_hold,
+                    "legal_hold_reason": policy.legal_hold_reason,
+                    "legal_hold_expires_at": (
+                        policy.legal_hold_expires_at.isoformat()
+                        if policy.legal_hold_expires_at
+                        else None
+                    ),
+                },
             },
         )
 

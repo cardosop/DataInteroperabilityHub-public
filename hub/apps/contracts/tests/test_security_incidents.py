@@ -9,15 +9,13 @@ Tests verify that:
 """
 
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime
 
 from rest_framework import status
 
-from hub.apps.contracts.models import SecurityAuditLog, SecurityIncident
+from hub.apps.contracts.models import SecurityIncident
 from hub.apps.contracts.odps_security_logging import (
     SecurityEventType,
-    SecurityIncidentDetector,
-    SecurityLogger,
     SecuritySeverity,
     SecurityViolationLog,
     get_incident_detector,
@@ -43,10 +41,10 @@ class SecurityIncidentDetectionTest(ContractsTestBase):
 
         # Create 10 rate limit violations (threshold)
         for i in range(10):
-            violation_log = SecurityViolationLog(
+            SecurityViolationLog(
                 event_type=SecurityEventType.RATE_LIMIT_EXCEEDED.value,
                 severity=SecuritySeverity.MEDIUM.value,
-                timestamp=datetime.now(timezone.utc).isoformat(),
+                timestamp=datetime.now(UTC).isoformat(),
                 violation_type="Rate Limit Exceeded",
                 description=f"Rate limit exceeded {i}",
                 tenant_id=tenant_id,
@@ -151,6 +149,87 @@ class SecurityIncidentDetectionTest(ContractsTestBase):
         self.assertEqual(incident.status, "OPEN")
         self.assertEqual(incident.severity, "CRITICAL")
 
+    def test_rate_limit_abuse_boundary_below_threshold(self):
+        """Test that no incident is created below the rate limit threshold (N-1)"""
+        tenant_id = str(self.tenant.id)
+        user_id = str(self.user.id)
+
+        # Create 9 rate limit violations (1 below threshold of 10)
+        for i in range(9):
+            self.security_logger.log_security_violation(
+                event_type=SecurityEventType.RATE_LIMIT_EXCEEDED,
+                severity=SecuritySeverity.MEDIUM,
+                violation_type="Rate Limit Exceeded",
+                description=f"Rate limit exceeded {i}",
+                tenant_id=tenant_id,
+                user_id=user_id,
+                metadata={"level": "global"},
+            )
+
+        # Check that NO incident was created (below threshold)
+        incidents = SecurityIncident.objects.filter(
+            event_type=SecurityEventType.RATE_LIMIT_EXCEEDED.value, tenant=self.tenant
+        )
+        self.assertEqual(
+            incidents.count(),
+            0,
+            "No incident should be created below the rate limit threshold of 10",
+        )
+
+    def test_rate_limit_abuse_boundary_at_threshold(self):
+        """Test that incident IS created exactly at the rate limit threshold (N)"""
+        tenant_id = str(self.tenant.id)
+        user_id = str(self.user.id)
+
+        # Create exactly 10 rate limit violations (at threshold)
+        for i in range(10):
+            self.security_logger.log_security_violation(
+                event_type=SecurityEventType.RATE_LIMIT_EXCEEDED,
+                severity=SecuritySeverity.MEDIUM,
+                violation_type="Rate Limit Exceeded",
+                description=f"Rate limit exceeded {i}",
+                tenant_id=tenant_id,
+                user_id=user_id,
+                metadata={"level": "global"},
+            )
+
+        # Check that incident was created
+        incidents = SecurityIncident.objects.filter(
+            event_type=SecurityEventType.RATE_LIMIT_EXCEEDED.value, tenant=self.tenant
+        )
+        self.assertEqual(incidents.count(), 1)
+        incident = incidents.first()
+        self.assertEqual(incident.status, "OPEN")
+        self.assertEqual(incident.severity, "HIGH")
+        self.assertGreaterEqual(incident.violation_count, 10)
+
+    def test_path_traversal_boundary_below_threshold(self):
+        """Test that no incident is created below the path traversal threshold (N-1)"""
+        tenant_id = str(self.tenant.id)
+        user_id = str(self.user.id)
+
+        # Create 4 path traversal attempts (1 below threshold of 5)
+        for i in range(4):
+            self.security_logger.log_security_violation(
+                event_type=SecurityEventType.PATH_TRAVERSAL,
+                severity=SecuritySeverity.HIGH,
+                violation_type="Path Traversal Attempt",
+                description=f"Path traversal attempt {i}",
+                attempted_path=f"../../../etc/passwd{i}",
+                tenant_id=tenant_id,
+                user_id=user_id,
+            )
+
+        # Check that NO incident was created (below threshold)
+        incidents = SecurityIncident.objects.filter(
+            event_type=SecurityEventType.PATH_TRAVERSAL.value, tenant=self.tenant
+        )
+        self.assertEqual(
+            incidents.count(),
+            0,
+            "No incident should be created below the path traversal threshold of 5",
+        )
+
     def test_incident_updates_existing(self):
         """Test that incidents are updated if they already exist"""
         tenant_id = str(self.tenant.id)
@@ -254,7 +333,7 @@ class SecurityIncidentAPITest(ContractsAPITestBase):
         self.user.display_name = "Test User"
         self.user.save()
         self.admin_user = User.objects.create_user(
-            email="admin@example.com",
+            email=f"admin-{uuid.uuid4().hex[:8]}@example.com",
             password="adminpass123",
             tenant=None,  # Platform admins may not have tenant
             status=UserStatus.ACTIVE,
@@ -348,7 +427,16 @@ class SecurityIncidentAPITest(ContractsAPITestBase):
 
     def test_resolve_incident_non_admin_forbidden(self):
         """Test that non-admin users cannot resolve incidents"""
-        self.client.force_authenticate(user=self.user)
+        # Create a non-admin user (self.user is platform_admin from setUp)
+        non_admin_user = User.objects.create_user(
+            email=f"nonadmin-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=self.tenant,
+            status=UserStatus.ACTIVE,
+            display_name="Non Admin",
+            is_platform_admin=False,
+        )
+        self.client.force_authenticate(user=non_admin_user)
         response = self.client.post(
             f"/api/v1/security/incidents/{self.incident1.id}/resolve/",
             {"resolution_notes": "Attempted resolution"},
@@ -359,6 +447,8 @@ class SecurityIncidentAPITest(ContractsAPITestBase):
 
     def test_resolve_incident_unauthenticated(self):
         """Test that unauthenticated users cannot access incidents"""
+        # Clear authentication (setUp authenticates self.user)
+        self.client.force_authenticate(user=None)
         response = self.client.get("/api/v1/security/incidents/")
 
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)

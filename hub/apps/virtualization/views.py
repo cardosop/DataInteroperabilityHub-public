@@ -7,7 +7,6 @@ REST API views for virtual dataset management.
 import logging
 import time
 
-from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
@@ -28,11 +27,16 @@ from rest_framework.response import Response
 
 from hub.apps.api.standards.pagination import StandardPageNumberPagination
 from hub.apps.audit.utils import create_audit_event
-from hub.apps.auth.permissions import HasAnyRole, HasRole, HasScope
+from hub.apps.auth.permissions import HasAnyRole, HasScope
 from hub.apps.core.responses import handle_service_exception
-from hub.apps.core.services.base import NotFoundError, PermissionError, ValidationError
-from hub.apps.governance.abac import ABACEngine, PolicyEvaluationResult
-from hub.apps.rate_limiting.service import check_rate_limit, get_rate_limit_headers
+from hub.apps.core.services.base import (
+    ConflictError,
+    NotFoundError,
+    PermissionError,
+    ValidationError,
+)
+from hub.apps.governance.abac import ABACEngine
+from hub.apps.core.rate_limiting import check_rate_limit, get_rate_limit_headers
 from hub.apps.tenants.request_tenant import get_request_tenant, get_request_tenant_id
 
 from .business_rules import VirtualizationBusinessRules, VirtualizationRuleExecutionContext
@@ -44,7 +48,6 @@ from .cross_tenant_helpers import (
 )
 from .models import (
     QueryExecution,
-    QueryExecutionMode,
     QueryExecutionStatus,
     QueryType,
     VirtualDataset,
@@ -167,6 +170,23 @@ class VirtualDatasetViewSet(viewsets.ModelViewSet):
     serializer_class = VirtualDatasetSerializer
     permission_classes = [permissions.IsAuthenticated]
     lookup_field = "id"
+
+    def initial(self, request, *args, **kwargs):
+        from rest_framework.exceptions import PermissionDenied
+
+        from hub.apps.tenants.feature_flag_gates import check_virtualization_enabled
+
+        # Run DRF's initial (auth + permissions) first so unauthenticated
+        # users get 401 before the per-tenant feature gate is evaluated.
+        super().initial(request, *args, **kwargs)
+        # Platform admins bypass the per-tenant virtualization feature gate
+        # since they cross-tenant and may not have a tenant on their user record.
+        if request.user.is_authenticated and getattr(request.user, "is_platform_admin", False):
+            return
+        result = check_virtualization_enabled(request)
+        if isinstance(result, Response):
+            raise PermissionDenied(detail=result.data)
+
     filter_backends = [OrderingFilter, SearchFilter]
     ordering_fields = ["name", "query_type", "status", "version", "created_at", "updated_at"]
     ordering = ["-created_at"]  # Default ordering
@@ -250,7 +270,7 @@ class VirtualDatasetViewSet(viewsets.ModelViewSet):
 
     def get_tenant_from_request(self):
         """Get tenant from request using central helper (Phase 10.1.8)"""
-        tenant_id, tenant = get_request_tenant(self.request)
+        _tenant_id, tenant = get_request_tenant(self.request)
         return tenant
 
     def _check_abac_policy(
@@ -309,7 +329,7 @@ class VirtualDatasetViewSet(viewsets.ModelViewSet):
             raise
         except Exception as e:
             logger.warning(
-                f"ABAC policy check failed: {str(e)}",
+                f"ABAC policy check failed: {e!s}",
                 extra={
                     "user_id": user_id,
                     "tenant_id": tenant_id,
@@ -465,6 +485,17 @@ class VirtualDatasetViewSet(viewsets.ModelViewSet):
             return Response(
                 {"error": str(e), "code": "PERMISSION_DENIED"}, status=status.HTTP_403_FORBIDDEN
             )
+        except ConflictError as e:
+            logger.warning(
+                "Conflict during virtual dataset creation",
+                extra={
+                    "tenant_id": str(tenant.id),
+                    "user_id": str(request.user.id) if request.user else None,
+                    "error": getattr(e, "message", str(e)),
+                    "error_code": getattr(e, "code", None),
+                },
+            )
+            return handle_service_exception(e)
         except Exception as e:
             logger.error(
                 "Unexpected error during virtual dataset creation",
@@ -552,7 +583,7 @@ class VirtualDatasetViewSet(viewsets.ModelViewSet):
         dataset_id = kwargs.get("id")
 
         # Check cross-tenant access using shared helper
-        other_tenant_dataset, permission_error = get_dataset_for_cross_tenant_check(
+        _other_tenant_dataset, permission_error = get_dataset_for_cross_tenant_check(
             dataset_id, request
         )
         if permission_error:
@@ -605,7 +636,7 @@ class VirtualDatasetViewSet(viewsets.ModelViewSet):
         dataset_id = kwargs.get("id")
 
         # Check cross-tenant access using shared helper
-        other_tenant_dataset, permission_error = get_dataset_for_cross_tenant_check(
+        _other_tenant_dataset, permission_error = get_dataset_for_cross_tenant_check(
             dataset_id, request
         )
         if permission_error:
@@ -709,6 +740,8 @@ class VirtualDatasetViewSet(viewsets.ModelViewSet):
             )
         except NotFoundError as e:
             return handle_service_exception(e)
+        except ConflictError as e:
+            return handle_service_exception(e)
         except Exception as e:
             logger.error(
                 "Unexpected error during virtual dataset update",
@@ -765,7 +798,7 @@ class VirtualDatasetViewSet(viewsets.ModelViewSet):
         dataset_id = kwargs.get("id")
 
         # Check cross-tenant access using shared helper
-        other_tenant_dataset, permission_error = get_dataset_for_cross_tenant_check(
+        _other_tenant_dataset, permission_error = get_dataset_for_cross_tenant_check(
             dataset_id, request
         )
         if permission_error:
@@ -848,6 +881,8 @@ class VirtualDatasetViewSet(viewsets.ModelViewSet):
             )
         except NotFoundError as e:
             return handle_service_exception(e)
+        except ConflictError as e:
+            return handle_service_exception(e)
         except Exception as e:
             logger.error(
                 "Unexpected error during virtual dataset deletion",
@@ -883,7 +918,7 @@ class VirtualDatasetViewSet(viewsets.ModelViewSet):
         dataset_id = id or request.parser_context.get("kwargs", {}).get("id")
 
         # Check cross-tenant access using shared helper
-        other_tenant_dataset, permission_error = get_dataset_for_cross_tenant_check(
+        _other_tenant_dataset, permission_error = get_dataset_for_cross_tenant_check(
             dataset_id, request
         )
         if permission_error:
@@ -971,7 +1006,7 @@ class VirtualDatasetViewSet(viewsets.ModelViewSet):
         dataset_id = id or request.parser_context.get("kwargs", {}).get("id")
 
         # Check cross-tenant access using shared helper
-        other_tenant_dataset, permission_error = get_dataset_for_cross_tenant_check(
+        _other_tenant_dataset, permission_error = get_dataset_for_cross_tenant_check(
             dataset_id, request
         )
         if permission_error:
@@ -1038,11 +1073,42 @@ class VirtualDatasetViewSet(viewsets.ModelViewSet):
             other_tenant_dataset, permission_error = get_dataset_for_cross_tenant_check(
                 dataset_id, request
             )
-            if permission_error:
+            if other_tenant_dataset and not permission_error:
+                # 117B.7: Also require entitlement. The entitlement
+                # machinery is paid-layer; without it (core-only
+                # deployments) cross-tenant access cannot be verified —
+                # fail closed with NotFound.
+                from hub.apps.core.commercial_hooks import (
+                    check_entitlement,
+                    get_entitlement_provider,
+                )
+
+                if get_entitlement_provider() is None:
+                    raise NotFound("Virtual dataset not found")
+                from hub.apps.tenants.request_tenant import (
+                    get_request_tenant_id,
+                )
+
+                consumer_tid = get_request_tenant_id(request)
+                if consumer_tid:
+                    asset_id = getattr(
+                        other_tenant_dataset,
+                        "asset_id",
+                        None,
+                    )
+                    if asset_id:
+                        check_entitlement(
+                            consumer_tenant_id=consumer_tid,
+                            asset_id=str(asset_id),
+                            provider_tenant_id=str(other_tenant_dataset.tenant_id),
+                        )
+                virtual_dataset = other_tenant_dataset
+            elif permission_error:
                 raise PermissionDenied(
                     "Cannot execute query on virtual dataset from different tenant"
                 )
-            raise NotFound("Virtual dataset not found")
+            else:
+                raise NotFound("Virtual dataset not found")
 
         # Ensure user_id is provided
         if not request.user or not request.user.id:
@@ -1153,7 +1219,9 @@ class VirtualDatasetViewSet(viewsets.ModelViewSet):
             return response
 
         except ValidationError as e:
-            logger.error(
+            # Domain rejection (inactive dataset, invalid params) —
+            # not a system fault; log at WARNING.
+            logger.warning(
                 "Query execution failed",
                 extra={
                     "virtual_dataset_id": str(virtual_dataset.id),
@@ -1166,6 +1234,8 @@ class VirtualDatasetViewSet(viewsets.ModelViewSet):
             )
             return handle_service_exception(e)
         except NotFoundError as e:
+            return handle_service_exception(e)
+        except ConflictError as e:
             return handle_service_exception(e)
         except PermissionError as e:
             logger.warning(
@@ -1348,7 +1418,7 @@ class QueryExecutionViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_tenant_from_request(self):
         """Get tenant from request using central helper"""
-        tenant_id, tenant = get_request_tenant(self.request)
+        _tenant_id, tenant = get_request_tenant(self.request)
         return tenant
 
     def retrieve(self, request, *args, **kwargs):
@@ -1358,7 +1428,7 @@ class QueryExecutionViewSet(viewsets.ReadOnlyModelViewSet):
         GET /api/v1/virtualization/queries/{id}/
         """
         execution_id = kwargs.get("id")
-        tenant_id, tenant = get_request_tenant(request)
+        tenant_id, _tenant = get_request_tenant(request)
 
         # Rate limiting check
         allowed, rate_limit_results = check_rate_limit(request)
@@ -1391,7 +1461,7 @@ class QueryExecutionViewSet(viewsets.ReadOnlyModelViewSet):
             raise exception
 
         # Check cross-tenant access using shared helper
-        other_tenant_execution, permission_error = get_execution_for_cross_tenant_check(
+        _other_tenant_execution, permission_error = get_execution_for_cross_tenant_check(
             execution_id, request
         )
         if permission_error:
@@ -1461,7 +1531,7 @@ class QueryExecutionViewSet(viewsets.ReadOnlyModelViewSet):
         POST /api/v1/virtualization/queries/{id}/cancel/
         """
         execution_id = id or request.parser_context.get("kwargs", {}).get("id")
-        tenant_id, tenant = get_request_tenant(request)
+        tenant_id, _tenant = get_request_tenant(request)
 
         # Ensure user_id is provided
         if not request.user or not request.user.id:
@@ -1500,7 +1570,7 @@ class QueryExecutionViewSet(viewsets.ReadOnlyModelViewSet):
             raise exception
 
         # Check cross-tenant access using shared helper
-        other_tenant_execution, permission_error = get_execution_for_cross_tenant_check(
+        _other_tenant_execution, permission_error = get_execution_for_cross_tenant_check(
             execution_id, request
         )
         if permission_error:
@@ -1647,6 +1717,8 @@ class QueryExecutionViewSet(viewsets.ReadOnlyModelViewSet):
             return handle_service_exception(e)
         except NotFoundError as e:
             return handle_service_exception(e)
+        except ConflictError as e:
+            return handle_service_exception(e)
         except PermissionError as e:
             logger.warning(
                 "Permission denied for query execution cancellation",
@@ -1696,7 +1768,7 @@ class QueryExecutionViewSet(viewsets.ReadOnlyModelViewSet):
         Note: Using 'output_format' instead of 'format' to avoid DRF content negotiation conflict
         """
         execution_id = id or request.parser_context.get("kwargs", {}).get("id")
-        tenant_id, tenant = get_request_tenant(request)
+        tenant_id, _tenant = get_request_tenant(request)
 
         # Ensure user_id is provided
         if not request.user or not request.user.id:
@@ -1735,7 +1807,7 @@ class QueryExecutionViewSet(viewsets.ReadOnlyModelViewSet):
             raise exception
 
         # Check cross-tenant access using shared helper
-        other_tenant_execution, permission_error = get_execution_for_cross_tenant_check(
+        _other_tenant_execution, permission_error = get_execution_for_cross_tenant_check(
             execution_id, request
         )
         if permission_error:
@@ -1883,6 +1955,8 @@ class QueryExecutionViewSet(viewsets.ReadOnlyModelViewSet):
             return Response(error_response, status=status.HTTP_400_BAD_REQUEST)
         except NotFoundError as e:
             return handle_service_exception(e)
+        except ConflictError as e:
+            return handle_service_exception(e)
         except PermissionError as e:
             logger.warning(
                 "Permission denied for query result retrieval",
@@ -1929,7 +2003,7 @@ class QueryExecutionViewSet(viewsets.ReadOnlyModelViewSet):
         GET /api/v1/virtualization/queries/{id}/progress/
         """
         execution_id = id or request.parser_context.get("kwargs", {}).get("id")
-        tenant_id, tenant = get_request_tenant(request)
+        tenant_id, _tenant = get_request_tenant(request)
 
         # Ensure user_id is provided
         if not request.user or not request.user.id:
@@ -1968,7 +2042,7 @@ class QueryExecutionViewSet(viewsets.ReadOnlyModelViewSet):
             raise exception
 
         # Check cross-tenant access using shared helper
-        other_tenant_execution, permission_error = get_execution_for_cross_tenant_check(
+        _other_tenant_execution, permission_error = get_execution_for_cross_tenant_check(
             execution_id, request
         )
         if permission_error:
@@ -2090,7 +2164,7 @@ class QueryExecutionViewSet(viewsets.ReadOnlyModelViewSet):
         from django.http import StreamingHttpResponse
 
         execution_id = id or request.parser_context.get("kwargs", {}).get("id")
-        tenant_id, tenant = get_request_tenant(request)
+        tenant_id, _tenant = get_request_tenant(request)
 
         # Ensure user_id is provided
         if not request.user or not request.user.id:
@@ -2129,7 +2203,7 @@ class QueryExecutionViewSet(viewsets.ReadOnlyModelViewSet):
             raise exception
 
         # Check cross-tenant access using shared helper
-        other_tenant_execution, permission_error = get_execution_for_cross_tenant_check(
+        _other_tenant_execution, permission_error = get_execution_for_cross_tenant_check(
             execution_id, request
         )
         if permission_error:
@@ -2267,6 +2341,8 @@ class QueryExecutionViewSet(viewsets.ReadOnlyModelViewSet):
             return handle_service_exception(e)
         except NotFoundError as e:
             return handle_service_exception(e)
+        except ConflictError as e:
+            return handle_service_exception(e)
         except PermissionError as e:
             logger.warning(
                 "Permission denied for query result streaming",
@@ -2349,7 +2425,7 @@ class VirtualizationTopologyViewSet(viewsets.ViewSet):
 
     def get_tenant_from_request(self):
         """Get tenant from request using central helper (Phase 10.1.8)"""
-        tenant_id, tenant = get_request_tenant(self.request)
+        _tenant_id, tenant = get_request_tenant(self.request)
         return tenant
 
     def get_tenant_id_from_request(self):

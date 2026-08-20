@@ -5,12 +5,11 @@ Unit tests for Dataset model.
 import uuid
 
 import pytest
-from django.db import IntegrityError, transaction
-from django.test import TransactionTestCase
+from django.db import IntegrityError
 
 from hub.apps.assets.models import Asset
 from hub.apps.datasets.models import Dataset
-from hub.apps.datasets.tests.test_base import DatasetsTestBase, DatasetsTransactionTestBase
+from hub.apps.datasets.tests.test_base import DatasetsTestBase
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -76,7 +75,13 @@ class DatasetModelTest(DatasetsTestBase):
             created_by=self.user,
         )
 
-        self.assertIsNotNone(dataset)
+        self.assertEqual(dataset.tenant, self.tenant)
+        self.assertEqual(dataset.asset, self.asset)
+        self.assertEqual(dataset.file, self.file)
+        self.assertEqual(dataset.version, 1)
+        self.assertEqual(dataset.format, "CSV")
+        self.assertEqual(dataset.row_count, 1000)
+        self.assertEqual(dataset.semantic_version, "1.0.0")
 
     def test_create_dataset_with_all_fields_sets_semantic_version(self):
         """Test dataset creation with all fields sets semantic_version correctly (success scenario)"""
@@ -137,29 +142,28 @@ class DatasetModelTest(DatasetsTestBase):
 
     def test_create_dataset_missing_required_fields(self):
         """Test dataset creation with missing required fields (failure scenario)"""
-        # Missing tenant
-        with self.assertRaises(Exception) as cm:
+        # Missing tenant — the NOT NULL FK constraint raises IntegrityError.
+        with self.assertRaises(IntegrityError) as cm:
             Dataset.objects.create(file=self.file, version=1, format="CSV")
-
-        # Should raise IntegrityError or ValidationError
-        self.assertIsNotNone(cm.exception)
+        self.assertIn("tenant", str(cm.exception).lower(),
+                      "IntegrityError must reference the missing tenant_id column")
 
     def test_create_dataset_invalid_file(self):
         """Test dataset creation with invalid file reference raises IntegrityError"""
         fake_file_id = uuid.uuid4()
 
-        # Django defers FK checks until transaction commit
-        # Force immediate FK validation using PostgreSQL constraint check
+        # Force immediate FK constraint check BEFORE the INSERT so the
+        # Statement raises IntegrityError eagerly rather than relying on
+        # deferred-constraint-commit semantics.
         from django.db import connection
-        
+
+        with connection.cursor() as cursor:
+            cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+
         with self.assertRaises(IntegrityError):
-            dataset = Dataset.objects.create(
+            Dataset.objects.create(
                 tenant=self.tenant, file_id=fake_file_id, version=1, format="CSV"
             )
-            # Force FK constraint check immediately (PostgreSQL specific)
-            # This will trigger the FK validation that Django normally defers until commit
-            with connection.cursor() as cursor:
-                cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
     # ========== EDGE CASES ==========
 
@@ -279,26 +283,24 @@ class DatasetModelTest(DatasetsTestBase):
 
     # ========== ERROR HANDLING ==========
 
-    def test_create_dataset_database_error_handling(self):
-        """Test error handling when database operations fail"""
-        # Use valid data
-        try:
-            dataset = Dataset.objects.create(
-                tenant=self.tenant,
-                asset=self.asset,
-                file=self.file,
-                version=1,
-                format="CSV",
-                created_by=self.user,
-            )
-            # Should succeed
-            self.assertIsNotNone(dataset)
-        except Exception:
-            # If fails, that's a problem
-            self.fail("Dataset creation should handle database errors gracefully")
+    def test_create_dataset_with_valid_fields(self):
+        """Minimal required fields produce a valid Dataset with correct defaults."""
+        dataset = Dataset.objects.create(
+            tenant=self.tenant,
+            asset=self.asset,
+            file=self.file,
+            version=1,
+            format="CSV",
+            created_by=self.user,
+        )
+        self.assertEqual(dataset.tenant, self.tenant)
+        self.assertEqual(dataset.version, 1)
+        self.assertEqual(dataset.format, "CSV")
+        self.assertEqual(dataset.status, "ACTIVE")  # default
+        self.assertTrue(dataset.is_current)  # default
 
     def test_dataset_clean_validation(self):
-        """Test dataset clean() validation (error handling)"""
+        """dataset.clean() must succeed for a dataset with all required fields."""
         dataset = Dataset.objects.create(
             tenant=self.tenant,
             asset=self.asset,
@@ -308,10 +310,8 @@ class DatasetModelTest(DatasetsTestBase):
             created_by=self.user,
         )
 
-        # Should validate successfully
-        try:
-            dataset.clean()
-            # If succeeds, that's good
-        except Exception as e:
-            # If fails, verify it's a validation error
-            self.assertIsNotNone(e)
+        # Dataset with all required fields must validate without raising.
+        dataset.clean()
+        # Verify model state is intact after validation.
+        self.assertEqual(dataset.version, 1)
+        self.assertEqual(dataset.format, "CSV")

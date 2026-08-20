@@ -1,16 +1,22 @@
 # API Endpoint Inventory (Proposed Fixes)
 
-Generated: 2025-12-28T12:48:38.878404
+Generated: 2026-06-13T19:42:09.598431
 
 ## Summary
 
-- Total Endpoints: 517
-- Duplicates to Fix: 209
-- Naming Issues to Fix: 25
+- Total Endpoints: 1247
+- Duplicates to Fix: 487
+- Naming Issues to Fix: 49
 
 ## Duplicate Endpoints
 
 - **/api/v1**: 2 occurrences
+  - Recommendation: Remove duplicate definitions or consolidate
+- **/api/v1/contracts/^(?P<id>[^/.]+)/lineage/visualization/$**: 2 occurrences
+  - Recommendation: Remove duplicate definitions or consolidate
+- **/api/v1/contracts/^(?P<id>[^/.]+)/export/$**: 2 occurrences
+  - Recommendation: Remove duplicate definitions or consolidate
+- **/api/v1/contracts/^(?P<id>[^/.]+)/download/$**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
 - **/api/v1/dq**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
@@ -18,13 +24,17 @@ Generated: 2025-12-28T12:48:38.878404
   - Recommendation: Remove duplicate definitions or consolidate
 - **/api/v1/marketplace/^listings/(?P<id>[^/.]+)/download/$**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
-- **/api/v1/^observability/incidents/$**: 2 occurrences
+- **/api/v1/ml/inference**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
-- **/api/v1/^observability/incidents\.(?P<format>[a-z0-9]+)/?$**: 2 occurrences
+- **/api/v1/ml/inference/<drf_format_suffix:format>**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
-- **api-key-list**: 2 occurrences
+- **/api/v1/billing**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
-- **api-key-detail**: 2 occurrences
+- **/api/v1/billing/<drf_format_suffix:format>**: 2 occurrences
+  - Recommendation: Remove duplicate definitions or consolidate
+- **api-key-list**: 4 occurrences
+  - Recommendation: Remove duplicate definitions or consolidate
+- **api-key-detail**: 4 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
 - **sso-oidc-callback**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
@@ -34,7 +44,9 @@ Generated: 2025-12-28T12:48:38.878404
   - Recommendation: Remove duplicate definitions or consolidate
 - **sso-saml-login-url**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
-- **api-root**: 54 occurrences
+- **api-root**: 102 occurrences
+  - Recommendation: Remove duplicate definitions or consolidate
+- **tenant-config-detail**: 3 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
 - **tenant-list**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
@@ -44,31 +56,19 @@ Generated: 2025-12-28T12:48:38.878404
   - Recommendation: Remove duplicate definitions or consolidate
 - **tenant-suspend**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
-- **user-list**: 2 occurrences
+- **tenant-config-me-config**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
-- **user-invite**: 2 occurrences
+- **tenant-config-me-feature-flag-history**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
-- **user-detail**: 2 occurrences
+- **tenant-config-me-feature-flags**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
-- **user-manage-roles**: 2 occurrences
+- **tenant-config-me-tax-id**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
-- **role-list**: 2 occurrences
+- **tenant-config-onboarding**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
-- **role-detail**: 2 occurrences
+- **tenant-config-seed-sample**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
-- **audit-event-list**: 2 occurrences
-  - Recommendation: Remove duplicate definitions or consolidate
-- **audit-event-export**: 2 occurrences
-  - Recommendation: Remove duplicate definitions or consolidate
-- **audit-event-detail**: 2 occurrences
-  - Recommendation: Remove duplicate definitions or consolidate
-- **file-list**: 2 occurrences
-  - Recommendation: Remove duplicate definitions or consolidate
-- **file-init-upload**: 2 occurrences
-  - Recommendation: Remove duplicate definitions or consolidate
-- **file-detail**: 2 occurrences
-  - Recommendation: Remove duplicate definitions or consolidate
-- **file-complete-upload**: 2 occurrences
+- **tenant-config-usage**: 2 occurrences
   - Recommendation: Remove duplicate definitions or consolidate
 
 ## Naming Inconsistencies
@@ -76,6 +76,8 @@ Generated: 2025-12-28T12:48:38.878404
 - **v1**: inconsistent_name_prefix
   - Recommendation: Standardize naming pattern within service
 - **auth**: inconsistent_name_prefix
+  - Recommendation: Standardize naming pattern within service
+- **admin**: inconsistent_name_prefix
   - Recommendation: Standardize naming pattern within service
 - **tenants**: inconsistent_name_prefix
   - Recommendation: Standardize naming pattern within service
@@ -91,11 +93,17 @@ Generated: 2025-12-28T12:48:38.878404
   - Recommendation: Standardize naming pattern within service
 - **contracts**: inconsistent_name_prefix
   - Recommendation: Standardize naming pattern within service
+- **security**: inconsistent_name_prefix
+  - Recommendation: Standardize naming pattern within service
 - **assets**: inconsistent_name_prefix
   - Recommendation: Standardize naming pattern within service
 - **dq**: inconsistent_name_prefix
   - Recommendation: Standardize naming pattern within service
 - **compliance**: inconsistent_name_prefix
+  - Recommendation: Standardize naming pattern within service
+- **ropa**: inconsistent_name_prefix
+  - Recommendation: Standardize naming pattern within service
+- **dpia**: inconsistent_name_prefix
   - Recommendation: Standardize naming pattern within service
 - **semantic**: inconsistent_name_prefix
   - Recommendation: Standardize naming pattern within service
@@ -103,13 +111,5 @@ Generated: 2025-12-28T12:48:38.878404
   - Recommendation: Standardize naming pattern within service
 - **scheduled-ingestions**: inconsistent_name_prefix
   - Recommendation: Standardize naming pattern within service
-- **search**: inconsistent_name_prefix
-  - Recommendation: Standardize naming pattern within service
-- **developer**: inconsistent_name_prefix
-  - Recommendation: Standardize naming pattern within service
-- **webhooks**: inconsistent_name_prefix
-  - Recommendation: Standardize naming pattern within service
-- **access**: inconsistent_name_prefix
-  - Recommendation: Standardize naming pattern within service
-- **governance**: inconsistent_name_prefix
+- **scheduled-exports**: inconsistent_name_prefix
   - Recommendation: Standardize naming pattern within service

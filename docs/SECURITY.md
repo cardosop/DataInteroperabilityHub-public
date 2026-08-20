@@ -1,81 +1,103 @@
-# Security
+# Security Policy
 
-**Last Updated**: 2026-01-28
+**Contact:** security@meshant.com
+**Last updated:** 2026-05-18 (Phase 285.8.2)
 
-This document covers production security requirements: secrets, CORS, and related configuration.
+## Vulnerability Disclosure
 
----
+Meshant takes security seriously. If you discover a vulnerability, please:
 
-## 1. Secrets in production and staging
+1. **Do NOT open a public issue or PR.** Disclose privately to security@meshant.com
+2. Include: description, affected component, steps to reproduce, impact assessment
+3. We will acknowledge within 24 hours and provide a timeline within 72 hours
+4. We request a 90-day embargo before public disclosure
 
-### Requirements
+## Supported Versions
 
-- **Production and staging MUST set** `SECRET_KEY` and `JWT_SECRET_KEY` via environment (or a secret manager). They MUST NOT use the development default values.
-- **Never commit** production or staging secrets to the repository.
-- Use a secret manager (e.g. HashiCorp Vault, AWS Secrets Manager, GCP Secret Manager) or CI/CD–injected environment variables for production/staging.
+| Version | Supported |
+|---------|-----------|
+| `main` (latest) | ✅ Full support |
+| `staging` | ✅ Active testing |
+| `v1.x` (GA) | ✅ Full support |
+| `< v1.0` | ❌ Pre-release, no security patches |
 
-### Enforcement
+## Scope
 
-- When `ENVIRONMENT=production`, Django startup fails with `ImproperlyConfigured` if:
-  - `SECRET_KEY` is unset or equals the dev default (`dev-secret-key-not-for-production`), or
-  - `JWT_SECRET_KEY` is unset or equals the dev default (`dev-jwt-secret-key-not-for-production`).
-- Integration tests in `tests/security/test_production_secrets.py` assert that production rejects dev-default secrets and accepts non-default values (no mocks).
+- API endpoints (`/api/v1/*`)
+- Authentication and authorization (JWT, OAuth, SSO, MFA)
+- Tenant isolation and RLS policies
+- Credential handling (AWS SM, Prefect, dlt secrets)
+- Container images and CI/CD pipeline
+- Infrastructure (K8s, Traefik, PostgreSQL, Redis, Fuseki)
 
-### How to set
+## Out of Scope
 
-- **Docker Compose**: Set in `.env` (never commit production `.env`) or pass via `environment:` in compose.
-- **Kubernetes**: Use `Secret` resources and reference via `envFrom` or `valueFrom.secretKeyRef`.
-- **CI/CD**: Inject from your secret store into the runtime environment; do not log or echo secrets.
+- Phishing attacks against meshant.com email
+- Social engineering of employees
+- Denial of Service (covered by WAF/rate limiting)
 
-### References
+## Recognition
 
-- `hub/settings.py`: `ENVIRONMENT`, `SECRET_KEY`, `JWT_SECRET_KEY`, and production validation block.
-- `docs/DEVELOPMENT_GUIDE.md`: Production deployment and secrets overview.
+We maintain a security hall of fame for acknowledged reporters. With permission,
+we will credit you in the release notes for the fixed version.
 
----
+## SAST/DAST/Regression Testing Strategy
 
-## 2. CORS in production and staging
+| Layer | Tool | Frequency | Gate |
+|-------|------|-----------|------|
+| **SAST** (Static) | Semgrep, Bandit, Ruff | Every PR | Blocks merge on HIGH/CRITICAL |
+| **SCA** (Dependencies) | `pip-audit`, `npm audit`, Dependabot | Daily + every PR | Blocks on known CVE (CVSS ≥7) |
+| **DAST** (Dynamic) | OWASP ZAP baseline scan | Weekly in staging | Alert on HIGH/CRITICAL |
+| **Secrets** | `detect-secrets`, `truffleHog` | Pre-commit + CI | Blocks push on detected secret |
+| **Container** | Trivy, Cosign | Every build | Blocks on CRITICAL CVE |
+| **Regression** | `pytest` suite | Every PR | 0 failures on security tests |
 
-### Requirements
+## Data Classification Matrix
 
-- In **production and staging**, CORS MUST use **explicit allowed origins**, not `*`.
-- **Django**: `CORS_ALLOWED_ORIGINS` must list the exact origins (e.g. `https://app.example.com`, `https://hub.example.com`). Do not use `CORS_ALLOWED_ORIGINS=*` or allow-all when credentials (cookies, authorization headers) are used.
-- **Traefik**: In `infrastructure/traefik/dynamic/routes.yml`, the CORS middleware `accessControlAllowOriginList` must not be `*` in production; replace with explicit origins (see file comments and deployment docs).
+| Tier | Label | Examples | Encryption | Retention | Access |
+|------|-------|----------|------------|-----------|--------|
+| **P0** | Critical PII | Payment cards, SSN, health records | Field-level + TLS | 90 days max | PLATFORM_ADMIN only |
+| **P1** | Sensitive PII | Email, phone, address, name | Field-level + TLS | Per retention policy | TENANT_ADMIN + DPO |
+| **P2** | Business Confidential | Contracts, pricing, ODPS specs | TLS at rest + transit | Per contract | Tenant-scoped RBAC |
+| **P3** | Internal | Logs, metrics, audit events | TLS at rest | 3 years (audit) | Admin roles |
+| **P4** | Public | Product docs, API specs | None | Indefinite | Public |
 
-### How to set (Django)
+## Quarterly Access Review
 
-- Set `CORS_ALLOWED_ORIGINS` as a comma-separated list or JSON array of origins, e.g.:
-  ```bash
-  CORS_ALLOWED_ORIGINS=https://app.example.com,https://hub.example.com
-  ```
-- For staging, use staging frontend/origin URLs only.
-- See `hub/settings.py` for the default (development) list; production must override with explicit origins.
+1. **Admin roles:** Export PLATFORM_ADMIN + TENANT_ADMIN user list. Review and deactivate stale accounts.
+2. **API keys:** `SELECT id, user_id, created_at FROM baas_api_keys WHERE revoked_at IS NULL`. Rotate keys >365 days.
+3. **Service accounts:** Audit `INTERNAL_API_KEY` usage. Rotate quarterly.
+4. **AWS IAM:** Review IAM roles with `secretsmanager:GetSecretValue`. Remove unused.
+5. **K8s RBAC:** `kubectl auth can-i --list` for all service accounts.
 
-### How to set (Traefik)
+## OWASP Top 10 Compliance
 
-- The file `infrastructure/traefik/dynamic/routes.yml` contains a CORS middleware with a placeholder `*` and a comment that production must replace it with explicit origins.
-- For env-driven or deployment-specific CORS, generate this file from a template (e.g. CI/CD or ConfigMap) that injects the allowed origins for the environment.
-- Traefik v3 file provider does not support env var substitution inside YAML; use a pre-processing step or separate generated file per environment.
+| OWASP 2021 | Control | Status |
+|-----------|---------|--------|
+| A01: Broken Access Control | RLS policies, tenant isolation, ABAC | ✅ |
+| A02: Cryptographic Failures | KMS + Fernet encryption, TLS 1.3 | ✅ |
+| A03: Injection | Parameterized queries, input validation, SSRF guard | ✅ |
+| A04: Insecure Design | Threat modeling, security review per phase | ⚠️ Ongoing |
+| A05: Security Misconfiguration | CSP headers, PSS, CIS benchmarks | ⚠️ 285.8.2.5 planned |
+| A06: Vulnerable Components | `pip-audit`, `npm audit`, Dependabot | ✅ |
+| A07: Auth Failures | MFA (285.8.1.1), token rotation, rate limiting | ⚠️ 285.8.3.5 planned |
+| A08: Software/Data Integrity | Cosign (285.8.1.3), artifact signing (285.8.4.3) | ⚠️ Cosign deferred |
+| A09: Logging/Monitoring Failures | Audit events, CloudTrail, SIEM (285.8.2.8) | ⚠️ SIEM deferred |
+| A10: SSRF | `ssrf_guard.is_safe_url()` on all external requests | ✅ |
 
-### Validation
+## GDPR Art. 32 Compliance
 
-- **Checklist**: Before deploying to production/staging, confirm that `CORS_ALLOWED_ORIGINS` (Django) and Traefik CORS config do not use `*` when credentials are used.
-- **CI**: Run `python scripts/check_production_cors.py --production` (or with `ENVIRONMENT=production`). It exits 1 if Traefik uses `accessControlAllowOriginList: ["*"]` or if Django `CORS_ALLOWED_ORIGINS` contains `*` when `ENVIRONMENT=production`. Add this to CI for production/staging builds.
+| Requirement | Control | Status |
+|-------------|---------|--------|
+| Encryption of personal data | KMS + Fernet, TLS 1.3, field-level encryption | ✅ |
+| Confidentiality | RLS, tenant isolation, RBAC, ABAC | ✅ |
+| Availability | Multi-AZ RDS, K8s HA, backup verification (285.8.3.7) | ⚠️ Backup verify deferred |
+| Integrity | Audit tamper evidence, Merkle hash chain | ✅ |
+| Resilience | Circuit breaker, retry, Prefect workers | ✅ |
+| Regular testing | SAST/DAST/regression, pentest (285.8.1.4) | ⚠️ Pentest deferred |
 
----
+## Related
 
-## 3. AllowAny (public) endpoints
-
-All views that use `AllowAny` are listed and reviewed in **`docs/AUDIT_POLICY.md`** (Section 3). For each endpoint we state whether it is intentional and what data is exposed. Public endpoints must **not** expose sensitive data (PII, tenant internals, secrets). Tests in `tests/security/test_allowany_public_endpoints.py` assert that unauthenticated access returns only intended public data.
-
----
-
-## 4. Summary
-
-| Item | Development | Production / Staging |
-|------|-------------|----------------------|
-| `SECRET_KEY` | Default allowed | MUST set via env; MUST NOT be dev default |
-| `JWT_SECRET_KEY` | Default allowed | MUST set via env; MUST NOT be dev default |
-| CORS (Django) | Default list or `*` for local | Explicit origins only |
-| CORS (Traefik) | `*` acceptable for local | Explicit origins only |
-| AllowAny endpoints | See `docs/AUDIT_POLICY.md` | Must not expose sensitive data; tests in `tests/security/test_allowany_public_endpoints.py` |
+- `docs/INCIDENT_RESPONSE.md`
+- `docs/runbooks/RB-SEC-001-credential-rotation.md`
+- `docs/runbooks/RB-SEC-002-cve-remediation.md`

@@ -22,7 +22,6 @@ from hub.apps.scheduled_export.models import (
     ScheduledExportStatus,
 )
 from hub.apps.tenants.models import KYCStatus, Tenant, TenantStatus
-from hub.apps.users.models import User, UserStatus
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -32,16 +31,18 @@ class ScheduledExportModelTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant",
-            slug="test-tenant",
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.UNVERIFIED,
         )
 
+        _uid = uuid.uuid4().hex[:8]
         self.other_tenant = Tenant.objects.create(
-            name="Other Tenant",
-            slug="other-tenant",
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-{_uid}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.UNVERIFIED,
         )
@@ -62,7 +63,6 @@ class ScheduledExportModelTest(TestCase):
             source_scope={"asset_ids": [str(uuid.uuid4())]},
         )
 
-        self.assertIsNotNone(export.id)
         self.assertEqual(export.tenant, self.tenant)
         self.assertEqual(export.name, "Daily Export")
         self.assertEqual(export.destination_type, DestinationType.S3)
@@ -149,8 +149,6 @@ class ScheduledExportModelTest(TestCase):
             destination_config={"bucket": "my-bucket"},
             source_scope={"asset_ids": [str(uuid.uuid4())]},
         )
-
-        self.assertIsNotNone(export2.id)
 
     def test_scheduled_export_validation_invalid_cron(self):
         """Test validation fails with invalid cron expression"""
@@ -298,9 +296,10 @@ class ScheduledExportRunModelTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant",
-            slug="test-tenant",
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.UNVERIFIED,
         )
@@ -326,7 +325,6 @@ class ScheduledExportRunModelTest(TestCase):
             started_at=timezone.now(),
         )
 
-        self.assertIsNotNone(run.id)
         self.assertEqual(run.scheduled_export, self.scheduled_export)
         self.assertEqual(run.tenant, self.tenant)
         self.assertEqual(run.status, ScheduledExportRunStatus.RUNNING)
@@ -398,9 +396,10 @@ class ScheduledExportRunModelTest(TestCase):
 
     def test_scheduled_export_run_tenant_filtering(self):
         """Test tenant-scoped queries for runs"""
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant",
-            slug="other-tenant",
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-{_uid}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.UNVERIFIED,
         )
@@ -481,9 +480,10 @@ class ExportRunCostModelTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant",
-            slug="test-tenant",
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.UNVERIFIED,
         )
@@ -521,7 +521,6 @@ class ExportRunCostModelTest(TestCase):
             },
         )
 
-        self.assertIsNotNone(cost.id)
         self.assertEqual(cost.run, self.export_run)
         self.assertEqual(cost.tenant, self.tenant)
         self.assertIn("storage", cost.cost_components)
@@ -532,9 +531,10 @@ class ExportRunCostModelTest(TestCase):
 
     def test_export_run_cost_tenant_filtering(self):
         """Test tenant-scoped queries for costs"""
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant",
-            slug="other-tenant",
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-{_uid}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.UNVERIFIED,
         )

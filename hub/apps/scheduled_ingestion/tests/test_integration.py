@@ -5,15 +5,15 @@ No mocks: uses real InMemoryConnector and InMemoryDQClient injected into
 the processor.
 """
 
+import uuid
+
 import pytest
 from django.test import TestCase
 from django.utils import timezone
 
-from hub.apps.datasets.models import Dataset
-from hub.apps.files.models import File, FileStatus
 from hub.apps.scheduled_ingestion.incremental_state import IncrementalStateManager
 from hub.apps.scheduled_ingestion.ingestion import ScheduledIngestionProcessor
-from hub.apps.scheduled_ingestion.models import ScheduledIngestion, ScheduledIngestionRun
+from hub.apps.scheduled_ingestion.models import ScheduledIngestion
 from hub.apps.scheduled_ingestion.templates import (
     IngestionTemplate,
     IngestionTemplateManager,
@@ -34,12 +34,16 @@ class IncrementalIngestionIntegrationTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
 
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"user-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -61,6 +65,7 @@ class IncrementalIngestionIntegrationTest(TestCase):
         # Use last_modified in the future so file2/file3 are not excluded by timestamp filtering
         # (should_process_file skips files with file_timestamp <= last_processed_timestamp)
         from datetime import timedelta
+
         connector = InMemoryConnector(
             files=["file1.csv", "file2.csv", "file3.csv"],
             metadata={
@@ -93,12 +98,16 @@ class DQValidationIntegrationTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
 
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"user-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -150,12 +159,16 @@ class TemplateIntegrationTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
 
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"user-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -194,12 +207,11 @@ class TemplateIntegrationTest(TestCase):
         )
 
         # Verify scheduled ingestion was created
-        self.assertIsNotNone(scheduled_ingestion.id)
         self.assertEqual(scheduled_ingestion.tenant, self.tenant)
 
         # Verify configuration was resolved
-        self.assertEqual(scheduled_ingestion.source_config["bucket_name"], "my-bucket")
-        self.assertEqual(scheduled_ingestion.source_config["prefix"], "data/")
+        self.assertEqual(scheduled_ingestion.get_source_config()["bucket_name"], "my-bucket")
+        self.assertEqual(scheduled_ingestion.get_source_config()["prefix"], "data/")
 
         # Verify DQ configuration from template
         self.assertTrue(scheduled_ingestion.ingestion_state["enable_dq_validation"])

@@ -5,13 +5,15 @@ Service layer for scheduled export operations.
 All create/update paths call ScheduledExportBusinessRules before mutation.
 """
 
+import contextlib
 import logging
-from typing import Any, Dict, Optional
+from typing import Any
 
 from django.db import transaction
 
 from hub.apps.audit.utils import create_audit_event
 from hub.apps.core.services.base import BaseService, NotFoundError, ValidationError
+from hub.apps.core.transaction_safe import run_side_effect
 from hub.apps.scheduled_export.business_rules import ScheduledExportBusinessRules
 from hub.apps.scheduled_export.models import (
     DestinationType,
@@ -37,7 +39,7 @@ class ScheduledExportService(BaseService):
 
     service_name = "scheduled_export_service"
 
-    def __init__(self, tenant_id: Optional[str] = None, user_id: Optional[str] = None):
+    def __init__(self, tenant_id: str | None = None, user_id: str | None = None):
         """
         Initialize ScheduledExportService.
 
@@ -52,13 +54,13 @@ class ScheduledExportService(BaseService):
     def process_export_item(
         self,
         run_id: str,
-        dataset_id: Optional[str] = None,
-        file_id: Optional[str] = None,
-        destination_path: Optional[str] = None,
-        destination_options: Optional[Dict[str, Any]] = None,
-        tenant_id: Optional[str] = None,
-        user_id: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        dataset_id: str | None = None,
+        file_id: str | None = None,
+        destination_path: str | None = None,
+        destination_options: dict[str, Any] | None = None,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> dict[str, Any]:
         """
         Process a single export item (dataset or file) for a scheduled export run.
 
@@ -246,7 +248,7 @@ class ScheduledExportService(BaseService):
 
         # Prepare export payload/URL based on destination type
         destination_type = scheduled_export.destination_type
-        destination_config = scheduled_export.destination_config.copy()
+        destination_config = scheduled_export.get_destination_config()
         destination_path = destination_path or destination_config.get("prefix", "")
 
         # For now, return structured response with upload instructions
@@ -301,6 +303,18 @@ class ScheduledExportService(BaseService):
             result["upload_headers"] = {
                 "Content-Type": result.get("file_content_type", "application/octet-stream"),
             }
+        elif destination_type in (
+            DestinationType.SNOWFLAKE_TABLE,
+            DestinationType.BIGQUERY_TABLE,
+            DestinationType.DATABRICKS_TABLE,
+            DestinationType.ATHENA_TABLE,
+        ):
+            # Phase 285.6 — warehouse destinations use dlt DataMovementPipeline.
+            # No upload URL is generated; the Prefect worker calls the
+            # internal config endpoint and uses dlt verified destinations.
+            result["upload_method"] = "DLT_PIPELINE"
+            result["dlt_destination"] = destination_type
+            result["upload_url"] = None
 
         # Add destination options
         if destination_options:
@@ -315,9 +329,9 @@ class ScheduledExportService(BaseService):
         created_by,
         name: str,
         destination_type: str,
-        destination_config: Dict[str, Any],
-        schedule_config: Dict[str, Any],
-        source_scope: Dict[str, Any],
+        destination_config: dict[str, Any],
+        schedule_config: dict[str, Any],
+        source_scope: dict[str, Any],
         **kwargs,
     ) -> ScheduledExport:
         """
@@ -358,17 +372,16 @@ class ScheduledExportService(BaseService):
                 details=result.details,
             )
 
-        # Check plan limit (Phase 25.4.1)
+        # Check plan limit (Phase 25.4.1, hardened Phase 113.B)
         from hub.apps.tenants.services import PlanLimitService
 
-        current_scheduled_export_count = ScheduledExport.objects.filter(tenant=tenant).count()
         plan_limit_service = PlanLimitService(
-            tenant_id=str(tenant.id), user_id=str(created_by.id) if created_by else None
+            tenant_id=str(tenant.id),
+            user_id=str(created_by.id) if created_by else None,
         )
         plan_limit_service.check_limit(
             tenant_id=str(tenant.id),
             limit_key="max_scheduled_exports",
-            current_usage=current_scheduled_export_count,
             delta=1,
         )
 
@@ -385,26 +398,20 @@ class ScheduledExportService(BaseService):
         scheduled_export = ScheduledExport.objects.create(**create_kw)
 
         # Emit audit event
-        try:
-            create_audit_event(
-                resource_type="SCHEDULED_EXPORT",
-                action="CREATED",
-                actor_user=created_by,
-                tenant=tenant,
-                resource_id=str(scheduled_export.id),
-                details={
-                    "scheduled_export_id": str(scheduled_export.id),
-                    "name": scheduled_export.name,
-                    "destination_type": scheduled_export.destination_type,
-                    "status": scheduled_export.status,
-                },
-            )
-        except Exception as e:
-            logger.warning(
-                "Failed to create audit event for scheduled export creation %s: %s",
-                str(scheduled_export.id),
-                str(e),
-            )
+        run_side_effect(
+            create_audit_event,
+            resource_type="SCHEDULED_EXPORT",
+            action="CREATED",
+            actor_user=created_by,
+            tenant=tenant,
+            resource_id=str(scheduled_export.id),
+            details={
+                "scheduled_export_id": str(scheduled_export.id),
+                "name": scheduled_export.name,
+                "destination_type": scheduled_export.destination_type,
+                "status": scheduled_export.status,
+            },
+        )
 
         return scheduled_export
 
@@ -412,14 +419,14 @@ class ScheduledExportService(BaseService):
     def update_scheduled_export(
         self,
         scheduled_export_id: str,
-        tenant_id: Optional[str] = None,
-        user_id: Optional[str] = None,
-        name: Optional[str] = None,
-        destination_type: Optional[str] = None,
-        destination_config: Optional[Dict[str, Any]] = None,
-        schedule_config: Optional[Dict[str, Any]] = None,
-        source_scope: Optional[Dict[str, Any]] = None,
-        status: Optional[str] = None,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+        name: str | None = None,
+        destination_type: str | None = None,
+        destination_config: dict[str, Any] | None = None,
+        schedule_config: dict[str, Any] | None = None,
+        source_scope: dict[str, Any] | None = None,
+        status: str | None = None,
         **kwargs,
     ) -> ScheduledExport:
         """
@@ -461,10 +468,8 @@ class ScheduledExportService(BaseService):
         if user_id:
             from hub.apps.users.models import User
 
-            try:
+            with contextlib.suppress(User.DoesNotExist):
                 user = User.objects.get(id=user_id, tenant_id=effective_tenant_id)
-            except User.DoesNotExist:
-                pass
 
         # Get tenant
         from hub.apps.tenants.models import Tenant
@@ -519,25 +524,19 @@ class ScheduledExportService(BaseService):
             scheduled_export.save(update_fields=update_fields)
 
         # Emit audit event
-        try:
-            create_audit_event(
-                resource_type="SCHEDULED_EXPORT",
-                action="UPDATED",
-                actor_user=user,
-                tenant=tenant,
-                resource_id=str(scheduled_export.id),
-                details={
-                    "scheduled_export_id": str(scheduled_export.id),
-                    "updated_fields": update_fields,
-                    "status": scheduled_export.status,
-                },
-            )
-        except Exception as e:
-            logger.warning(
-                "Failed to create audit event for scheduled export update %s: %s",
-                str(scheduled_export.id),
-                str(e),
-            )
+        run_side_effect(
+            create_audit_event,
+            resource_type="SCHEDULED_EXPORT",
+            action="UPDATED",
+            actor_user=user,
+            tenant=tenant,
+            resource_id=str(scheduled_export.id),
+            details={
+                "scheduled_export_id": str(scheduled_export.id),
+                "updated_fields": update_fields,
+                "status": scheduled_export.status,
+            },
+        )
 
         return scheduled_export
 
@@ -545,8 +544,8 @@ class ScheduledExportService(BaseService):
     def delete_scheduled_export(
         self,
         scheduled_export_id: str,
-        tenant_id: Optional[str] = None,
-        user_id: Optional[str] = None,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
     ) -> None:
         """
         Delete a scheduled export.
@@ -575,10 +574,8 @@ class ScheduledExportService(BaseService):
         if user_id:
             from hub.apps.users.models import User
 
-            try:
+            with contextlib.suppress(User.DoesNotExist):
                 user = User.objects.get(id=user_id, tenant_id=effective_tenant_id)
-            except User.DoesNotExist:
-                pass
 
         # Get tenant
         from hub.apps.tenants.models import Tenant
@@ -586,24 +583,18 @@ class ScheduledExportService(BaseService):
         tenant = Tenant.objects.get(id=effective_tenant_id)
 
         # Emit audit event before deletion
-        try:
-            create_audit_event(
-                resource_type="SCHEDULED_EXPORT",
-                action="DELETED",
-                actor_user=user,
-                tenant=tenant,
-                resource_id=str(scheduled_export.id),
-                details={
-                    "scheduled_export_id": str(scheduled_export.id),
-                    "name": scheduled_export.name,
-                },
-            )
-        except Exception as e:
-            logger.warning(
-                "Failed to create audit event for scheduled export deletion %s: %s",
-                str(scheduled_export.id),
-                str(e),
-            )
+        run_side_effect(
+            create_audit_event,
+            resource_type="SCHEDULED_EXPORT",
+            action="DELETED",
+            actor_user=user,
+            tenant=tenant,
+            resource_id=str(scheduled_export.id),
+            details={
+                "scheduled_export_id": str(scheduled_export.id),
+                "name": scheduled_export.name,
+            },
+        )
 
         # Delete scheduled export
         scheduled_export.delete()
@@ -611,10 +602,10 @@ class ScheduledExportService(BaseService):
     def create_export_run(
         self,
         scheduled_export_id: str,
-        tenant_id: Optional[str] = None,
-        user_id: Optional[str] = None,
-        prefect_flow_run_id: Optional[str] = None,
-        idempotency_key: Optional[str] = None,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+        prefect_flow_run_id: str | None = None,
+        idempotency_key: str | None = None,
     ) -> ScheduledExportRun:
         """
         Create a scheduled export run. Used by internal API.
@@ -663,24 +654,15 @@ class ScheduledExportService(BaseService):
                     return r
 
         # Check plan limit for export runs per month (Phase 25.4.1)
-        from datetime import datetime, timedelta
-
-        from django.utils import timezone
-
         from hub.apps.tenants.services import PlanLimitService
 
-        now = timezone.now()
-        month_start = datetime(now.year, now.month, 1, tzinfo=now.tzinfo)
-        current_month_runs_count = ScheduledExportRun.objects.filter(
-            scheduled_export__tenant_id=effective_tenant_id, created_at__gte=month_start
-        ).count()
         plan_limit_service = PlanLimitService(
-            tenant_id=effective_tenant_id, user_id=effective_user_id
+            tenant_id=effective_tenant_id,
+            user_id=effective_user_id,
         )
         plan_limit_service.check_limit(
             tenant_id=effective_tenant_id,
             limit_key="max_export_runs_per_month",
-            current_usage=current_month_runs_count,
             delta=1,
         )
 
@@ -698,15 +680,15 @@ class ScheduledExportService(BaseService):
     def update_export_run(
         self,
         run_id: str,
-        tenant_id: Optional[str] = None,
-        user_id: Optional[str] = None,
-        status: Optional[str] = None,
-        items_found: Optional[int] = None,
-        items_exported: Optional[int] = None,
-        items_failed: Optional[int] = None,
-        result_json: Optional[Dict[str, Any]] = None,
-        completed_at: Optional[str] = None,
-        prefect_flow_run_id: Optional[str] = None,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+        status: str | None = None,
+        items_found: int | None = None,
+        items_exported: int | None = None,
+        items_failed: int | None = None,
+        result_json: dict[str, Any] | None = None,
+        completed_at: str | None = None,
+        prefect_flow_run_id: str | None = None,
     ) -> ScheduledExportRun:
         """
         Update a scheduled export run. Used by internal API.

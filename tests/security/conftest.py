@@ -5,6 +5,8 @@ Shared fixtures for two-tenant setup and authenticated clients.
 Per tasks 29.1.5. Real DB; no mocks.
 """
 
+import uuid
+
 import pytest
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient
@@ -20,20 +22,20 @@ def two_tenant_setup(db):
     """Create two tenants with one active user each. Returns (tenant_a, tenant_b, user_a, user_b)."""
     tenant_a = Tenant.objects.create(
         name="Security Test Tenant A",
-        slug="security-tenant-a",
+        slug=f"security-tenant-a-{uuid.uuid4().hex[:8]}",
     )
     tenant_b = Tenant.objects.create(
         name="Security Test Tenant B",
-        slug="security-tenant-b",
+        slug=f"security-tenant-b-{uuid.uuid4().hex[:8]}",
     )
     user_a = User.objects.create_user(
-        email="security-a@example.com",
+        email=f"security-a-{uuid.uuid4().hex[:8]}@example.com",
         password="testpass123",
         tenant=tenant_a,
         status=UserStatus.ACTIVE,
     )
     user_b = User.objects.create_user(
-        email="security-b@example.com",
+        email=f"security-b-{uuid.uuid4().hex[:8]}@example.com",
         password="testpass123",
         tenant=tenant_b,
         status=UserStatus.ACTIVE,
@@ -46,7 +48,7 @@ def two_tenant_setup(db):
 @pytest.fixture
 def authenticated_client_per_tenant(two_tenant_setup):
     """Return (client_a, client_b) — APIClients authenticated as user_a and user_b."""
-    tenant_a, tenant_b, user_a, user_b = two_tenant_setup
+    _tenant_a, _tenant_b, user_a, user_b = two_tenant_setup
     client_a = APIClient()
     client_a.force_authenticate(user=user_a)
     client_b = APIClient()

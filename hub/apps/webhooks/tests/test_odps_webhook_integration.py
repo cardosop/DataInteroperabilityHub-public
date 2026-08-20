@@ -5,38 +5,35 @@ Tests webhook delivery, event filtering, and error handling using real HTTP serv
 without mocks or stubs. All tests use actual HTTP requests to verify end-to-end behavior.
 """
 
+import builtins
+import contextlib
 import json
-import uuid
-import time
 import threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
-from typing import Dict, Any, List, Optional
-from queue import Queue
-from urllib.parse import urlparse
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from queue import Empty, Queue
+from typing import Any
 
 import pytest
 from django.contrib.auth import get_user_model
-from django.test import TestCase, TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 
+from hub.apps.core.events.publisher import EventPublisher
+from hub.apps.tenants.models import KYCStatus, Tenant, TenantStatus
+from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
+from hub.apps.users.models import UserStatus
 from hub.apps.webhooks.models import (
+    DeliveryStatus,
     Webhook,
     WebhookDelivery,
     WebhookEventType,
     WebhookStatus,
-    DeliveryStatus,
 )
+from hub.apps.webhooks.odps_event_subscriber import get_odps_event_subscriber
 from hub.apps.webhooks.service import WebhookDeliveryService
-from hub.apps.webhooks.odps_event_subscriber import ODPSEventSubscriber, get_odps_event_subscriber
-from hub.apps.webhooks.odps_webhook_errors import (
-    ODPSWebhookValidationError,
-    ODPSWebhookPayloadError,
-)
-from hub.apps.tenants.models import Tenant, TenantStatus, KYCStatus
-from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
-from hub.apps.users.models import UserStatus
-from hub.apps.core.events.publisher import EventPublisher
-from hub.apps.core.events.bus import get_event_bus
+from tests.utils.wait_helpers import wait_for_event_persistence
 
 pytestmark = pytest.mark.django_db(transaction=True)
 User = get_user_model()
@@ -49,8 +46,14 @@ class WebhookReceiverHandler(BaseHTTPRequestHandler):
     Stores received requests in a queue for test verification.
     """
 
-    def __init__(self, request_queue: Queue, response_status: int = 200,
-                 response_delay: float = 0.0, *args, **kwargs):
+    def __init__(
+        self,
+        request_queue: Queue,
+        response_status: int = 200,
+        response_delay: float = 0.0,
+        *args,
+        **kwargs,
+    ):
         """
         Initialize handler.
 
@@ -67,37 +70,39 @@ class WebhookReceiverHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         """Handle POST requests (webhook deliveries)."""
         # Read request body
-        content_length = int(self.headers.get('Content-Length', 0))
-        body = self.rfile.read(content_length) if content_length > 0 else b''
+        content_length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(content_length) if content_length > 0 else b""
 
         # Parse headers
         headers = dict(self.headers)
 
         # Store request for verification
         request_data = {
-            'path': self.path,
-            'method': 'POST',
-            'headers': headers,
-            'body': body.decode('utf-8') if body else '',
-            'timestamp': timezone.now().isoformat(),
+            "path": self.path,
+            "method": "POST",
+            "headers": headers,
+            "body": body.decode("utf-8") if body else "",
+            "timestamp": timezone.now().isoformat(),
         }
         self.request_queue.put(request_data)
 
-        # Simulate delay if configured
+        # Simulate delay if configured (broken into small intervals for clean shutdown)
         if self.response_delay > 0:
-            time.sleep(self.response_delay)
+            remaining = self.response_delay
+            while remaining > 0:
+                time.sleep(min(remaining, 0.5))  # noqa: sleep-needed  # INTENTIONAL: simulates slow webhook receiver
+                remaining -= 0.5
 
         # Send response
         self.send_response(self.response_status)
-        self.send_header('Content-Type', 'application/json')
+        self.send_header("Content-Type", "application/json")
         self.end_headers()
 
-        response_body = json.dumps({'status': 'received'})
-        self.wfile.write(response_body.encode('utf-8'))
+        response_body = json.dumps({"status": "received"})
+        self.wfile.write(response_body.encode("utf-8"))
 
     def log_message(self, format, *args):
         """Suppress server logs during tests."""
-        pass
 
 
 class TestWebhookServer:
@@ -108,8 +113,12 @@ class TestWebhookServer:
     allowing comprehensive testing without mocks.
     """
 
-    def __init__(self, port: int = 0, response_status: int = 200,
-                 response_delay: float = 0.0):
+    __test__ = False  # Not a test class — prevent pytest collection warning
+
+    """
+    """
+
+    def __init__(self, port: int = 0, response_status: int = 200, response_delay: float = 0.0):
         """
         Initialize test webhook server.
 
@@ -122,30 +131,36 @@ class TestWebhookServer:
         self.response_status = response_status
         self.response_delay = response_delay
         self.request_queue: Queue = Queue()
-        self.server: Optional[HTTPServer] = None
-        self.thread: Optional[threading.Thread] = None
+        self.server: HTTPServer | None = None
+        self.thread: threading.Thread | None = None
 
     def start(self):
         """Start the HTTP server."""
+
         def handler_factory(*args, **kwargs):
             return WebhookReceiverHandler(
-                self.request_queue,
-                self.response_status,
-                self.response_delay,
-                *args,
-                **kwargs
+                self.request_queue, self.response_status, self.response_delay, *args, **kwargs
             )
 
         self.server = HTTPServer(("localhost", self.port), handler_factory)
+        self.server.timeout = 1  # Don't block on individual requests
         self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._shutting_down = False
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, name="webhook-test-server", daemon=True
+        )
         self.thread.start()
 
     def stop(self):
-        """Stop the HTTP server."""
+        """Stop the HTTP server without blocking on in-flight requests."""
+        self._shutting_down = True
         if self.server:
-            self.server.shutdown()
-            self.server.server_close()
+            # Use a thread to call shutdown() so it doesn't block indefinitely
+            shutdown_thread = threading.Thread(target=self.server.shutdown, daemon=True)
+            shutdown_thread.start()
+            shutdown_thread.join(timeout=5)  # Wait max 5s for clean shutdown
+            with contextlib.suppress(Exception):
+                self.server.server_close()
             self.server = None
             self.thread = None
 
@@ -157,7 +172,7 @@ class TestWebhookServer:
         """Return number of requests in queue without consuming. Use for wait conditions."""
         return self.request_queue.qsize()
 
-    def get_received_requests(self, timeout: float = 5.0) -> List[Dict[str, Any]]:
+    def get_received_requests(self, timeout: float = 5.0) -> list[dict[str, Any]]:
         """
         Get all received requests (consumes from queue).
 
@@ -174,7 +189,7 @@ class TestWebhookServer:
             try:
                 request = self.request_queue.get(timeout=0.1)
                 requests.append(request)
-            except Exception:
+            except Empty:
                 if time.time() - start_time >= timeout:
                     break
 
@@ -183,10 +198,8 @@ class TestWebhookServer:
     def clear_requests(self):
         """Clear all received requests."""
         while not self.request_queue.empty():
-            try:
+            with contextlib.suppress(builtins.BaseException):
                 self.request_queue.get_nowait()
-            except:
-                pass
 
     def __enter__(self):
         self.start()
@@ -196,19 +209,29 @@ class TestWebhookServer:
         self.stop()
 
 
-class ODPSWebhookIntegrationTest(TestCase):
+@override_settings(WEBHOOK_ASYNC_DELIVERY=False)
+class ODPSWebhookIntegrationTest(TransactionTestCase):
     """
     Comprehensive integration tests for ODPS webhook delivery.
 
     Uses real HTTP servers to test webhook delivery without mocks.
+    Runs with WEBHOOK_ASYNC_DELIVERY=False so deliveries happen synchronously
+    (no RQ worker needed in test container).
     """
+
+    reset_sequences = False
+    serialized_rollback = False
+
+    def _fixture_teardown(self):
+        """Skip TRUNCATE CASCADE to avoid timeout."""
 
     def setUp(self):
         """Set up test fixtures."""
+        uid = uuid.uuid4().hex[:8]
         # Create tenant
         self.tenant = Tenant.objects.create(
-            name="Test Tenant",
-            slug="test-tenant",
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.VERIFIED,
         )
@@ -216,7 +239,7 @@ class ODPSWebhookIntegrationTest(TestCase):
 
         # Create user
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"test-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -270,7 +293,7 @@ class ODPSWebhookIntegrationTest(TestCase):
             self.assertEqual(count, 1, "Webhook should be triggered")
 
             # Wait for delivery
-            time.sleep(0.5)
+            wait_for_event_persistence()
 
             # Verify delivery record
             deliveries = WebhookDelivery.objects.filter(webhook=webhook)
@@ -287,25 +310,25 @@ class ODPSWebhookIntegrationTest(TestCase):
             self.assertEqual(len(received_requests), 1, "Webhook should be delivered")
 
             request = received_requests[0]
-            self.assertEqual(request['method'], 'POST')
+            self.assertEqual(request["method"], "POST")
 
             # Verify payload structure
-            payload = json.loads(request['body'])
-            self.assertEqual(payload['event_type'], WebhookEventType.ODPS_CREATED)
-            self.assertEqual(payload['resource_type'], "ODPS")
-            self.assertEqual(payload['resource_id'], contract_id)
-            self.assertEqual(payload['data'], event_data)
-            self.assertIn('timestamp', payload)
+            payload = json.loads(request["body"])
+            self.assertEqual(payload["event_type"], WebhookEventType.ODPS_CREATED)
+            self.assertEqual(payload["resource_type"], "ODPS")
+            self.assertEqual(payload["resource_id"], contract_id)
+            self.assertEqual(payload["data"], event_data)
+            self.assertIn("timestamp", payload)
 
             # Verify headers
-            headers = request['headers']
-            self.assertIn('X-Webhook-Signature', headers)
-            self.assertIn('X-Webhook-Event-Type', headers)
-            self.assertEqual(headers['X-Webhook-Event-Type'], WebhookEventType.ODPS_CREATED)
-            self.assertEqual(headers['Content-Type'], 'application/json')
+            headers = request["headers"]
+            self.assertIn("X-Webhook-Signature", headers)
+            self.assertIn("X-Webhook-Event-Type", headers)
+            self.assertEqual(headers["X-Webhook-Event-Type"], WebhookEventType.ODPS_CREATED)
+            self.assertEqual(headers["Content-Type"], "application/json")
 
             # Verify signature matches
-            signature = headers['X-Webhook-Signature']
+            signature = headers["X-Webhook-Signature"]
             self.assertEqual(signature, delivery.signature)
 
     def test_odps_webhook_event_filtering(self):
@@ -318,10 +341,11 @@ class ODPSWebhookIntegrationTest(TestCase):
         - Webhooks subscribed to different events don't receive unrelated deliveries
         """
         # Start multiple webhook receiver servers
-        with TestWebhookServer() as server1, \
-             TestWebhookServer() as server2, \
-             TestWebhookServer() as server3:
-
+        with (
+            TestWebhookServer() as server1,
+            TestWebhookServer() as server2,
+            TestWebhookServer() as server3,
+        ):
             # Create webhook subscribed to ODPS_CREATED
             webhook1 = Webhook.objects.create(
                 tenant=self.tenant,
@@ -374,7 +398,7 @@ class ODPSWebhookIntegrationTest(TestCase):
             self.assertEqual(count, 2, "Two webhooks should receive ODPS_CREATED event")
 
             # Wait for deliveries
-            time.sleep(0.5)
+            wait_for_event_persistence()
 
             # Verify deliveries
             deliveries1 = WebhookDelivery.objects.filter(webhook=webhook1)
@@ -414,7 +438,7 @@ class ODPSWebhookIntegrationTest(TestCase):
             self.assertEqual(count, 2, "Two webhooks should receive ODPS_UPDATED event")
 
             # Wait for deliveries
-            time.sleep(0.5)
+            wait_for_event_persistence()
 
             # Verify deliveries
             deliveries1 = WebhookDelivery.objects.filter(webhook=webhook1)
@@ -460,7 +484,7 @@ class ODPSWebhookIntegrationTest(TestCase):
             )
 
             # Wait for delivery attempt
-            time.sleep(0.5)
+            wait_for_event_persistence()
 
             # Verify delivery record
             delivery = WebhookDelivery.objects.filter(webhook=webhook).first()
@@ -494,7 +518,7 @@ class ODPSWebhookIntegrationTest(TestCase):
             )
 
             # Wait for delivery attempt
-            time.sleep(0.5)
+            wait_for_event_persistence()
 
             # Verify delivery record
             delivery = WebhookDelivery.objects.filter(webhook=webhook).first()
@@ -538,7 +562,7 @@ class ODPSWebhookIntegrationTest(TestCase):
         )
 
         # Wait for delivery attempt
-        time.sleep(1.0)
+        wait_for_event_persistence(timeout=2.0)
 
         # Verify delivery record
         delivery = WebhookDelivery.objects.filter(webhook=webhook).first()
@@ -547,6 +571,7 @@ class ODPSWebhookIntegrationTest(TestCase):
         # Connection errors are recoverable
         self.assertIn(delivery.status, [DeliveryStatus.FAILED, DeliveryStatus.PENDING])
 
+    @override_settings(WEBHOOK_REQUEST_TIMEOUT=2)
     def test_odps_webhook_error_handling_timeout(self):
         """
         Test ODPS webhook error handling for timeout errors.
@@ -556,8 +581,8 @@ class ODPSWebhookIntegrationTest(TestCase):
         - Delivery record is updated with error information
         - Retry is scheduled for recoverable errors
         """
-        # Start server with delay longer than timeout
-        with TestWebhookServer(response_status=200, response_delay=35.0) as server:
+        # Start server with delay longer than WEBHOOK_REQUEST_TIMEOUT (2s)
+        with TestWebhookServer(response_status=200, response_delay=5.0) as server:
             webhook = Webhook.objects.create(
                 tenant=self.tenant,
                 name="ODPS Webhook",
@@ -579,8 +604,8 @@ class ODPSWebhookIntegrationTest(TestCase):
                 event_data=event_data,
             )
 
-            # Wait for delivery attempt (timeout is 30 seconds)
-            time.sleep(1.0)
+            # Wait for delivery attempt (WEBHOOK_REQUEST_TIMEOUT is 2 seconds)
+            wait_for_event_persistence(timeout=2.0)
 
             # Verify delivery record
             delivery = WebhookDelivery.objects.filter(webhook=webhook).first()
@@ -621,7 +646,7 @@ class ODPSWebhookIntegrationTest(TestCase):
             )
 
             # Wait for delivery attempt
-            time.sleep(0.5)
+            wait_for_event_persistence()
 
             # Verify delivery record
             delivery = WebhookDelivery.objects.filter(webhook=webhook).first()
@@ -657,7 +682,7 @@ class ODPSWebhookIntegrationTest(TestCase):
             publisher = EventPublisher(
                 service_name="contract_service",
                 tenant_id=str(self.tenant.id),
-                user_id=str(self.user.id)
+                user_id=str(self.user.id),
             )
 
             # Publish ODPS event
@@ -670,7 +695,7 @@ class ODPSWebhookIntegrationTest(TestCase):
                     "status": "ACTIVE",
                     "odps_version": "4.1",
                     "original_format": "JSON",
-                }
+                },
             )
 
             self.assertIsNotNone(event_id, "Event should be published")
@@ -691,14 +716,14 @@ class ODPSWebhookIntegrationTest(TestCase):
                     "service": "contract_service",
                     "tenant_id": str(self.tenant.id),
                     "user_id": str(self.user.id),
-                }
+                },
             }
 
             # Handle event (this triggers webhook delivery)
             subscriber._handle_odps_event(event)
 
             # Wait for webhook delivery
-            time.sleep(1.0)
+            wait_for_event_persistence(timeout=2.0)
 
             # Verify webhook was delivered
             deliveries = WebhookDelivery.objects.filter(webhook=webhook)
@@ -713,9 +738,9 @@ class ODPSWebhookIntegrationTest(TestCase):
             self.assertEqual(len(received_requests), 1, "Webhook should be received")
 
             request = received_requests[0]
-            payload = json.loads(request['body'])
-            self.assertEqual(payload['event_type'], "odps.created")
-            self.assertEqual(payload['data']['contract_id'], contract_id)
+            payload = json.loads(request["body"])
+            self.assertEqual(payload["event_type"], "odps.created")
+            self.assertEqual(payload["data"]["contract_id"], contract_id)
 
     def test_odps_webhook_all_event_types(self):
         """
@@ -772,12 +797,11 @@ class ODPSWebhookIntegrationTest(TestCase):
                 self.assertEqual(count, 1, f"Webhook should be triggered for {event_type}")
 
                 # Wait for delivery
-                time.sleep(0.3)
+                wait_for_event_persistence()
 
                 # Verify delivery
                 delivery = WebhookDelivery.objects.filter(
-                    webhook=webhook,
-                    event_type=event_type
+                    webhook=webhook, event_type=event_type
                 ).first()
                 self.assertIsNotNone(delivery, f"Delivery should exist for {event_type}")
                 self.assertEqual(delivery.event_type, event_type)
@@ -832,7 +856,7 @@ class ODPSWebhookIntegrationTest(TestCase):
             self.assertEqual(count, 1, "Only active webhook should be triggered")
 
             # Wait for delivery
-            time.sleep(0.5)
+            wait_for_event_persistence()
 
             # Verify only active webhook has delivery
             active_deliveries = WebhookDelivery.objects.filter(webhook=active_webhook)
@@ -840,4 +864,3 @@ class ODPSWebhookIntegrationTest(TestCase):
 
             inactive_deliveries = WebhookDelivery.objects.filter(webhook=inactive_webhook)
             self.assertEqual(inactive_deliveries.count(), 0)
-

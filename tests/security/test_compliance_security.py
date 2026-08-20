@@ -14,14 +14,12 @@ from rest_framework.test import APIClient
 from hub.apps.assets.models import Asset, AssetStatus
 from hub.apps.compliance.models import ComplianceRun, ComplianceRunStatus, RiskLevel
 from hub.apps.jobs.models import Job, JobStatus, JobType
-from hub.apps.tenants.models import Tenant
-from hub.apps.users.models import UserStatus
 
 User = __import__("django.contrib.auth", fromlist=["get_user_model"]).get_user_model()
 
 # All tests use default django_db (rollback). Run with TEST_DB_SUFFIX=phase13 to avoid deadlock
 # when pytest+runserver share hub_test_test_shared (validation script runs this file with phase13).
-pytestmark = pytest.mark.django_db
+pytestmark = pytest.mark.django_db(transaction=True)
 
 
 def test_compliance_runs_list_returns_401_when_unauthenticated():

@@ -16,11 +16,6 @@ export function parseBool(value: string | undefined): boolean {
   return v === 'true' || v === '1';
 }
 
-/** When false, Toast notifications are disabled (no-op). Default: true. */
-export const FEATURE_TOAST_ENABLED = parseBool(
-  import.meta.env.VITE_FEATURE_TOAST_ENABLED as string | undefined
-);
-
 /** When false, Breadcrumbs navigation is hidden. Default: true. */
 export const FEATURE_BREADCRUMBS_ENABLED = parseBool(
   import.meta.env.VITE_FEATURE_BREADCRUMBS_ENABLED as string | undefined
@@ -29,4 +24,11 @@ export const FEATURE_BREADCRUMBS_ENABLED = parseBool(
 /** When false, resource pickers (AssetPicker, ContractPicker, etc.) render plain text inputs for manual UUID entry. Default: true. */
 export const FEATURE_RESOURCE_PICKERS_ENABLED = parseBool(
   import.meta.env.VITE_FEATURE_RESOURCE_PICKERS_ENABLED as string | undefined
+);
+
+/** When false, advanced/non-core sidebar items (Mesh, Virtualization, Semantic,
+ *  AI, Communities, Developer, BaaS, ML, Observability, Transformation) are
+ *  hidden from the sidebar navigation. Default: true (all visible). */
+export const FEATURE_SIDEBAR_ADVANCED = parseBool(
+  import.meta.env.VITE_FEATURE_SIDEBAR_ADVANCED as string | undefined
 );

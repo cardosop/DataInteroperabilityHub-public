@@ -4,16 +4,17 @@ Tests for Internal Worker API (run lifecycle, process-export, config, auth).
 No mocks: real DB, real ScheduledExportRun, real services (ScheduledExportService, BusinessRules, etc.).
 """
 
+import contextlib
 import uuid
-from datetime import timedelta
 
 import pytest
-from django.test import TransactionTestCase
+from django.db.transaction import TransactionManagementError
+from django.test import TestCase
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from hub.apps.assets.models import Asset
+from hub.apps.assets.models import Asset, AssetStatus
 from hub.apps.audit.models import AuditEvent
 from hub.apps.auth.models import APIKey
 from hub.apps.datasets.models import Dataset
@@ -31,7 +32,7 @@ from hub.apps.testing.billing_support import ensure_tenant_has_active_subscripti
 from hub.apps.users.models import User, UserStatus
 
 pytestmark = [
-    pytest.mark.django_db(transaction=True),
+    pytest.mark.django_db,
     pytest.mark.timeout(600),
 ]
 
@@ -49,21 +50,36 @@ def _create_worker_api_key(tenant, user):
     return plaintext
 
 
-class InternalWorkerAPITest(TransactionTestCase):
+class InternalWorkerAPITest(TestCase):
     """
     All Internal Worker API tests in one TransactionTestCase to reduce DB flushes.
 
     Covers: run lifecycle, auth, config masking, process-export.
     """
 
-    # Disable automatic database flush to avoid foreign key constraint issues
-    reset_sequences = False
-    serialized_rollback = False
+    @classmethod
+    def tearDownClass(cls):
+        with contextlib.suppress(TransactionManagementError):
+            super().tearDownClass()
 
     @classmethod
-    def _fixture_teardown(cls):
-        """Override to skip database flush for internal API tests."""
-        pass
+    def setUpClass(cls):
+        # Recover from a poisoned connection left by a prior test class's
+        # teardown (see TestHubAPIConnectivity for the full explanation).
+        from django.db import connections
+
+        for alias in connections:
+            conn = connections[alias]
+            conn.closed_in_transaction = False
+            conn.in_atomic_block = False
+            conn.needs_rollback = False
+            conn.savepoint_ids = []
+            conn.atomic_blocks = []
+            if conn.connection is not None and conn.connection.closed:
+                conn.connection = None
+            with contextlib.suppress(Exception):
+                conn.ensure_connection()
+        super().setUpClass()
 
     def setUp(self):
         self.client = APIClient()
@@ -92,8 +108,7 @@ class InternalWorkerAPITest(TransactionTestCase):
             tenant=self.tenant,
             key="test-asset",
             name="Test Asset",
-            status="ACTIVE",
-            visibility="PUBLIC",
+            status=AssetStatus.PUBLIC,
             dq_status="PASSED",
             compliance_status="COMPLIANT",
             version=1,
@@ -204,6 +219,12 @@ class InternalWorkerAPITest(TransactionTestCase):
         r2 = self.client.post("/api/v1/scheduled-exports/internal/runs/", payload, format="json")
         self.assertEqual(r2.status_code, status.HTTP_200_OK)
         self.assertEqual(r2.data["id"], run_id)
+        # Idempotency: exactly one run exists, not two
+        self.assertEqual(
+            ScheduledExportRun.objects.filter(scheduled_export=self.scheduled_export).count(),
+            1,
+            "Idempotency key replay must not create a second run",
+        )
 
     def test_patch_run_completed(self):
         """PATCH run to COMPLETED updates last_run_at and last_run_status."""
@@ -275,6 +296,7 @@ class InternalWorkerAPITest(TransactionTestCase):
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertTrue(response.content, f"Response body must be non-empty for {response.status_code}")
 
     def test_reject_invalid_token(self):
         self.client.credentials(HTTP_AUTHORIZATION="ApiKey invalid-key-12345")
@@ -284,6 +306,7 @@ class InternalWorkerAPITest(TransactionTestCase):
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertTrue(response.content, f"Response body must be non-empty for {response.status_code}")
 
     def test_reject_token_without_scope(self):
         plaintext = APIKey.generate_key()
@@ -301,6 +324,7 @@ class InternalWorkerAPITest(TransactionTestCase):
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertTrue(response.content, f"Response body must be non-empty for {response.status_code}")
 
     def test_reject_wrong_tenant(self):
         import uuid
@@ -546,6 +570,7 @@ class InternalWorkerAPITest(TransactionTestCase):
         url = f"/api/v1/scheduled-exports/internal/config/{uuid.uuid4()}/"
         response = self.client.get(url)
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertTrue(response.content, f"Response body must be non-empty for {response.status_code}")
 
     def test_patch_run_nonexistent_run_returns_404(self):
         """PATCH run with non-existent run_id returns 404."""
@@ -556,6 +581,7 @@ class InternalWorkerAPITest(TransactionTestCase):
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertTrue(response.content, f"Response body must be non-empty for {response.status_code}")
 
     def test_create_run_missing_scheduled_export_id_returns_400(self):
         """POST internal/runs/ without scheduled_export_id returns 400."""
@@ -567,8 +593,8 @@ class InternalWorkerAPITest(TransactionTestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
-    def test_patch_run_invalid_completed_at_ignored_or_400(self):
-        """PATCH run with invalid completed_at returns 200 (ignored) or 400."""
+    def test_patch_run_invalid_completed_at_rejected_by_serializer(self):
+        """PATCH run with invalid completed_at returns 400 (serializer DateTimeField rejects it)."""
         self._auth()
         r_create = self.client.post(
             "/api/v1/scheduled-exports/internal/runs/",
@@ -581,13 +607,15 @@ class InternalWorkerAPITest(TransactionTestCase):
             {"completed_at": "not-a-date"},
             format="json",
         )
-        self.assertIn(
-            response.status_code,
-            (status.HTTP_200_OK, status.HTTP_400_BAD_REQUEST),
-        )
+        # Serializer DateTimeField rejects "not-a-date" before it reaches
+        # the service-layer parse_datetime guard
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        # Verify completed_at was NOT updated on the run
+        run = ScheduledExportRun.objects.get(id=run_id)
+        self.assertIsNone(run.completed_at)
 
 
-class InternalWorkerAPIIntegrationTest(TransactionTestCase):
+class InternalWorkerAPIIntegrationTest(TestCase):
     """
     Integration tests for scheduled export workflow.
 
@@ -601,7 +629,6 @@ class InternalWorkerAPIIntegrationTest(TransactionTestCase):
     @classmethod
     def _fixture_teardown(cls):
         """Override to skip database flush for integration tests."""
-        pass
 
     def setUp(self):
         self.client = APIClient()

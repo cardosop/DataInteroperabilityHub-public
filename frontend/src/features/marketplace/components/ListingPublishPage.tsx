@@ -10,10 +10,53 @@ import { useAssets } from '../../assets/hooks/useAssets';
 import { LoadingSpinner } from '../../../shared/components/LoadingSpinner';
 import { ErrorDisplay } from '../../../shared/components/ErrorDisplay';
 import { PricingModel } from '../../../shared/types/marketplace';
+import { isApiError } from '../../../shared/types/api';
+import { useTranslation } from '../../../shared/i18n/useTranslation';
 import './ListingPublishPage.css';
+import { Button } from '../../../shared/components/Button';
+
+/**
+ * Phase 250.3.A.3 — KYC remediation banner shown when the publish
+ * endpoint rejects with ``code === "TENANT_KYC_NOT_VERIFIED"``.
+ *
+ * The detection logic walks the structured ApiError shape:
+ * ``error.error.code === "TENANT_KYC_NOT_VERIFIED"``. The
+ * remediation URL is read from ``details.remediation_url`` (the
+ * backend always stamps it as ``/settings/billing/kyc`` per
+ * ``hub/apps/marketplace/business_rules.py:validate_tenant_kyc``)
+ * — we read it from the response rather than hard-coding so a
+ * future backend change to the remediation URL is honoured
+ * automatically.
+ *
+ * Falls back to a default ``/settings/billing/kyc`` link if the
+ * backend forgot to stamp the URL (defensive — should never fire
+ * in practice since the structured-error contract guarantees the
+ * field).
+ */
+function getKycRemediation(error: unknown): {
+  blocked: boolean;
+  remediationUrl: string;
+  kycStatus?: string;
+} {
+  if (!isApiError(error)) {
+    return { blocked: false, remediationUrl: '/settings/billing/kyc' };
+  }
+  if (error.error.code !== 'TENANT_KYC_NOT_VERIFIED') {
+    return { blocked: false, remediationUrl: '/settings/billing/kyc' };
+  }
+  const details = (error.error.details ?? {}) as Record<string, unknown>;
+  const url = typeof details.remediation_url === 'string'
+    ? details.remediation_url
+    : '/settings/billing/kyc';
+  const kycStatus = typeof details.kyc_status === 'string'
+    ? details.kyc_status
+    : undefined;
+  return { blocked: true, remediationUrl: url, kycStatus };
+}
 
 export function ListingPublishPage() {
   const navigate = useNavigate();
+  const { t } = useTranslation();
   const createMutation = useCreateListing();
   // Only ACTIVE assets can be listed (business rule); filter to avoid user selecting DRAFT
   const { data: assetsData } = useAssets({ page_size: 100, ordering: 'name', status: 'ACTIVE' });
@@ -24,6 +67,8 @@ export function ListingPublishPage() {
     description: '',
     license_summary: '',
     pricing_model: PricingModel.FREE as PricingModel,
+    price_amount: '',
+    currency: 'USD',
     intended_use: [] as string[],
     restricted_use: [] as string[],
   });
@@ -98,37 +143,74 @@ export function ListingPublishPage() {
         throw new Error('Description or title is required for listing creation');
       }
       
+      const priceAmount = formData.price_amount.trim() ? parseFloat(formData.price_amount) : undefined;
       const listing = await createMutation.mutateAsync({
         asset_id: formData.asset_id.trim(),
         title: formData.title.trim(),
         short_description: shortDescription, // API requires short_description (non-empty)
-        long_description: formData.description.trim() || undefined, // Use description as long_description if provided
+        long_description: formData.description.trim() || undefined,
         pricing_model: formData.pricing_model,
-        // Note: intended_use, restricted_use, license_summary are not supported by ListingCreateSerializer
-        // They may be stored in metadata_json later if needed
+        price_amount: priceAmount,
+        currency: priceAmount ? formData.currency : undefined,
       });
       navigate(`/marketplace/listings/${listing.id}`);
-    } catch (error) {
+    } catch {
       // Error handled by mutation
     }
   };
 
   return (
-    <div className="listing-publish-page">
+    // Phase 226.F1.b — testid for stable e2e selector.
+    <div className="listing-publish-page" data-testid="listing-publish-page">
       <div className="listing-publish-header">
-        <button onClick={() => navigate('/marketplace')} className="btn-back" type="button">
+        <Button onClick={() => navigate('/marketplace')} variant="ghost">
           ← Back to Marketplace
-        </button>
+        </Button>
         <h1>Publish Listing</h1>
       </div>
 
-      {createMutation.isError && (
-        <ErrorDisplay
-          error={createMutation.error}
-          title="Failed to create listing"
-          onRetry={() => createMutation.reset()}
-        />
-      )}
+      {createMutation.isError && (() => {
+        // Phase 250.3.A.3 — when the rejection is the structured
+        // KYC gate, surface the localised remediation banner with
+        // the verification call-to-action. Otherwise fall through
+        // to the generic ErrorDisplay.
+        const kyc = getKycRemediation(createMutation.error);
+        if (kyc.blocked) {
+          return (
+            <div
+              role="alert"
+              aria-label={t('marketplace.publish.kyc_blocked.aria_label')}
+              data-testid="kyc-blocked-banner"
+              className="error-display error-display-kyc"
+            >
+              <h3>{t('marketplace.publish.kyc_blocked.heading')}</h3>
+              <p>{t('marketplace.publish.kyc_blocked.body')}</p>
+              {kyc.kycStatus && (
+                <p>
+                  <strong>
+                    {t('marketplace.publish.kyc_blocked.status_label')}
+                  </strong>{' '}
+                  <code>{kyc.kycStatus}</code>
+                </p>
+              )}
+              <a
+                href={kyc.remediationUrl}
+                className="kyc-remediation-link"
+                data-testid="kyc-remediation-link"
+              >
+                {t('marketplace.publish.kyc_blocked.cta_label')}
+              </a>
+            </div>
+          );
+        }
+        return (
+          <ErrorDisplay
+            error={createMutation.error}
+            title="Failed to create listing"
+            onRetry={() => createMutation.reset()}
+          />
+        );
+      })()}
 
       <form onSubmit={handleSubmit} className="listing-publish-form">
         <div className="form-section">
@@ -141,7 +223,7 @@ export function ListingPublishPage() {
             <select
               id="asset_id"
               value={formData.asset_id}
-              onChange={(e) => setFormData({ ...formData, asset_id: e.target.value })}
+              onChange={(e) => setFormData((prev) => ({ ...prev, asset_id: e.target.value }))}
               className={errors.asset_id ? 'error' : ''}
             >
               <option value="">Select an asset...</option>
@@ -162,7 +244,7 @@ export function ListingPublishPage() {
               id="title"
               type="text"
               value={formData.title}
-              onChange={(e) => setFormData({ ...formData, title: e.target.value })}
+              onChange={(e) => setFormData((prev) => ({ ...prev, title: e.target.value }))}
               placeholder="Enter listing title"
               className={errors.title ? 'error' : ''}
             />
@@ -174,7 +256,7 @@ export function ListingPublishPage() {
             <textarea
               id="description"
               value={formData.description}
-              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+              onChange={(e) => setFormData((prev) => ({ ...prev, description: e.target.value }))}
               rows={4}
               placeholder="Enter listing description..."
             />
@@ -185,7 +267,7 @@ export function ListingPublishPage() {
             <textarea
               id="license_summary"
               value={formData.license_summary}
-              onChange={(e) => setFormData({ ...formData, license_summary: e.target.value })}
+              onChange={(e) => setFormData((prev) => ({ ...prev, license_summary: e.target.value }))}
               rows={3}
               placeholder="Enter license summary..."
             />
@@ -200,7 +282,7 @@ export function ListingPublishPage() {
             <select
               id="pricing_model"
               value={formData.pricing_model}
-              onChange={(e) => setFormData({ ...formData, pricing_model: e.target.value as PricingModel })}
+              onChange={(e) => setFormData((prev) => ({ ...prev, pricing_model: e.target.value as PricingModel }))}
             >
               <option value={PricingModel.FREE}>Free</option>
               <option value={PricingModel.FREE_AUTO_APPROVE}>Free (Auto-approve)</option>
@@ -211,6 +293,34 @@ export function ListingPublishPage() {
               {formData.pricing_model === PricingModel.FREE_AUTO_APPROVE && 'Listing is free, automatically approved'}
               {formData.pricing_model === PricingModel.REQUEST_APPROVAL && 'Listing requires approval for access'}
             </p>
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="price_amount">Price per Unit</label>
+            <input
+              id="price_amount"
+              name="price_amount"
+              type="number"
+              min="0"
+              step="0.01"
+              value={formData.price_amount}
+              onChange={(e) => setFormData((prev) => ({ ...prev, price_amount: e.target.value }))}
+              placeholder="0.00 (leave empty for free)"
+            />
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="currency">Currency</label>
+            <select
+              id="currency"
+              name="currency"
+              value={formData.currency}
+              onChange={(e) => setFormData((prev) => ({ ...prev, currency: e.target.value }))}
+            >
+              <option value="USD">USD</option>
+              <option value="EUR">EUR</option>
+              <option value="GBP">GBP</option>
+            </select>
           </div>
         </div>
 
@@ -233,9 +343,9 @@ export function ListingPublishPage() {
                 }}
                 placeholder="Enter intended use and press Enter"
               />
-              <button type="button" onClick={handleAddIntendedUse} className="btn-secondary">
+              <Button onClick={handleAddIntendedUse} variant="secondary">
                 Add
-              </button>
+              </Button>
             </div>
             {formData.intended_use.length > 0 && (
               <div className="tag-list">
@@ -271,9 +381,9 @@ export function ListingPublishPage() {
                 }}
                 placeholder="Enter restricted use and press Enter"
               />
-              <button type="button" onClick={handleAddRestrictedUse} className="btn-secondary">
+              <Button onClick={handleAddRestrictedUse} variant="secondary">
                 Add
-              </button>
+              </Button>
             </div>
             {formData.restricted_use.length > 0 && (
               <div className="tag-list">
@@ -295,19 +405,16 @@ export function ListingPublishPage() {
         </div>
 
         <div className="form-actions">
-          <button
-            type="button"
-            onClick={() => navigate('/marketplace')}
-            className="btn-secondary"
-            disabled={createMutation.isPending}
-          >
+          <Button
+ onClick={() => navigate('/marketplace')}
+ variant="secondary"
+ loading={createMutation.isPending}>
             Cancel
-          </button>
-          <button
-            type="submit"
-            className="btn-primary"
-            disabled={createMutation.isPending}
-          >
+          </Button>
+          <Button
+ type="submit"
+ variant="primary"
+ loading={createMutation.isPending}>
             {createMutation.isPending ? (
               <>
                 <LoadingSpinner size="small" />
@@ -316,7 +423,7 @@ export function ListingPublishPage() {
             ) : (
               'Create Listing'
             )}
-          </button>
+          </Button>
         </div>
       </form>
     </div>

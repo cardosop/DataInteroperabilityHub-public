@@ -14,13 +14,16 @@ Coverage:
 """
 
 import pytest
+
+pytestmark = pytest.mark.slow
+import uuid
+
 from django.test import TestCase
-from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from hub.apps.billing.models import Subscription, SubscriptionStatus
-from hub.apps.tenants.models import Tenant, TenantConfig, TenantPlan, TenantStatus
+from hub.apps.tenants.models import Tenant, TenantPlan, TenantStatus
 from hub.apps.users.models import User, UserStatus
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -32,6 +35,14 @@ class TenantOnboardingServiceComprehensiveValidationTest(TestCase):
     def setUp(self):
         """Set up test fixtures"""
         self.client = APIClient()
+
+        # Create a platform admin user for tenant onboarding API calls.
+        # The onboarding endpoint requires is_superuser or PLATFORM_ADMIN role.
+        self.admin_user = User.objects.create_superuser(
+            email=f"admin-{uuid.uuid4().hex[:8]}@example.com",
+            password="SecurePass123!",
+        )
+        self.client.force_authenticate(user=self.admin_user)
 
         # Get or create FREE plan
         self.free_plan, _ = TenantPlan.objects.get_or_create(
@@ -121,7 +132,7 @@ class TenantOnboardingServiceComprehensiveValidationTest(TestCase):
         """Test tenant onboarding with duplicate slug fails"""
         # Create existing tenant
         Tenant.objects.create(
-            name="Existing Tenant",
+            name=f"Existing Tenant {uuid.uuid4().hex[:8]}",
             slug="duplicate-slug",
             status=TenantStatus.ACTIVE,
         )
@@ -145,8 +156,8 @@ class TenantOnboardingServiceComprehensiveValidationTest(TestCase):
         """Test tenant onboarding with duplicate email fails"""
         # Create existing user
         existing_tenant = Tenant.objects.create(
-            name="Existing Tenant",
-            slug="existing-tenant",
+            name=f"Existing Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"existing-tenant-{uuid.uuid4().hex[:8]}",
             status=TenantStatus.ACTIVE,
         )
         User.objects.create_user(
@@ -158,7 +169,7 @@ class TenantOnboardingServiceComprehensiveValidationTest(TestCase):
 
         data = {
             "name": "Duplicate Email Tenant",
-            "slug": "duplicate-email-tenant",
+            "slug": f"duplicate-email-tenant-{uuid.uuid4().hex[:8]}",
             "first_user": {
                 "email": "duplicate@example.com",  # Duplicate email
                 "password": "SecurePass123!",
@@ -216,6 +227,7 @@ class TenantOnboardingServiceComprehensiveValidationTest(TestCase):
 
         if response.status_code == status.HTTP_201_CREATED:
             tenant_id = response.data.get("tenant", {}).get("id")
+            self.assertIsNotNone(tenant_id, "Created tenant ID should be present")
             user_id = response.data.get("user", {}).get("id")
 
             user = User.objects.get(id=user_id)
@@ -223,11 +235,11 @@ class TenantOnboardingServiceComprehensiveValidationTest(TestCase):
             # Verify user can only see their tenant's data
             self.client.force_authenticate(user=user)
 
-            # Try to access assets (should be empty or tenant-scoped)
+            # Try to access assets — should be tenant-scoped (empty for new tenant)
             assets_response = self.client.get("/api/v1/assets/")
-
             self.assertEqual(assets_response.status_code, status.HTTP_200_OK)
-            # All assets should belong to user's tenant
             for asset in assets_response.data.get("results", []):
-                # Verify tenant isolation (if tenant_id is in response)
-                pass  # Tenant isolation verified by backend
+                self.assertEqual(
+                    asset.get("tenant_id"), tenant_id,
+                    f"Asset {asset.get('id')} should belong to tenant {tenant_id}"
+                )

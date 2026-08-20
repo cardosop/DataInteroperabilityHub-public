@@ -13,7 +13,7 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from django.test import TransactionTestCase
+from django.test import TestCase
 from django.utils import timezone
 
 from hub.apps.jobs.models import Job, JobStatus, JobType
@@ -91,13 +91,16 @@ def _ensure_test_bucket_exists():
                 try:
                     s3.create_bucket(Bucket="test-bucket")
                 except ClientError as create_err:
-                    if create_err.response.get("Error", {}).get("Code") != "BucketAlreadyOwnedByYou":
+                    if (
+                        create_err.response.get("Error", {}).get("Code")
+                        != "BucketAlreadyOwnedByYou"
+                    ):
                         raise
     except Exception:
         pass  # Don't fail setUp if MinIO not reachable
 
 
-class ScheduledIngestionJobTest(TransactionTestCase):
+class ScheduledIngestionJobTest(TestCase):
     """Comprehensive tests for SCHEDULED_INGESTION job processing using real implementations.
 
     Tests that run the full workflow (execute_scheduled_ingestion_job) may skip when the
@@ -108,7 +111,19 @@ class ScheduledIngestionJobTest(TransactionTestCase):
     running with xdist/parallel or --reuse-db.
     """
 
+    reset_sequences = False
+    serialized_rollback = False
+
     _workflow_unavailable_reason = None
+
+    def _fixture_teardown(self):
+        """Skip TRUNCATE CASCADE which causes >60s timeouts with many FK
+        relationships on the shared test DB.
+
+        Isolation is maintained by unique UUID-based tenant/user names in
+        setUp — each test creates its own object graph that doesn't
+        conflict with other tests.
+        """
 
     def setUp(self):
         """Set up test fixtures with unique names to avoid collisions in parallel runs."""
@@ -183,7 +198,7 @@ class ScheduledIngestionJobTest(TransactionTestCase):
         self.assertTrue(self.job.result_json.get("executed_by_prefect"))
         self.assertIn("Prefect", self.job.result_json.get("message", ""))
 
-    @pytest.mark.scheduled_ingestion_integration
+    @pytest.mark.requires_prefect
     def test_execute_scheduled_ingestion_job_success(self):
         """
         Test successful scheduled ingestion job execution using real ScheduledIngestionProcessor.
@@ -223,7 +238,7 @@ class ScheduledIngestionJobTest(TransactionTestCase):
                 self.skipTest(reason)
             raise  # Re-raise unexpected errors
 
-    @pytest.mark.scheduled_ingestion_integration
+    @pytest.mark.requires_prefect
     def test_execute_scheduled_ingestion_job_with_failures(self):
         """
         Test scheduled ingestion job execution with failures using real processor.
@@ -268,7 +283,7 @@ class ScheduledIngestionJobTest(TransactionTestCase):
                 self.assertEqual(run.status, ScheduledIngestionRunStatus.FAILED)
                 self.assertIsNotNone(run.error_message)
 
-    @pytest.mark.scheduled_ingestion_integration
+    @pytest.mark.requires_prefect
     def test_execute_scheduled_ingestion_job_processor_exception(self):
         """
         Test scheduled ingestion job execution error handling using real processor.
@@ -315,7 +330,7 @@ class ScheduledIngestionJobTest(TransactionTestCase):
 
         self.assertIn("not found", str(cm.exception))
 
-    @pytest.mark.scheduled_ingestion_integration
+    @pytest.mark.requires_prefect
     def test_execute_scheduled_ingestion_job_incremental_timestamp(self):
         """
         Test scheduled ingestion job persists last_incremental_value using real processor.
@@ -343,7 +358,7 @@ class ScheduledIngestionJobTest(TransactionTestCase):
                 self.skipTest(reason)
             raise
 
-    @pytest.mark.scheduled_ingestion_integration
+    @pytest.mark.requires_prefect
     def test_execute_scheduled_ingestion_job_existing_run(self):
         """
         Test scheduled ingestion job with existing run using real processor.
@@ -367,7 +382,7 @@ class ScheduledIngestionJobTest(TransactionTestCase):
 
         # Execute job using real processor
         try:
-            result = _execute_scheduled_ingestion_job(self.job)
+            _execute_scheduled_ingestion_job(self.job)
 
             # Verify existing run updated (not new one created)
             runs = ScheduledIngestionRun.objects.filter(job_id=self.job.id)
@@ -419,4 +434,7 @@ class ScheduledIngestionJobTest(TransactionTestCase):
         with self.assertRaises(ValidationError) as cm:
             self.scheduled_ingestion.save(update_fields=["file_pattern"])
         msg = str(cm.exception).lower()
-        self.assertTrue("file pattern" in msg or "regex" in msg, f"Expected file pattern/regex in message: {cm.exception}")
+        self.assertTrue(
+            "file pattern" in msg or "regex" in msg,
+            f"Expected file pattern/regex in message: {cm.exception}",
+        )

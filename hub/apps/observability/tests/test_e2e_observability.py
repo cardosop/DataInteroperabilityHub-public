@@ -7,20 +7,22 @@ Tests complete workflows for Pipeline Monitoring, Data SLAs, and Incident Manage
 from datetime import timedelta
 
 import pytest
+
+pytestmark = pytest.mark.slow
+import uuid
+
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from hub.apps.assets.models import Asset, AssetStatus
-from hub.apps.datasets.models import Dataset
 from hub.apps.jobs.models import Job, JobStatus, JobType
 from hub.apps.observability.data_slas import DataSLAMonitor
 from hub.apps.observability.incident_management import IncidentManager
 from hub.apps.observability.models import (
     DataIncident,
     DataObservabilityMetric,
-    DataSLA,
     PipelineExecution,
 )
 from hub.apps.observability.pipeline_monitoring import PipelineMonitor
@@ -38,12 +40,13 @@ class PipelineMonitoringE2ETest(TestCase):
         """Set up test fixtures"""
         self.client = APIClient()
 
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
 
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"user-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -116,7 +119,7 @@ class PipelineMonitoringE2ETest(TestCase):
         """Test syncing pipeline executions from Job records"""
         # Create multiple jobs
         jobs = []
-        for i in range(3):
+        for _i in range(3):
             job = Job.objects.create(
                 tenant=self.tenant,
                 type=JobType.DQ_RUN,
@@ -147,12 +150,13 @@ class DataSLAsE2ETest(TestCase):
         """Set up test fixtures"""
         self.client = APIClient()
 
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
 
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"user-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -247,7 +251,8 @@ class DataSLAsE2ETest(TestCase):
 
         # Incident may or may not be created depending on SLA type
         # (auto-detection currently focuses on freshness violations)
-        self.assertIsNotNone(incidents)
+        # Verify the query executes without error and returns a countable result
+        self.assertIsInstance(incidents.count(), int)
 
 
 class DataIncidentsE2ETest(TestCase):
@@ -257,13 +262,14 @@ class DataIncidentsE2ETest(TestCase):
         """Set up test fixtures"""
         self.client = APIClient()
 
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         ensure_tenant_has_active_subscription(self.tenant)
 
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"user-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -376,7 +382,7 @@ class DataIncidentsE2ETest(TestCase):
         DataSLAMonitor.check_compliance(str(sla.id))
 
         # Step 4: Auto-detect incidents
-        result = IncidentManager.auto_detect_incidents(str(self.tenant.id))
+        IncidentManager.auto_detect_incidents(str(self.tenant.id))
 
         # Step 5: Verify incident was created
         incidents = DataIncident.objects.filter(
@@ -387,4 +393,5 @@ class DataIncidentsE2ETest(TestCase):
         )
 
         # May or may not create incident depending on existing incidents
-        self.assertIsNotNone(incidents)
+        # Verify the query executes without error and returns a countable result
+        self.assertIsInstance(incidents.count(), int)

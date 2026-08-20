@@ -4,15 +4,18 @@
  * Export button (CSV/JSON)
  */
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { EmptyState } from '../../../shared/components/EmptyState';
 import { ErrorDisplay } from '../../../shared/components/ErrorDisplay';
-import { LoadingSpinner } from '../../../shared/components/LoadingSpinner';
+import { ListPageSkeleton } from '../../../shared/components/skeletons/ListPageSkeleton';
+import { useDebouncedValue } from '../../../shared/hooks/useDebouncedValue';
 import type { AuditEventExportFormat } from '../../../shared/types/audit';
 import { useAuditEvents } from '../hooks/useAudit';
 import { auditService } from '../services/auditService';
+import { useToast } from '../../../shared/components/Toast';
 import './AuditEventListPage.css';
+import { Button } from '../../../shared/components/Button';
 
 const RESOURCE_TYPES = [
   { value: '', label: 'All' },
@@ -38,6 +41,7 @@ const ACTIONS = [
 
 export function AuditEventListPage() {
   const navigate = useNavigate();
+  const toast = useToast();
   const [page] = useState(1);
   const [pageSize] = useState(20);
   const [resourceTypeFilter, setResourceTypeFilter] = useState('');
@@ -50,8 +54,6 @@ export function AuditEventListPage() {
   // Convert datetime-local to ISO format for API
   const formatDateForAPI = (dateStr: string): string | undefined => {
     if (!dateStr) return undefined;
-    // datetime-local format is YYYY-MM-DDTHH:mm, convert to ISO 8601 with UTC timezone
-    // Backend expects ISO 8601 format (e.g., "2025-01-29T10:30:00Z")
     try {
       const date = new Date(dateStr);
       if (isNaN(date.getTime())) return undefined;
@@ -61,12 +63,17 @@ export function AuditEventListPage() {
     }
   };
 
+  // PR 5.3: debounce the free-text actor_user_id filter so typing a UUID
+  // doesn't spam the API per keystroke. The `<select>` filters and date
+  // pickers are discrete events; no debouncing needed.
+  const debouncedActorUserId = useDebouncedValue(actorUserIdFilter, 300);
+
   const filters = {
     page,
     page_size: pageSize,
     resource_type: resourceTypeFilter || undefined,
     action: actionFilter || undefined,
-    actor_user_id: actorUserIdFilter || undefined,
+    actor_user_id: debouncedActorUserId || undefined,
     start_date: formatDateForAPI(startDateFilter),
     end_date: formatDateForAPI(endDateFilter),
   };
@@ -83,7 +90,7 @@ export function AuditEventListPage() {
       const exportFilters = {
         resource_type: resourceTypeFilter || undefined,
         action: actionFilter || undefined,
-        actor_user_id: actorUserIdFilter || undefined,
+        actor_user_id: debouncedActorUserId || undefined,
         start_date: formatDateForAPI(startDateFilter),
         end_date: formatDateForAPI(endDateFilter),
       };
@@ -98,48 +105,162 @@ export function AuditEventListPage() {
       window.URL.revokeObjectURL(url);
     } catch (err) {
       console.error('Export failed:', err);
-      alert('Failed to export audit events. Please try again.');
+      toast.error('Failed to export audit events. Please try again.');
     } finally {
       setIsExporting(false);
     }
   };
 
-  if (isLoading) {
-    return <LoadingSpinner message="Loading audit events..." />;
-  }
-
-  if (error) {
-    return (
-      <ErrorDisplay error={error} title="Failed to load audit events" onRetry={() => refetch()} />
-    );
-  }
-
   const results = data?.results ?? [];
   const count = data?.count ?? 0;
+  const hasActiveFilter = Boolean(
+    resourceTypeFilter ||
+      actionFilter ||
+      debouncedActorUserId ||
+      startDateFilter ||
+      endDateFilter,
+  );
+
+  // Track B structural inversion: header + filter bar render unconditionally
+  // so the many filter inputs (incl. `actor_user_id` text input) retain focus
+  // across query state transitions.
+  let mainContent: ReactNode;
+  if (isLoading) {
+    mainContent = <ListPageSkeleton />;
+  } else if (error) {
+    mainContent = (
+      <ErrorDisplay error={error} title="Failed to load audit events" onRetry={() => refetch()} />
+    );
+  } else if (results.length === 0) {
+    mainContent = (
+      <EmptyState
+        title="No audit events"
+        message={
+          hasActiveFilter
+            ? 'No audit events match the selected filters.'
+            : 'No audit events found.'
+        }
+      />
+    );
+  } else {
+    mainContent = (
+      <>
+        <table className="audit-event-table" aria-label="Audit events">
+          <thead>
+            <tr>
+              <th scope="col">Timestamp</th>
+              <th scope="col">Resource Type</th>
+              <th scope="col">Action</th>
+              <th scope="col">Actor</th>
+              <th scope="col">Result</th>
+              <th scope="col">Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            {results.map((event) => (
+              <tr
+                key={event.id}
+                className="row-link"
+                onClick={() => handleRowClick(event.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleRowClick(event.id);
+                  }
+                }}
+                role="row"
+                tabIndex={0}
+                aria-label={`Audit event ${event.action} on ${event.resource_type}`}
+              >
+                <td>{new Date(event.timestamp).toLocaleString()}</td>
+                <td>{event.resource_type}</td>
+                <td>{event.action}</td>
+                <td>
+                  {event.actor_user_email ??
+                    (typeof event.actor_user === 'object' &&
+                    event.actor_user !== null &&
+                    'email' in event.actor_user
+                      ? (event.actor_user as { email: string }).email
+                      : typeof event.actor_user === 'string'
+                        ? event.actor_user
+                        : 'SYSTEM')}
+                </td>
+                <td>
+                  <span
+                    className={`audit-result-badge ${event.result.toLowerCase()}`}
+                    aria-label={`Result: ${event.result}`}
+                  >
+                    {event.result}
+                  </span>
+                </td>
+                <td>
+                  {Object.keys(event.details_json || {}).length > 0 ? (
+                    <span
+                      className="audit-details-indicator"
+                      title={JSON.stringify(event.details_json)}
+                    >
+                      {Object.keys(event.details_json).length} field(s)
+                    </span>
+                  ) : (
+                    '—'
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="audit-list-pagination">
+          <span className="pagination-info">
+            {count} result{count !== 1 ? 's' : ''}
+          </span>
+          {data?.next && (
+            <Button
+              variant="secondary"
+              onClick={() => {
+                // TODO: Implement pagination
+                console.log('Next page');
+              }}
+            >
+              Next
+            </Button>
+          )}
+          {data?.previous && (
+            <Button
+              variant="secondary"
+              onClick={() => {
+                // TODO: Implement pagination
+                console.log('Previous page');
+              }}
+            >
+              Previous
+            </Button>
+          )}
+        </div>
+      </>
+    );
+  }
 
   return (
     <div className="audit-event-list-page" data-testid="audit-event-list-page">
       <div className="audit-list-header">
         <h1>Audit Events</h1>
         <div className="audit-export-buttons">
-          <button
-            type="button"
-            className="btn-secondary"
+          <Button
+            variant="secondary"
             onClick={() => handleExport('csv')}
             disabled={isExporting || count === 0}
-            aria-label="Export as CSV"
+            aria-label="Export CSV"
           >
             {isExporting ? 'Exporting...' : 'Export CSV'}
-          </button>
-          <button
-            type="button"
-            className="btn-secondary"
+          </Button>
+          <Button
+            variant="secondary"
             onClick={() => handleExport('json')}
             disabled={isExporting || count === 0}
-            aria-label="Export as JSON"
+            aria-label="Export JSON"
           >
             {isExporting ? 'Exporting...' : 'Export JSON'}
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -211,116 +332,7 @@ export function AuditEventListPage() {
         </div>
       </div>
 
-      {results.length === 0 ? (
-        <EmptyState
-          title="No audit events"
-          message={
-            resourceTypeFilter ||
-            actionFilter ||
-            actorUserIdFilter ||
-            startDateFilter ||
-            endDateFilter
-              ? 'No audit events match the selected filters.'
-              : 'No audit events found.'
-          }
-        />
-      ) : (
-        <>
-          <table className="audit-event-table" aria-label="Audit events">
-            <thead>
-              <tr>
-                <th scope="col">Timestamp</th>
-                <th scope="col">Resource Type</th>
-                <th scope="col">Action</th>
-                <th scope="col">Actor</th>
-                <th scope="col">Result</th>
-                <th scope="col">Details</th>
-              </tr>
-            </thead>
-            <tbody>
-              {results.map((event) => (
-                <tr
-                  key={event.id}
-                  className="row-link"
-                  onClick={() => handleRowClick(event.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      handleRowClick(event.id);
-                    }
-                  }}
-                  role="row"
-                  tabIndex={0}
-                  aria-label={`Audit event ${event.action} on ${event.resource_type}`}
-                >
-                  <td>{new Date(event.timestamp).toLocaleString()}</td>
-                  <td>{event.resource_type}</td>
-                  <td>{event.action}</td>
-                  <td>
-                    {event.actor_user_email ??
-                      (typeof event.actor_user === 'object' &&
-                      event.actor_user !== null &&
-                      'email' in event.actor_user
-                        ? (event.actor_user as { email: string }).email
-                        : typeof event.actor_user === 'string'
-                          ? event.actor_user
-                          : 'SYSTEM')}
-                  </td>
-                  <td>
-                    <span
-                      className={`audit-result-badge ${event.result.toLowerCase()}`}
-                      aria-label={`Result: ${event.result}`}
-                    >
-                      {event.result}
-                    </span>
-                  </td>
-                  <td>
-                    {Object.keys(event.details_json || {}).length > 0 ? (
-                      <span
-                        className="audit-details-indicator"
-                        title={JSON.stringify(event.details_json)}
-                      >
-                        {Object.keys(event.details_json).length} field(s)
-                      </span>
-                    ) : (
-                      '—'
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <div className="audit-list-pagination">
-            <span className="pagination-info">
-              {count} result{count !== 1 ? 's' : ''}
-            </span>
-            {data?.next && (
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => {
-                  // TODO: Implement pagination
-                  console.log('Next page');
-                }}
-              >
-                Next
-              </button>
-            )}
-            {data?.previous && (
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => {
-                  // TODO: Implement pagination
-                  console.log('Previous page');
-                }}
-              >
-                Previous
-              </button>
-            )}
-          </div>
-        </>
-      )}
+      {mainContent}
     </div>
   );
 }

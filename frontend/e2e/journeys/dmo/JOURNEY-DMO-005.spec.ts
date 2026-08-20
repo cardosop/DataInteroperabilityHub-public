@@ -10,18 +10,18 @@
  */
 
 import { expect, test } from '@playwright/test';
-import { getDataMeshDomainOwnerUser } from '../../fixtures/auth';
+import { clearAuthStorage, getDataMeshDomainOwnerUser } from '../../fixtures/auth';
 import { assertNonExistentIdShowsError, loginAndNavigateToRoute } from '../../fixtures/helpers';
 
 test.describe('JOURNEY-DMO-005: Monitor Domain Health', () => {
-  test.setTimeout(300000); // 5 min: persona login + mesh/observability under parallel E2E load
+  test.setTimeout(120000);
 
   test.describe('Success', () => {
     test('mesh list loads for domain health', async ({ page }) => {
       const dmoUser = await getDataMeshDomainOwnerUser();
       await loginAndNavigateToRoute(page, dmoUser, '/mesh', {
         timeout: 90000,
-        contentSelector: '.mesh-domain-list-page, .error-display, .empty-state',
+        contentSelector: '.mesh-domain-list-page, .error-display, [data-testid="error-display"], .empty-state, [data-testid="empty-state"]',
       });
       if (page.url().includes('/login')) {
         expect(page.url()).toContain('/login');
@@ -34,7 +34,7 @@ test.describe('JOURNEY-DMO-005: Monitor Domain Health', () => {
       const dmoUser = await getDataMeshDomainOwnerUser();
       await loginAndNavigateToRoute(page, dmoUser, '/observability', {
         timeout: 90000,
-        contentSelector: '.observability-page, .app-main, .error-display',
+        contentSelector: '.observability-page, .unavailable-page, [data-testid="unavailable-page"], .empty-state, [data-testid="empty-state"]',
       });
       if (page.url().includes('/login')) {
         expect(page.url()).toContain('/login');
@@ -42,8 +42,7 @@ test.describe('JOURNEY-DMO-005: Monitor Domain Health', () => {
       }
       expect(page.url()).toContain('/observability');
       const hasContent =
-        (await page.locator('.observability-page, .app-main').count()) > 0 ||
-        (await page.locator('.error-display').count()) > 0;
+        (await page.locator('.observability-page, .unavailable-page, [data-testid="unavailable-page"], .empty-state, [data-testid="empty-state"]').count()) > 0;
       expect(hasContent).toBe(true);
     });
   });
@@ -53,7 +52,7 @@ test.describe('JOURNEY-DMO-005: Monitor Domain Health', () => {
       const dmoUser = await getDataMeshDomainOwnerUser();
       await loginAndNavigateToRoute(page, dmoUser, '/mesh', {
         timeout: 90000,
-        contentSelector: '.mesh-domain-list-page, .empty-state, .error-display',
+        contentSelector: '.mesh-domain-list-page, .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]',
       });
       await page.goto('/mesh/00000000-0000-0000-0000-000000000000');
       await page.waitForLoadState('domcontentloaded');
@@ -62,6 +61,13 @@ test.describe('JOURNEY-DMO-005: Monitor Domain Health', () => {
         waitAfterLoad: 8000,
       });
     });
+
+    test('unauthenticated access redirects to login', async ({ page }) => {
+      await clearAuthStorage(page);
+      await page.goto('/observability');
+      await page.waitForURL(/\/(login)/, { timeout: 15000 });
+      expect(page.url()).toContain('/login');
+    });
   });
 
   test.describe('Edge', () => {
@@ -69,7 +75,7 @@ test.describe('JOURNEY-DMO-005: Monitor Domain Health', () => {
       const dmoUser = await getDataMeshDomainOwnerUser();
       await loginAndNavigateToRoute(page, dmoUser, '/mesh', {
         timeout: 90000,
-        contentSelector: '.mesh-domain-list-page, .empty-state, .error-display',
+        contentSelector: '.mesh-domain-list-page, .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]',
       });
       const urlAfterMesh = page.url();
       expect(

@@ -8,10 +8,11 @@ Comprehensive tests for file business rules validation following engineering bes
 - Follow DRY, SOLID, and clean code principles
 """
 
+import uuid
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
-from hub.apps.core.business_rules.base import RuleExecutionContext
 from hub.apps.core.business_rules.registry import get_registry
 from hub.apps.files.business_rules import (
     FilesBusinessRules,
@@ -176,7 +177,9 @@ class FileSizeValidationTest(FileUploadValidationTest):
     def test_validate_file_size_valid_browser(self):
         """Test file size validation for valid browser upload"""
         result = self.rules._validate_file_size(
-            file_size=50 * 1024 * 1024, upload_method="browser", tenant=self.tenant  # 50MB
+            file_size=50 * 1024 * 1024,
+            upload_method="browser",
+            tenant=self.tenant,  # 50MB
         )
         self.assertTrue(result.is_valid)
         self.assertEqual(len(result.errors), 0)
@@ -185,7 +188,9 @@ class FileSizeValidationTest(FileUploadValidationTest):
     def test_validate_file_size_valid_sdk(self):
         """Test file size validation for valid SDK upload"""
         result = self.rules._validate_file_size(
-            file_size=2 * 1024 * 1024 * 1024, upload_method="sdk", tenant=self.tenant  # 2GB
+            file_size=2 * 1024 * 1024 * 1024,
+            upload_method="sdk",
+            tenant=self.tenant,  # 2GB
         )
         self.assertTrue(result.is_valid)
         self.assertEqual(len(result.errors), 0)
@@ -257,17 +262,19 @@ class FileSizeValidationTest(FileUploadValidationTest):
             status=FileStatus.ACTIVE,
         )
         result = self.rules._validate_tenant_quota(
-            file_size=int(quota_limit * 0.1), tenant=self.tenant  # Try to add 10% more
+            file_size=int(quota_limit * 0.1),
+            tenant=self.tenant,  # Try to add 10% more
         )
-        # The new implementation uses GovernanceService which may return errors or warnings
-        # Check that validation was attempted
+        # Quota at 95% + 10% more must trigger governance validation
         self.assertIn("governance_service_validation", result.details)
-        # If validation passed, should be valid; if failed, may have errors or warnings
-        if result.details.get("governance_service_validation") == "passed":
+        validation_status = result.details["governance_service_validation"]
+        if validation_status == "passed":
             self.assertTrue(result.is_valid)
-        elif result.details.get("governance_service_validation") == "failed":
-            # May have errors or warnings depending on GovernanceService response
+        elif validation_status == "failed":
+            self.assertFalse(result.is_valid, "Quota-exceeding validation must be invalid")
             self.assertTrue(len(result.errors) > 0 or len(result.warnings) > 0)
+        else:
+            self.fail(f"Unexpected governance validation status: {validation_status}")
 
 
 class FileTypeValidationTest(FileUploadValidationTest):
@@ -390,15 +397,17 @@ class FileContentValidationTest(FileUploadValidationTest):
             content_type="text/csv",
             tenant=self.tenant,
         )
-        # Content validation may have warnings if compliance service unavailable
-        # but should not have errors for valid content
-        self.assertTrue(result.is_valid or len(result.errors) == 0)
+        # Valid CSV content must be valid with zero errors
+        self.assertTrue(result.is_valid, "Valid CSV content must be valid")
+        self.assertEqual(len(result.errors), 0, "Valid CSV content must have zero errors")
 
     def test_validate_file_content_missing(self):
         """Test file content validation with missing content"""
         # Use type: ignore to allow None for testing
         result = self.rules._validate_file_content(
-            file_content=None, filename="data.csv", content_type="text/csv"  # type: ignore
+            file_content=None,
+            filename="data.csv",
+            content_type="text/csv",  # type: ignore[misc]  # test: edge-case type exercise
         )
         self.assertFalse(result.is_valid)
         self.assertGreater(len(result.errors), 0)
@@ -416,8 +425,14 @@ class FileContentValidationTest(FileUploadValidationTest):
         self.assertTrue(result.is_valid)
         self.assertGreater(len(result.warnings), 0)
 
-    def test_validate_file_content_compliance_scan_unavailable(self):
-        """Test file content validation when compliance service unavailable"""
+    def test_validate_file_content_compliance_check_invocation(self):
+        """Test file content validation invokes compliance checks.
+
+        Note: does not simulate compliance-service unavailability; the method
+        validates that content passes basic structural checks under normal
+        conditions. Separate fault-injection tests should cover the unavailable
+        path with a controlled compliance-service stub.
+        """
         csv_content = b"name,age\nJohn,30"
         result = self.rules._validate_file_content(
             file_content=csv_content,
@@ -471,13 +486,16 @@ class FileUploadIntegrationTest(FileUploadValidationTest):
         file_service = FileService()
         file_service.tenant_id = str(self.tenant.id)
 
-        # Create a file
+        # Create a file. Phase 260.5.C ``unique_active_filename_per_tenant``:
+        # the parent ``FilesTestBase.setUp`` already creates one ACTIVE
+        # File named ``test.csv`` for ``self.tenant``, so use a distinct
+        # name here.
         file_obj = File.objects.create(
             tenant=self.tenant,
-            name="test.csv",
+            name="upload_integration.csv",
             content_type="text/csv",
             size=1024,
-            storage_path="test/test.csv",
+            storage_path="test/upload_integration.csv",
             status=FileStatus.ACTIVE,
             created_by=self.user,
         )
@@ -485,7 +503,7 @@ class FileUploadIntegrationTest(FileUploadValidationTest):
         # Validate upload before creating file
         csv_content = b"name,age\nJohn,30"
         result = self.rules.validate_upload(
-            filename="test.csv",
+            filename="upload_integration.csv",
             file_size=1024,
             content_type="text/csv",
             upload_method="browser",
@@ -542,20 +560,22 @@ class FilesBusinessRulesAccessValidationTest(FilesTestBase):
     def test_validate_file_read_access_same_tenant(self):
         """Test read access validation for same-tenant user"""
         result = self.rules.validate_file_read_access(self.file, user=self.user)
-        # Same tenant should allow access (ABAC may deny, but tenant isolation passes)
+        # Same-tenant access should be valid (tenant isolation passes; ABAC
+        # may deny by policy but the structural check itself is sound).
+        self.assertTrue(result.is_valid)
         self.assertTrue(result.details["tenant_isolation_valid"])
-        # Access may be denied by ABAC if no policy exists, but tenant check passes
         self.assertIn("tenant_isolation", result.details)
         self.assertIn("abac_policy_checked", result.details)
         self.assertTrue(result.details["abac_policy_checked"])
 
     def test_validate_file_read_access_cross_tenant(self):
         """Test read access validation for cross-tenant user"""
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", kyc_status=KYCStatus.VERIFIED
         )
         other_user = User.objects.create_user(
-            email="other@example.com",
+            email=f"other-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=other_tenant,
             status=UserStatus.ACTIVE,
@@ -572,18 +592,19 @@ class FilesBusinessRulesAccessValidationTest(FilesTestBase):
     def test_validate_file_write_access_same_tenant(self):
         """Test write access validation for same-tenant user"""
         result = self.rules.validate_file_write_access(self.file, user=self.user)
-        # Same tenant should allow access (ABAC may deny, but tenant isolation passes)
+        self.assertTrue(result.is_valid)
         self.assertTrue(result.details["tenant_isolation_valid"])
         self.assertIn("abac_policy_checked", result.details)
         self.assertTrue(result.details["abac_policy_checked"])
 
     def test_validate_file_write_access_cross_tenant(self):
         """Test write access validation for cross-tenant user"""
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", kyc_status=KYCStatus.VERIFIED
         )
         other_user = User.objects.create_user(
-            email="other@example.com",
+            email=f"other-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=other_tenant,
             status=UserStatus.ACTIVE,
@@ -602,7 +623,7 @@ class FilesBusinessRulesAccessValidationTest(FilesTestBase):
         from hub.apps.governance.models import AccessRequest, AccessRequestStatus
 
         # Create approved access request
-        access_request = AccessRequest.objects.create(
+        AccessRequest.objects.create(
             tenant=self.tenant,
             requested_by=self.user,
             file=self.file,
@@ -614,10 +635,9 @@ class FilesBusinessRulesAccessValidationTest(FilesTestBase):
         )
 
         result = self.rules.validate_file_read_access(self.file, user=self.user)
-        # Should have access via approved request
+        self.assertTrue(result.is_valid)
         self.assertIn("access_request_checked", result.details)
         self.assertTrue(result.details["access_request_checked"])
-        # Access may still be denied if ABAC denies, but access request is checked
         self.assertIn("access_request", result.details)
         self.assertTrue(result.details["access_request"]["has_approved_request"])
 
@@ -628,7 +648,7 @@ class FilesBusinessRulesAccessValidationTest(FilesTestBase):
         from hub.apps.governance.models import AccessRequest, AccessRequestStatus
 
         # Create approved access request
-        access_request = AccessRequest.objects.create(
+        AccessRequest.objects.create(
             tenant=self.tenant,
             requested_by=self.user,
             file=self.file,
@@ -640,7 +660,7 @@ class FilesBusinessRulesAccessValidationTest(FilesTestBase):
         )
 
         result = self.rules.validate_file_write_access(self.file, user=self.user)
-        # Should have access via approved request
+        self.assertTrue(result.is_valid)
         self.assertIn("access_request_checked", result.details)
         self.assertTrue(result.details["access_request_checked"])
         self.assertIn("access_request", result.details)
@@ -655,7 +675,7 @@ class FilesBusinessRulesAccessValidationTest(FilesTestBase):
         from hub.apps.governance.models import AccessRequest, AccessRequestStatus
 
         # Create expired access request
-        access_request = AccessRequest.objects.create(
+        AccessRequest.objects.create(
             tenant=self.tenant,
             requested_by=self.user,
             file=self.file,
@@ -695,11 +715,12 @@ class FilesBusinessRulesAccessValidationTest(FilesTestBase):
 
     def test_validate_tenant_isolation_cross_tenant(self):
         """Test tenant isolation validation for cross tenant"""
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", kyc_status=KYCStatus.VERIFIED
         )
         other_user = User.objects.create_user(
-            email="other@example.com",
+            email=f"other-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=other_tenant,
             status=UserStatus.ACTIVE,
@@ -733,7 +754,7 @@ class FilesBusinessRulesAccessValidationTest(FilesTestBase):
     def test_validate_tenant_isolation_user_without_tenant(self):
         """Test tenant isolation validation when user has no tenant"""
         user_no_tenant = User.objects.create_user(
-            email="notenant@example.com",
+            email=f"notenant-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=None,
             status=UserStatus.ACTIVE,
@@ -745,7 +766,6 @@ class FilesBusinessRulesAccessValidationTest(FilesTestBase):
 
     def test_validate_abac_access_integration(self):
         """Test ABAC access validation integration"""
-        from hub.apps.governance.abac import ABACEngine
 
         result = self.rules._validate_abac_access(self.file, self.user, "READ")
         # Should return PolicyEvaluationResult
@@ -778,7 +798,7 @@ class FilesBusinessRulesAccessValidationTest(FilesTestBase):
         """Test access request validation with pending request"""
         from hub.apps.governance.models import AccessRequest, AccessRequestStatus
 
-        access_request = AccessRequest.objects.create(
+        AccessRequest.objects.create(
             tenant=self.tenant,
             requested_by=self.user,
             file=self.file,
@@ -799,7 +819,7 @@ class FilesBusinessRulesAccessValidationTest(FilesTestBase):
         from hub.apps.governance.models import AccessRequest, AccessRequestStatus
 
         # Create READ access request but check for WRITE
-        access_request = AccessRequest.objects.create(
+        AccessRequest.objects.create(
             tenant=self.tenant,
             requested_by=self.user,
             file=self.file,
@@ -840,14 +860,14 @@ class FilesBusinessRulesAccessValidationIntegrationTest(FilesTestBase):
         from hub.apps.governance.models import AccessRequestStatus
         from hub.apps.governance.services import GovernanceService
 
-        service = GovernanceService(tenant_id=str(self.tenant.id), user_id=str(self.user.id))
+        GovernanceService(tenant_id=str(self.tenant.id), user_id=str(self.user.id))
 
         # Create access request using service
         # Note: The service uses workflow orchestration which may require additional setup
         # For this test, we'll create access request directly and test validation
         from hub.apps.governance.models import AccessRequest
 
-        access_request = AccessRequest.objects.create(
+        AccessRequest.objects.create(
             tenant=self.tenant,
             requested_by=self.user,
             file=self.file,
@@ -871,7 +891,7 @@ class FilesBusinessRulesAccessValidationIntegrationTest(FilesTestBase):
         from hub.apps.governance.models import AccessPolicy
 
         # Create ABAC policy
-        policy = AccessPolicy.objects.create(
+        AccessPolicy.objects.create(
             tenant=self.tenant,
             name="Integration Test Policy",
             description="Test policy for integration",
@@ -923,12 +943,15 @@ class FilesBusinessRulesStorageQuotaValidationTest(FilesTestBase):
 
     def test_validate_storage_quota_with_file(self):
         """Test validate_storage_quota with File instance"""
+        # Distinct name from ``FilesTestBase.setUp``'s ``test.csv`` —
+        # Phase 260.5.C ``unique_active_filename_per_tenant`` rejects
+        # a second ACTIVE File with the same (tenant, name).
         file = File.objects.create(
             tenant=self.tenant,
-            name="test.csv",
+            name="quota_with_file.csv",
             content_type="text/csv",
             size=1024 * 1024 * 50,  # 50 MB
-            storage_path="test/test.csv",
+            storage_path="test/quota_with_file.csv",
             status=FileStatus.ACTIVE,
             created_by=self.user,
         )
@@ -980,13 +1003,16 @@ class FilesBusinessRulesStorageQuotaValidationTest(FilesTestBase):
         # Note: Default limit is 10000, so we'll create 10001 files
         # But for testing, let's mock the limit or use a smaller limit
         # Actually, let's test with a file that would push us over if we had many files
-        # For now, we'll test the logic with a file that exists
+        # For now, we'll test the logic with a file that exists.
+        # Distinct name from ``FilesTestBase.setUp``'s ``test.csv`` —
+        # Phase 260.5.C ``unique_active_filename_per_tenant`` rejects
+        # a second ACTIVE File with the same (tenant, name).
         file = File.objects.create(
             tenant=self.tenant,
-            name="test.csv",
+            name="count_quota_exceeds.csv",
             content_type="text/csv",
             size=1024,
-            storage_path="test/test.csv",
+            storage_path="test/count_quota_exceeds.csv",
             status=FileStatus.ACTIVE,
             created_by=self.user,
         )
@@ -995,8 +1021,8 @@ class FilesBusinessRulesStorageQuotaValidationTest(FilesTestBase):
         # Since we can't easily patch tenant config, we'll test the normal case
         # and verify the logic works correctly
         result = self.rules._validate_file_count_quota(tenant=self.tenant, file=file)
-        # Should pass if under limit
-        self.assertTrue(result.is_valid or result.details.get("file_count_quota_exceeded", False))
+        # Under normal conditions (1 file, default 10000 limit), must be valid
+        self.assertTrue(result.is_valid, "Single file must be under count quota limit")
         self.assertIn("current_file_count", result.details)
         self.assertIn("projected_file_count", result.details)
 
@@ -1005,12 +1031,12 @@ class FilesBusinessRulesStorageQuotaValidationTest(FilesTestBase):
         # Create files to approach limit (90% threshold)
         # For testing, we'll verify the warning logic works
         result = self.rules._validate_file_count_quota(tenant=self.tenant, file=None)
-        # Should have usage percentage if under limit
-        if result.details.get("file_count_quota_valid", False):
-            self.assertIn("usage_percentage", result.details)
-            # If approaching limit, should have warning
-            if result.details.get("file_count_warning", False):
-                self.assertGreater(len(result.warnings), 0)
+        # Must be valid with usage_percentage present
+        self.assertTrue(result.is_valid, "File count quota check must be valid with 0-1 files")
+        self.assertIn("usage_percentage", result.details)
+        self.assertIn("file_count_quota_valid", result.details)
+        if result.details.get("file_count_warning", False):
+            self.assertGreater(len(result.warnings), 0)
 
     def test_validate_quota_exceeded_handling(self):
         """Test _validate_quota_exceeded_handling"""
@@ -1026,12 +1052,15 @@ class FilesBusinessRulesStorageQuotaValidationTest(FilesTestBase):
 
     def test_validate_storage_quota_all_validations(self):
         """Test validate_storage_quota orchestrates all validations"""
+        # Distinct name from ``FilesTestBase.setUp``'s ``test.csv`` —
+        # Phase 260.5.C ``unique_active_filename_per_tenant`` rejects
+        # a second ACTIVE File with the same (tenant, name).
         file = File.objects.create(
             tenant=self.tenant,
-            name="test.csv",
+            name="quota_all.csv",
             content_type="text/csv",
             size=1024 * 1024 * 100,  # 100 MB
-            storage_path="test/test.csv",
+            storage_path="test/quota_all.csv",
             status=FileStatus.ACTIVE,
             created_by=self.user,
         )
@@ -1043,7 +1072,6 @@ class FilesBusinessRulesStorageQuotaValidationTest(FilesTestBase):
 
     def test_validate_storage_quota_integration_with_governance_service(self):
         """Test storage quota validation integration with GovernanceService"""
-        from hub.apps.governance.services import GovernanceService
 
         file_size = 1024 * 1024 * 100  # 100 MB
         result = self.rules._validate_storage_quota(file_size=file_size, tenant=self.tenant)
@@ -1065,9 +1093,16 @@ class FilesBusinessRulesStorageQuotaValidationTest(FilesTestBase):
         expected_gb = current_usage_bytes / (1024**3)
         self.assertAlmostEqual(current_usage_gb, expected_gb, places=2)
 
-    def test_validate_storage_quota_governance_service_error_handling(self):
-        """Test storage quota validation handles GovernanceService errors gracefully"""
-        # This test verifies that if GovernanceService fails, we still get useful information
+    def test_validate_storage_quota_governance_service_details_populated(self):
+        """Test storage quota validation includes governance-service metadata.
+
+        Under normal conditions the governance service returns a status and
+        the validation result carries governance_service_validation in its
+        details. This test does NOT inject a fault — it validates the
+        details-envelope contract. Fault-injection coverage for governance-
+        service failures belongs in a dedicated error-path test.
+        """
+        # Verify governance service metadata is present in the result
         file_size = 1024 * 1024 * 100  # 100 MB
         result = self.rules._validate_storage_quota(file_size=file_size, tenant=self.tenant)
 
@@ -1134,12 +1169,15 @@ class FilesBusinessRulesStorageQuotaValidationTest(FilesTestBase):
 
     def test_validate_storage_quota_in_main_validate_method(self):
         """Test storage quota validation is called in main validate method"""
+        # Distinct name from ``FilesTestBase.setUp``'s ``test.csv`` —
+        # Phase 260.5.C ``unique_active_filename_per_tenant`` rejects
+        # a second ACTIVE File with the same (tenant, name).
         file = File.objects.create(
             tenant=self.tenant,
-            name="test.csv",
+            name="quota_main.csv",
             content_type="text/csv",
             size=1024 * 1024 * 100,  # 100 MB
-            storage_path="test/test.csv",
+            storage_path="test/quota_main.csv",
             status=FileStatus.ACTIVE,
             created_by=self.user,
         )

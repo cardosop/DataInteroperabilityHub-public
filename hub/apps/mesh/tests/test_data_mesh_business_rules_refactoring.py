@@ -14,14 +14,11 @@ Following TDD approach and engineering best practices:
 - Follow DRY, SOLID, and clean code principles
 """
 
-import time
 import uuid
-from typing import Any, Dict
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.test import TestCase, override_settings
-from django.utils import timezone
+from django.test import TestCase
 
 from hub.apps.core.business_rules.base import (
     BusinessRules,
@@ -44,11 +41,12 @@ class DataMeshBusinessRulesFrameworkFeaturesTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.domain = DataMeshDomain.objects.create(
             tenant=self.tenant,
@@ -194,14 +192,10 @@ class DataMeshBusinessRulesFrameworkFeaturesTest(TestCase):
         context = self.rules.create_context(resource=self.domain)
 
         # Execute with caching disabled via parameter
-        result1 = self.rules.execute(
-            context, domain=self.domain, use_cache=False
-        )
+        result1 = self.rules.execute(context, domain=self.domain, use_cache=False)
 
         # Execute again with caching enabled
-        result2 = self.rules.execute(
-            context, domain=self.domain, use_cache=True
-        )
+        result2 = self.rules.execute(context, domain=self.domain, use_cache=True)
 
         # Both should execute (not use cache on first, may use cache on second if valid)
         self.assertEqual(result1.is_valid, result2.is_valid)
@@ -255,11 +249,12 @@ class DataMeshBusinessRulesValidateMethodTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.domain = DataMeshDomain.objects.create(
             tenant=self.tenant,
@@ -267,14 +262,13 @@ class DataMeshBusinessRulesValidateMethodTest(TestCase):
             owner=self.user,
             status=DomainStatus.ACTIVE,
         )
-        self.rules = DataMeshBusinessRules(
-            tenant_id=str(self.tenant.id), user_id=str(self.user.id)
-        )
+        self.rules = DataMeshBusinessRules(tenant_id=str(self.tenant.id), user_id=str(self.user.id))
 
     def test_validate_with_data_mesh_context(self):
         """Test validate() with DataMeshRuleExecutionContext"""
         # Set up TENANT_ADMIN role for user
         from hub.apps.users.models import Role, UserRole
+
         tenant_admin_role, _ = Role.objects.get_or_create(
             tenant=self.tenant,
             name="TENANT_ADMIN",
@@ -309,6 +303,7 @@ class DataMeshBusinessRulesValidateMethodTest(TestCase):
         """Test validate() with domain in kwargs"""
         # Set up TENANT_ADMIN role for user
         from hub.apps.users.models import Role, UserRole
+
         tenant_admin_role, _ = Role.objects.get_or_create(
             tenant=self.tenant,
             name="TENANT_ADMIN",
@@ -327,23 +322,19 @@ class DataMeshBusinessRulesValidateMethodTest(TestCase):
 
         self.assertIsInstance(result, ValidationResult)
         self.assertFalse(result.is_valid)
-        self.assertGreater(len(result.errors), 0)
+        self.assertEqual(len(result.errors), 1)
         self.assertIn("required", result.errors[0].lower())
 
     def test_validate_with_validation_type_structure(self):
         """Test validate() with validation_type='structure'"""
-        result = self.rules.validate(
-            domain=self.domain, validation_type="structure"
-        )
+        result = self.rules.validate(domain=self.domain, validation_type="structure")
 
         self.assertIsInstance(result, ValidationResult)
         self.assertEqual(result.details["validation_type"], "structure")
 
     def test_validate_with_validation_type_ownership(self):
         """Test validate() with validation_type='ownership'"""
-        result = self.rules.validate(
-            domain=self.domain, validation_type="ownership"
-        )
+        result = self.rules.validate(domain=self.domain, validation_type="ownership")
 
         self.assertIsInstance(result, ValidationResult)
         self.assertEqual(result.details["validation_type"], "ownership")
@@ -353,9 +344,7 @@ class DataMeshBusinessRulesValidateMethodTest(TestCase):
         self.domain.boundaries = {"data_products": ["product1"]}
         self.domain.save()
 
-        result = self.rules.validate(
-            domain=self.domain, validation_type="boundaries"
-        )
+        result = self.rules.validate(domain=self.domain, validation_type="boundaries")
 
         self.assertIsInstance(result, ValidationResult)
         self.assertEqual(result.details["validation_type"], "boundaries")
@@ -375,7 +364,7 @@ class DataMeshBusinessRulesValidateMethodTest(TestCase):
             tenant=self.tenant,
             key="test-asset",
             name="Test Asset",
-            status=AssetStatus.ACTIVE[0],
+            status=AssetStatus.ACTIVE,
         )
 
         result = self.rules.validate(domain=self.domain, asset=asset)
@@ -384,8 +373,9 @@ class DataMeshBusinessRulesValidateMethodTest(TestCase):
 
     def test_validate_tenant_mismatch(self):
         """Test validate() with tenant mismatch"""
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", kyc_status=KYCStatus.VERIFIED
         )
         other_domain = DataMeshDomain.objects.create(
             tenant=other_tenant,
@@ -397,7 +387,7 @@ class DataMeshBusinessRulesValidateMethodTest(TestCase):
 
         self.assertIsInstance(result, ValidationResult)
         self.assertFalse(result.is_valid)
-        self.assertGreater(len(result.errors), 0)
+        self.assertEqual(len(result.errors), 4)
         self.assertIn("tenant", result.errors[0].lower())
 
 
@@ -406,11 +396,12 @@ class DataMeshBusinessRulesAllMethodsTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.domain = DataMeshDomain.objects.create(
             tenant=self.tenant,
@@ -418,9 +409,7 @@ class DataMeshBusinessRulesAllMethodsTest(TestCase):
             owner=self.user,
             status=DomainStatus.ACTIVE,
         )
-        self.rules = DataMeshBusinessRules(
-            tenant_id=str(self.tenant.id), user_id=str(self.user.id)
-        )
+        self.rules = DataMeshBusinessRules(tenant_id=str(self.tenant.id), user_id=str(self.user.id))
 
     def test_validate_domain_structure_comprehensive(self):
         """Test validate_domain_structure() comprehensively"""
@@ -441,13 +430,13 @@ class DataMeshBusinessRulesAllMethodsTest(TestCase):
     def test_validate_ownership_transfer_comprehensive(self):
         """Test validate_ownership_transfer() comprehensively"""
         new_owner = User.objects.create_user(
-            email="new@example.com", password="testpass123", tenant=self.tenant
+            email=f"new-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=self.tenant,
         )
 
         # Valid transfer
-        result = self.rules.validate_ownership_transfer(
-            self.domain, str(new_owner.id)
-        )
+        result = self.rules.validate_ownership_transfer(self.domain, str(new_owner.id))
         self.assertTrue(result.is_valid)
 
         # Remove owner
@@ -502,7 +491,7 @@ class DataMeshBusinessRulesAllMethodsTest(TestCase):
 
         result = self.rules.validate_domain_boundary_definition(domain2)
         self.assertFalse(result.is_valid)
-        self.assertGreater(len(result.details["overlaps"]), 0)
+        self.assertEqual(len(result.details["overlaps"]), 1)
 
     def test_validate_asset_domain_boundary_comprehensive(self):
         """Test validate_asset_domain_boundary() comprehensively"""
@@ -543,15 +532,14 @@ class DataMeshBusinessRulesAllMethodsTest(TestCase):
         self.assertTrue(result.details["same_domain"])
 
         # Different domains same tenant
-        result = self.rules.validate_cross_domain_access(
-            str(self.user.id), self.domain, domain2
-        )
+        result = self.rules.validate_cross_domain_access(str(self.user.id), self.domain, domain2)
         self.assertTrue(result.is_valid)
         self.assertFalse(result.details["same_domain"])
 
         # Different tenants
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant", slug="other-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Other Tenant {_uid}", slug=f"other-tenant-{_uid}", kyc_status=KYCStatus.VERIFIED
         )
         domain3 = DataMeshDomain.objects.create(
             tenant=other_tenant,
@@ -559,9 +547,7 @@ class DataMeshBusinessRulesAllMethodsTest(TestCase):
             status=DomainStatus.ACTIVE,
         )
 
-        result = self.rules.validate_cross_domain_access(
-            str(self.user.id), self.domain, domain3
-        )
+        result = self.rules.validate_cross_domain_access(str(self.user.id), self.domain, domain3)
         self.assertFalse(result.is_valid)
 
     def test_validate_domain_resource_quota_comprehensive(self):
@@ -587,7 +573,7 @@ class DataMeshBusinessRulesAllMethodsTest(TestCase):
 
         result = self.rules.validate_domain_resource_quota(self.domain)
         self.assertTrue(result.is_valid)
-        self.assertGreater(len(result.warnings), 0)
+        self.assertEqual(len(result.warnings), 1)
 
     def test_validate_domain_ownership_comprehensive(self):
         """Test validate_domain_ownership() comprehensively"""
@@ -610,7 +596,7 @@ class DataMeshBusinessRulesAllMethodsTest(TestCase):
 
         # Platform admin
         platform_admin = User.objects.create_user(
-            email="platform@example.com",
+            email=f"platform-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=None,
             is_platform_admin=True,
@@ -641,14 +627,14 @@ class DataMeshBusinessRulesAllMethodsTest(TestCase):
             tenant=self.tenant,
             key="test-asset",
             name="Test Asset",
-            status=AssetStatus.ACTIVE[0],
+            status=AssetStatus.ACTIVE,
         )
 
         result = self.rules.validate_asset_ownership_transfer(self.domain, asset)
         self.assertTrue(result.is_valid)
 
         # Invalid status
-        asset.status = AssetStatus.RETIRED[0]
+        asset.status = AssetStatus.RETIRED
         asset.save()
 
         result = self.rules.validate_asset_ownership_transfer(self.domain, asset)
@@ -688,7 +674,7 @@ class DataMeshBusinessRulesAllMethodsTest(TestCase):
 
         result = self.rules.validate_policy_conflicts(self.domain, new_policy)
         self.assertFalse(result.is_valid)
-        self.assertGreater(len(result.details["conflicts"]), 0)
+        self.assertEqual(len(result.details["conflicts"]), 1)
 
     def test_validate_policy_compatibility_comprehensive(self):
         """Test validate_policy_compatibility() comprehensively"""
@@ -732,9 +718,7 @@ class DataMeshBusinessRulesAllMethodsTest(TestCase):
             priority=100,
         )
 
-        result = self.rules.validate_policy_compatibility(
-            self.domain, conflicting_policy
-        )
+        result = self.rules.validate_policy_compatibility(self.domain, conflicting_policy)
         self.assertFalse(result.is_valid)
         self.assertFalse(result.details.get("compatible", True))
 
@@ -779,7 +763,7 @@ class DataMeshBusinessRulesAllMethodsTest(TestCase):
 
         result = self.rules._check_condition_overlap_detailed(conditions1, conditions2)
         self.assertTrue(result["overlaps"])
-        self.assertGreater(len(result["overlapping_keys"]), 0)
+        self.assertEqual(len(result["overlapping_keys"]), 1)
 
         # Exact match
         conditions1 = {"user_roles": ["admin"]}
@@ -845,11 +829,12 @@ class DataMeshBusinessRulesIntegrationTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.domain = DataMeshDomain.objects.create(
             tenant=self.tenant,
@@ -857,9 +842,7 @@ class DataMeshBusinessRulesIntegrationTest(TestCase):
             owner=self.user,
             status=DomainStatus.ACTIVE,
         )
-        self.rules = DataMeshBusinessRules(
-            tenant_id=str(self.tenant.id), user_id=str(self.user.id)
-        )
+        self.rules = DataMeshBusinessRules(tenant_id=str(self.tenant.id), user_id=str(self.user.id))
 
     def test_inherits_from_business_rules(self):
         """Test that DataMeshBusinessRules inherits from BusinessRules"""
@@ -880,6 +863,7 @@ class DataMeshBusinessRulesIntegrationTest(TestCase):
         """Test execute() method from base class"""
         # Set up TENANT_ADMIN role for user
         from hub.apps.users.models import Role, UserRole
+
         tenant_admin_role, _ = Role.objects.get_or_create(
             tenant=self.tenant,
             name="TENANT_ADMIN",
@@ -903,6 +887,7 @@ class DataMeshBusinessRulesIntegrationTest(TestCase):
 
     def test_compose_method_from_base_class(self):
         """Test compose() method from base class"""
+
         def rule1(context: RuleExecutionContext) -> ValidationResult:
             return ValidationResult(is_valid=True, details={"rule1": "executed"})
 
@@ -919,6 +904,7 @@ class DataMeshBusinessRulesIntegrationTest(TestCase):
 
     def test_compose_with_short_circuit(self):
         """Test compose() with short_circuit=True"""
+
         def rule1(context: RuleExecutionContext) -> ValidationResult:
             return ValidationResult(is_valid=False, errors=["error1"])
 
@@ -935,6 +921,7 @@ class DataMeshBusinessRulesIntegrationTest(TestCase):
 
     def test_create_rule_function_from_base_class(self):
         """Test create_rule_function() from base class"""
+
         def custom_rule(context: RuleExecutionContext) -> ValidationResult:
             return ValidationResult(
                 is_valid=True, details={"rule": "custom", "tenant_id": context.tenant_id}
@@ -947,4 +934,3 @@ class DataMeshBusinessRulesIntegrationTest(TestCase):
         self.assertIsInstance(result, ValidationResult)
         self.assertTrue(result.is_valid)
         self.assertIn("rule", result.details)
-

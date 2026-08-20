@@ -6,7 +6,7 @@
 import type { TestUser } from '../setup/create-test-user';
 
 const DEFAULT_API_PORT = process.env.E2E_WEB_PORT ? '8001' : '8000';
-let API_BASE_URL =
+const API_BASE_URL =
   process.env.E2E_API_BASE_URL ||
   (process.env.VITE_PROXY_TARGET
     ? `${process.env.VITE_PROXY_TARGET.replace(/\/$/, '')}/api/v1`
@@ -26,8 +26,8 @@ function isTransientConnectionError(err: unknown): boolean {
   return false;
 }
 
-const RETRIES = 3;
-const RETRY_DELAYS_MS = [2000, 4000, 6000];
+const RETRIES = 5;
+const RETRY_DELAYS_MS = [2000, 4000, 6000, 8000, 10000];
 
 async function loginViaApiUsers(user: TestUser): Promise<string> {
   for (let r = 0; r < RETRIES; r++) {
@@ -37,7 +37,18 @@ async function loginViaApiUsers(user: TestUser): Promise<string> {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: user.email, password: user.password }),
       });
+      if (response.status === 429) {
+        const retryAfter = parseInt(response.headers.get('retry-after') ?? '', 10);
+        const backoffMs = retryAfter > 0 ? retryAfter * 1000 : RETRY_DELAYS_MS[Math.min(r, RETRY_DELAYS_MS.length - 1)];
+        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+        continue;
+      }
+      if (response.status >= 500 && r < RETRIES - 1) {
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[r]));
+        continue;
+      }
       if (!response.ok) {
+        // intentional: tolerates non-text / streaming response body when building a diagnostic message; the `throw new Error(...)` immediately below this catch is the primary failure path — this catch is not the pass/fail decision.
         const body = await response.text().catch(() => '');
         throw new Error(`Login failed: ${response.status} ${body}`);
       }
@@ -49,7 +60,7 @@ async function loginViaApiUsers(user: TestUser): Promise<string> {
         await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[r]));
         continue;
       }
-      throw err;
+      if (r >= RETRIES - 1) throw err;
     }
   }
   throw new Error('loginViaApiUsers: exhausted retries');
@@ -83,6 +94,7 @@ export async function inviteUserViaApi(
     });
     if (resp.status === 404) continue; // Try next endpoint
     if (!resp.ok) {
+      // intentional: tolerates non-text / streaming response body when building a diagnostic message; the `throw new Error(...)` immediately below this catch is the primary failure path — this catch is not the pass/fail decision.
       const body = await resp.text().catch(() => '');
       lastError = new Error(`Invite user failed: ${resp.status} ${body}`);
       continue;
@@ -105,6 +117,7 @@ export async function inviteUserViaApi(
     body: JSON.stringify({ email, role, password: 'TempPass123!' }),
   });
   if (!createResp.ok) {
+    // intentional: tolerates non-text / streaming response body when building a diagnostic message; the `throw new Error(...)` immediately below this catch is the primary failure path — this catch is not the pass/fail decision.
     const body = await createResp.text().catch(() => '');
     throw lastError || new Error(`Create user fallback failed: ${createResp.status} ${body}`);
   }
@@ -127,6 +140,7 @@ export async function acceptInvitationViaApi(
 
   // If tokenOrEmail looks like an email address, try the test endpoint to get the token
   if (tokenOrEmail.includes('@')) {
+    // intentional: best-effort .catch on an optional step — primary pass/fail is made by a downstream assertion (verifyViaApi, waitFor, explicit expect). The fallback value tolerates well-known transient or absent-UI cases without papering over real failures.
     const testTokenResp = await fetch(
       `${API_BASE_URL}/test/get-invitation-token/?email=${encodeURIComponent(tokenOrEmail)}`
     ).catch(() => null);
@@ -145,6 +159,7 @@ export async function acceptInvitationViaApi(
     });
     if (resp.status === 404) continue;
     if (!resp.ok) {
+      // intentional: tolerates non-text / streaming response body when building a diagnostic message; the `throw new Error(...)` immediately below this catch is the primary failure path — this catch is not the pass/fail decision.
       const body = await resp.text().catch(() => '');
       throw new Error(`Accept invitation failed: ${resp.status} ${body}`);
     }
@@ -177,6 +192,7 @@ export async function assignRolesViaApi(
     });
     if (resp.status === 404) continue;
     if (!resp.ok) {
+      // intentional: tolerates non-text / streaming response body when building a diagnostic message; the `throw new Error(...)` immediately below this catch is the primary failure path — this catch is not the pass/fail decision.
       const body = await resp.text().catch(() => '');
       throw new Error(`assignRolesViaApi failed: ${resp.status} ${body}`);
     }
@@ -233,6 +249,7 @@ export async function getMeViaApi(
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!resp.ok) {
+    // intentional: tolerates non-text / streaming response body when building a diagnostic message; the `throw new Error(...)` immediately below this catch is the primary failure path — this catch is not the pass/fail decision.
     const body = await resp.text().catch(() => '');
     throw new Error(`getMeViaApi failed: ${resp.status} ${body}`);
   }

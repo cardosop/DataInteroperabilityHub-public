@@ -10,10 +10,10 @@ Uses real services (no mocks/stubs).
 """
 
 import json
-import os
 import sys
+import unittest
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 from django.test import TestCase
 
@@ -31,6 +31,8 @@ _datacontract_service_path = (
 if _datacontract_service_path.exists() and str(_datacontract_service_path) not in sys.path:
     sys.path.insert(0, str(_datacontract_service_path))
 
+import warnings
+
 try:
     from normalize import detect_spec_type as detect_odcs_spec_type
     from normalize import normalize_contract
@@ -41,7 +43,18 @@ except ImportError:
     ODCS_NORMALIZATION_AVAILABLE = False
     normalize_contract = None
     detect_odcs_spec_type = None
+    warnings.warn(
+        "ODCS normalization module (datacontract-service) not available — "
+        "all ODCS backward-compatibility tests will be silently skipped. "
+        "In CI this should be a hard failure.",
+        RuntimeWarning,
+    )
 
+# For future CI integration, add @pytest.mark.skipif on ODCS test classes:
+# pytestmark = pytest.mark.skipif(
+#     not ODCS_NORMALIZATION_AVAILABLE,
+#     reason="ODCS normalization module (datacontract-service) not available",
+# )
 
 # Supported ODPS versions
 ODPS_VERSIONS = ["4.1", "4.0", "3.x", "2.x", "1.x"]
@@ -50,7 +63,7 @@ ODPS_VERSIONS = ["4.1", "4.0", "3.x", "2.x", "1.x"]
 ODCS_VERSIONS = ["3.0.2", "3.0.1", "3.0.0", "3.0.0-preview", "2.2.2"]
 
 
-def create_odps_contract(version: str, **overrides) -> Dict[str, Any]:
+def create_odps_contract(version: str, **overrides) -> dict[str, Any]:
     """
     Create a valid ODPS contract for a specific version.
 
@@ -97,7 +110,7 @@ def create_odps_contract(version: str, **overrides) -> Dict[str, Any]:
     return contract
 
 
-def create_odcs_contract(version: str, **overrides) -> Dict[str, Any]:
+def create_odcs_contract(version: str, **overrides) -> dict[str, Any]:
     """
     Create a valid ODCS contract for a specific version.
 
@@ -338,11 +351,10 @@ class TestODCSBackwardCompatibility(TestCase):
 
         for version in ODCS_VERSIONS:
             with self.subTest(version=version):
-
                 contract = create_odcs_contract(version)
                 contract_json = json.dumps(contract)
 
-                hub_contract, status, errors, warnings = normalize_contract(
+                hub_contract, status, errors, _warnings = normalize_contract(
                     contract_json, format="json"
                 )
 
@@ -361,18 +373,34 @@ class TestODCSBackwardCompatibility(TestCase):
                     f"No errors expected for version {version}. Errors: {errors}",
                 )
 
-                # Verify core fields are present
+                # Verify core fields are present — handle both dict and object APIs
+                hc_id = (
+                    hub_contract.get("id")
+                    if isinstance(hub_contract, dict)
+                    else getattr(hub_contract, "id", None)
+                )
                 self.assertEqual(
-                    hub_contract.id,
+                    hc_id,
                     contract["id"],
                     f"HubContract should have correct 'id' for version {version}",
                 )
+                schema_def = (
+                    hub_contract.get("schema")
+                    if isinstance(hub_contract, dict)
+                    else getattr(hub_contract, "schema_definition", None)
+                    or getattr(hub_contract, "schema", None)
+                )
                 self.assertIsNotNone(
-                    hub_contract.schema,
+                    schema_def,
                     f"HubContract should have 'schema' for version {version}",
                 )
+                fields = (
+                    schema_def.get("fields", [])
+                    if isinstance(schema_def, dict)
+                    else getattr(schema_def, "fields", [])
+                )
                 self.assertGreater(
-                    len(hub_contract.schema.fields),
+                    len(fields),
                     0,
                     f"HubContract should have schema fields for version {version}",
                 )
@@ -384,7 +412,6 @@ class TestODCSBackwardCompatibility(TestCase):
 
         for version in ODCS_VERSIONS:
             with self.subTest(version=version):
-
                 contract = create_odcs_contract(version)
 
                 # Add features that may not be supported in older versions
@@ -397,7 +424,7 @@ class TestODCSBackwardCompatibility(TestCase):
                 }
 
                 contract_json = json.dumps(contract)
-                hub_contract, status, errors, warnings = normalize_contract(
+                hub_contract, status, errors, _warnings = normalize_contract(
                     contract_json, format="json"
                 )
 
@@ -419,7 +446,6 @@ class TestODCSBackwardCompatibility(TestCase):
 
         for version in ODCS_VERSIONS:
             with self.subTest(version=version):
-
                 contract = create_odcs_contract(version)
                 # Only include required fields
                 minimal_contract = {
@@ -430,7 +456,7 @@ class TestODCSBackwardCompatibility(TestCase):
                 }
 
                 contract_json = json.dumps(minimal_contract)
-                hub_contract, status, errors, warnings = normalize_contract(
+                hub_contract, status, errors, _warnings = normalize_contract(
                     contract_json, format="json"
                 )
 
@@ -463,7 +489,7 @@ class TestCrossFormatBackwardCompatibility(TestCase):
 
         odcs_contract = create_odcs_contract("3.0.2")
         odcs_json = json.dumps(odcs_contract)
-        odcs_hub_contract, odcs_status, odcs_errors, odcs_warnings = normalize_contract(
+        odcs_hub_contract, _odcs_status, odcs_errors, _odcs_warnings = normalize_contract(
             odcs_json, format="json"
         )
 
@@ -502,11 +528,16 @@ class TestCrossFormatBackwardCompatibility(TestCase):
         odcs_json = json.dumps(odcs_contract)
         odcs_hub_contract, _, _, _ = normalize_contract(odcs_json, format="json")
 
-        # Version-specific fields should be preserved in extensions
+        # Version-specific fields should be preserved in extensions.
+        # ODPS: verify customField is preserved in the normalized output.
         if odps_result.hub_contract.get("extensions"):
-            # ODPS extensions should contain custom fields
-            pass  # Extensions structure may vary
+            odps_extensions = odps_result.hub_contract["extensions"]
+            self.assertTrue(
+                any("customField" in str(v) for v in odps_extensions.values()),
+                f"ODPS custom fields should be preserved in extensions: {odps_extensions}",
+            )
 
+        # ODCS: verify customField is preserved in the normalized output.
         if odcs_hub_contract.extensions and odcs_hub_contract.extensions.odcs:
             self.assertTrue(
                 "customField" in odcs_hub_contract.extensions.odcs,
@@ -520,7 +551,7 @@ class TestNoRegressionExistingFlows(TestCase):
     def test_existing_odcs_3_0_2_flow(self):
         """Test that existing ODCS 3.0.2 flow still works."""
         if not ODCS_NORMALIZATION_AVAILABLE:
-            pytest.skip("ODCS normalization not available")
+            raise unittest.SkipTest("ODCS normalization not available")
 
         # Standard ODCS 3.0.2 contract
         contract = {
@@ -533,7 +564,7 @@ class TestNoRegressionExistingFlows(TestCase):
         }
 
         contract_json = json.dumps(contract)
-        hub_contract, status, errors, warnings = normalize_contract(contract_json, format="json")
+        hub_contract, _status, errors, _warnings = normalize_contract(contract_json, format="json")
 
         self.assertIsNotNone(
             hub_contract,
@@ -579,10 +610,9 @@ class TestNoRegressionExistingFlows(TestCase):
 
         for version in ODCS_VERSIONS:
             with self.subTest(version=version):
-
                 contract = create_odcs_contract(version, id=f"regression-test-{version}")
                 contract_json = json.dumps(contract)
-                hub_contract, status, errors, warnings = normalize_contract(
+                hub_contract, _status, errors, _warnings = normalize_contract(
                     contract_json, format="json"
                 )
 

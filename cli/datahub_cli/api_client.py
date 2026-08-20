@@ -3,12 +3,17 @@ API client for DataHub CLI.
 
 Handles HTTP requests to the DataHub API.
 """
-import json
-import requests
+
+from typing import Any
+
 import click
-from typing import Optional, Dict, Any, List
+import requests
+
 from .auth import auth_manager
 from .config import config
+from .odps_errors import handle_api_error
+
+_WRITE_METHODS = frozenset({"POST", "PATCH", "PUT", "DELETE"})
 
 
 class APIClient:
@@ -17,6 +22,7 @@ class APIClient:
     def __init__(self):
         # Don't cache base_url - read it dynamically so config changes are picked up
         self.auth_manager = auth_manager
+        self.dry_run: bool = False
 
     def _get_base_url(self):
         """Get API base URL dynamically from config"""
@@ -26,11 +32,11 @@ class APIClient:
         self,
         method: str,
         endpoint: str,
-        params: Optional[Dict[str, Any]] = None,
-        json_data: Optional[Dict[str, Any]] = None,
-        files: Optional[Dict[str, Any]] = None,
+        params: dict[str, Any] | None = None,
+        json_data: dict[str, Any] | None = None,
+        files: dict[str, Any] | None = None,
         stream: bool = False,
-        timeout: Optional[int] = None
+        timeout: int | None = None,
     ) -> requests.Response:
         """
         Make an API request.
@@ -41,6 +47,25 @@ class APIClient:
 
         Returns Response object. Raises click.ClickException on error.
         """
+        # Dry-run: print what would happen and return a synthetic empty response
+        if self.dry_run and method.upper() in _WRITE_METHODS:
+            base_url = self._get_base_url()
+            url = f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
+            click.echo(f"[dry-run] {method.upper()} {url}")
+            if json_data:
+                import json as _json
+
+                click.echo(f"[dry-run] payload: {_json.dumps(json_data, indent=2)}")
+            if files:
+                click.echo(f"[dry-run] files: {list(files.keys())}")
+            # Return a synthetic 200 response with empty JSON body
+            synthetic = requests.models.Response()
+            synthetic.status_code = 200
+            synthetic._content = b"{}"
+            synthetic.encoding = "utf-8"
+            synthetic.headers["Content-Type"] = "application/json"
+            return synthetic
+
         # Reload config to ensure we have the latest API key (important for tests)
         config._load()
 
@@ -57,7 +82,12 @@ class APIClient:
         # Determine timeout: use provided timeout, or detect workflow endpoints for longer timeout
         if timeout is None:
             # Workflow endpoints that may take longer
-            workflow_endpoints = ['contracts/products/', 'contracts/', '/link-odps']
+            workflow_endpoints = [
+                "contracts/products/",
+                "contracts/",
+                "/link-odps",
+                "transformation/",
+            ]
             is_workflow = any(we in endpoint for we in workflow_endpoints)
             timeout = 120 if is_workflow else 30
 
@@ -76,18 +106,26 @@ class APIClient:
                     files=files,
                     headers=headers,
                     timeout=timeout,
-                    stream=stream
+                    stream=stream,
                 )
                 # Success - break out of retry loop
                 break
-            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, ConnectionResetError, OSError) as e:
+            except (
+                requests.exceptions.ConnectionError,
+                requests.exceptions.Timeout,
+                ConnectionResetError,
+                OSError,
+            ) as e:
                 if attempt < max_retries - 1:
                     import time
+
                     time.sleep(retry_delay * (attempt + 1))  # Exponential backoff
                     continue
                 else:
                     # Last attempt failed - raise exception
-                    raise click.ClickException(f"API request failed after {max_retries} attempts: {e}")
+                    raise click.ClickException(
+                        f"API request failed after {max_retries} attempts: {e}"
+                    )
 
         if response is None:
             raise click.ClickException("API request failed: No response received")
@@ -113,7 +151,7 @@ class APIClient:
                     files=files,
                     headers=headers,
                     timeout=timeout,
-                    stream=stream
+                    stream=stream,
                 )
             else:
                 raise click.ClickException(
@@ -122,59 +160,69 @@ class APIClient:
 
         return response
 
-    def get(self, endpoint: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def get(self, endpoint: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """GET request"""
-        response = self._request('GET', endpoint, params=params)
+        response = self._request("GET", endpoint, params=params)
         return self._handle_response(response)
 
-    def post(self, endpoint: str, json_data: Optional[Dict[str, Any]] = None, files: Optional[Dict[str, Any]] = None, timeout: Optional[int] = None) -> Dict[str, Any]:
+    def post(
+        self,
+        endpoint: str,
+        json_data: dict[str, Any] | None = None,
+        files: dict[str, Any] | None = None,
+        timeout: int | None = None,
+    ) -> dict[str, Any]:
         """POST request
 
         Args:
             timeout: Request timeout in seconds. Defaults to 30 for regular requests,
                     120 for workflow operations
         """
-        response = self._request('POST', endpoint, json_data=json_data, files=files, timeout=timeout)
+        response = self._request(
+            "POST", endpoint, json_data=json_data, files=files, timeout=timeout
+        )
         return self._handle_response(response)
 
-    def patch(self, endpoint: str, json_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def patch(self, endpoint: str, json_data: dict[str, Any] | None = None) -> dict[str, Any]:
         """PATCH request"""
-        response = self._request('PATCH', endpoint, json_data=json_data)
+        response = self._request("PATCH", endpoint, json_data=json_data)
         return self._handle_response(response)
 
-    def delete(self, endpoint: str, json_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def delete(self, endpoint: str, json_data: dict[str, Any] | None = None) -> dict[str, Any]:
         """DELETE request"""
-        response = self._request('DELETE', endpoint, json_data=json_data)
+        response = self._request("DELETE", endpoint, json_data=json_data)
         return self._handle_response(response)
 
-    def get_stream(self, endpoint: str, params: Optional[Dict[str, Any]] = None) -> requests.Response:
+    def get_stream(self, endpoint: str, params: dict[str, Any] | None = None) -> requests.Response:
         """GET request with streaming"""
-        return self._request('GET', endpoint, params=params, stream=True)
+        return self._request("GET", endpoint, params=params, stream=True)
 
-    def request(self, method: str, endpoint: str, params: Optional[Dict[str, Any]] = None, json_data: Optional[Dict[str, Any]] = None, timeout: Optional[int] = None) -> requests.Response:
+    def request(
+        self,
+        method: str,
+        endpoint: str,
+        params: dict[str, Any] | None = None,
+        json_data: dict[str, Any] | None = None,
+        timeout: int | None = None,
+    ) -> requests.Response:
         """Make a raw request and return Response object"""
         return self._request(method, endpoint, params=params, json_data=json_data, timeout=timeout)
 
-    def _handle_response(self, response: requests.Response) -> Dict[str, Any]:
+    def _handle_response(self, response: requests.Response) -> dict[str, Any]:
         """Handle API response"""
         if response.status_code >= 400:
-            error_data = {}
-            try:
-                error_data = response.json()
-            except (json.JSONDecodeError, ValueError):
-                error_data = {'error': {'message': response.text or 'Unknown error'}}
-
-            # Try to use ODPS error handling if available
-            try:
-                from .odps_errors import handle_api_error
-                url = response.url if response.url is not None else ""
-                endpoint = url.split("/api/v1/")[-1] if "/api/v1/" in url else None
-                raise handle_api_error(response.text, response.status_code, endpoint)
-            except ImportError:
-                # Fallback to basic error handling
-                error_msg = error_data.get('error', {}).get('message', 'Unknown error')
-                error_code = error_data.get('error', {}).get('code', 'UNKNOWN_ERROR')
-                raise click.ClickException(f"API error ({error_code}): {error_msg}")
+            url = response.url if response.url is not None else ""
+            endpoint = url.split("/api/v1/")[-1] if "/api/v1/" in url else None
+            # ``handle_api_error`` is imported at module top (no lazy import)
+            # so MVP-gated 404 detection runs unconditionally on every error
+            # path, including in environments where importlib hooks would
+            # otherwise mask a deferred ``ImportError``.
+            raise handle_api_error(
+                response.text,
+                response.status_code,
+                endpoint,
+                request_url=url,
+            )
 
         if response.status_code == 204:  # No content
             return {}
@@ -190,4 +238,3 @@ class APIClient:
 
 # Global API client instance
 api_client = APIClient()
-

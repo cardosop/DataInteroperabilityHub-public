@@ -4,6 +4,10 @@
   margin: 0 auto;
 }
 
+.asset-draft-banner {
+  margin: var(--spacing-md, 1rem) 0;
+}
+
 .asset-detail-header {
   display: flex;
   justify-content: space-between;
@@ -11,21 +15,6 @@
   margin-bottom: var(--spacing-lg);
 }
 
-.btn-back {
-  padding: var(--spacing-sm) var(--spacing-md);
-  background: transparent;
-  color: var(--color-text-primary);
-  border: 1px solid var(--color-border);
-  border-radius: var(--border-radius-md);
-  font-size: var(--font-size-base);
-  cursor: pointer;
-  transition: all 0.2s;
-}
-
-.btn-back:hover {
-  background: var(--color-background-secondary);
-  border-color: var(--color-primary);
-}
 
 .asset-detail-actions {
   display: flex;
@@ -36,6 +25,21 @@
   display: grid;
   grid-template-columns: 2fr 1fr;
   gap: var(--spacing-lg);
+}
+
+/* Phase 224.5 — collapse 2-column layout on tablet and below. */
+@media (max-width: 768px) {
+  .asset-detail-content {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Ensure hidden tab panels are fully removed from grid flow. Without this,
+   the [hidden] attribute alone may not produce display:none if another CSS
+   rule sets an explicit display value — the hidden div occupies a grid cell,
+   pushing .asset-detail-linked to row 2 with a visible gap. */
+.asset-detail-main[hidden] {
+  display: none;
 }
 
 .asset-detail-main h1 {
@@ -255,6 +259,13 @@
   font-style: italic;
 }
 
+.linked-table .no-linked-cell {
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-sm);
+  font-style: italic;
+  padding: var(--spacing-md) 0;
+}
+
 .attach-controls {
   display: flex;
   flex-wrap: wrap;
@@ -401,6 +412,82 @@
   color: var(--color-primary-dark);
 }
 
+/* Inline DQ/Compliance summary */
+.asset-inline-summary {
+  margin-top: var(--spacing-md);
+  padding: var(--spacing-md);
+  background: var(--color-background-secondary);
+  border-radius: var(--border-radius-sm);
+  border: 1px solid var(--color-border);
+}
+
+.inline-summary-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: var(--spacing-sm);
+}
+
+.inline-summary-header h3 {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.inline-summary-body {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  flex-wrap: wrap;
+}
+
+.inline-summary-score {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-success-dark);
+}
+
+.inline-summary-empty {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-tertiary);
+  font-style: italic;
+}
+
+/* Linked resource tables (plural) */
+.linked-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: var(--spacing-md);
+  font-size: var(--font-size-sm);
+}
+
+.linked-table th {
+  text-align: left;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-secondary);
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--font-size-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.linked-table td {
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-primary);
+}
+
+.linked-table tr:last-child td {
+  border-bottom: none;
+}
+
+.linked-table tr:hover td {
+  background: var(--color-background-primary);
+}
+
 .overall-status-badge,
 .risk-level-badge {
   display: inline-block;
@@ -439,4 +526,40 @@
 .risk-level-badge.risk-level-low {
   background: var(--color-success-light);
   color: var(--color-success-dark);
+}
+
+/* Phase 224.3.4 — Details/Activity tabs. Mirrors ContractDetailPage tab
+   styling for consistency. */
+.asset-detail-tabs {
+  display: flex;
+  gap: 0;
+  margin-bottom: var(--spacing-lg);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.asset-detail-tab {
+  padding: var(--spacing-sm) var(--spacing-lg);
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  margin-bottom: -1px;
+  transition: color 0.2s, border-color 0.2s;
+}
+
+.asset-detail-tab:hover {
+  color: var(--color-text-primary);
+}
+
+.asset-detail-tab.active {
+  color: var(--color-primary);
+  border-bottom-color: var(--color-primary);
+}
+
+.asset-detail-tab:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
 }

@@ -1,4 +1,6 @@
 """
+
+import uuid
 Comprehensive Scheduled Export API Integration Tests
 
 Tests all scheduled export API endpoints with real DB and real services.
@@ -14,12 +16,14 @@ Coverage:
 """
 
 import pytest
-from django.test import TransactionTestCase
+
+pytestmark = pytest.mark.slow
+from django.test import TestCase
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from hub.apps.assets.models import Asset, AssetStatus
+from hub.apps.assets.models import AssetStatus
 from hub.apps.scheduled_export.models import (
     DestinationType,
     ScheduledExport,
@@ -31,29 +35,17 @@ from hub.apps.tenants.models import Tenant, TenantPlan, TenantStatus
 from hub.apps.users.models import User, UserStatus
 
 pytestmark = [
-    pytest.mark.django_db(transaction=True),
+    pytest.mark.django_db,
     pytest.mark.integration,
     pytest.mark.scheduled_export,
     pytest.mark.timeout(600),  # Allow time for test DB setup on first run
 ]
 
 
-class ScheduledExportAPIsComprehensiveTest(TransactionTestCase):
-    """Comprehensive scheduled export API integration tests using TransactionTestCase to avoid TRUNCATE locks"""
+class ScheduledExportAPIsComprehensiveTest(TestCase):
+    """Comprehensive scheduled export API integration tests."""
 
     reset_sequences = False
-    serialized_rollback = False
-
-    @classmethod
-    def _fixture_teardown(cls):
-        """Override to skip database flush for integration tests.
-
-        TransactionTestCase tries to flush the database between tests, but this
-        fails with foreign key constraints and can cause locks. We use transaction
-        rollback instead which provides isolation without flushing.
-        """
-        # Don't flush - transactions are rolled back which provides isolation
-        pass
 
     def setUp(self):
         """Set up test fixtures"""
@@ -324,7 +316,8 @@ class ScheduledExportAPIsComprehensiveTest(TransactionTestCase):
         )
 
         # Should succeed (may return 503 if Prefect unavailable, or 404 if deployment not found)
-        self.assertIn(
+        self.assertIn(  # noqa: broad-status-codes
+
             response.status_code,
             [
                 status.HTTP_200_OK,
@@ -448,7 +441,7 @@ class ScheduledExportAPIsComprehensiveTest(TransactionTestCase):
         self.tenant1.plan = limited_plan
         self.tenant1.save()
 
-        subscription = Subscription.objects.create(
+        Subscription.objects.create(
             tenant=self.tenant1,
             plan=limited_plan,
             status=SubscriptionStatus.ACTIVE,

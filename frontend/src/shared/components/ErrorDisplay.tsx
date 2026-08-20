@@ -6,18 +6,21 @@ import type { ApiError } from '../types/api';
 import './ErrorDisplay.css';
 
 interface ErrorDisplayProps {
-  error: ApiError | Error | unknown;
+  error?: ApiError | Error | unknown;
+  message?: string;
   title?: string;
   onRetry?: () => void;
 }
 
-export function ErrorDisplay({ error, title = 'An error occurred', onRetry }: ErrorDisplayProps) {
+export function ErrorDisplay({ error, message, title = 'An error occurred', onRetry }: ErrorDisplayProps) {
+  // Backward-compatible: accept either `error` or `message` prop.
+  const resolvedError = error ?? message;
   let errorMessage = 'An unexpected error occurred';
   let errorCode: string | undefined;
   let requestId: string | undefined;
 
-  if (error && typeof error === 'object' && 'error' in error) {
-    const apiError = error as ApiError;
+  if (resolvedError && typeof resolvedError === 'object' && 'error' in resolvedError) {
+    const apiError = resolvedError as ApiError;
     errorMessage = apiError.error.message || errorMessage;
     errorCode = apiError.error.code;
     requestId = apiError.error.request_id;
@@ -28,8 +31,8 @@ export function ErrorDisplay({ error, title = 'An error occurred', onRetry }: Er
         correlationId: requestId,
       });
     });
-  } else if (error instanceof Error) {
-    errorMessage = error.message;
+  } else if (resolvedError instanceof Error) {
+    errorMessage = resolvedError.message;
 
     // Report JavaScript error
     import('../services/errorReporting').then(({ errorReportingService }) => {
@@ -47,10 +50,13 @@ export function ErrorDisplay({ error, title = 'An error occurred', onRetry }: Er
   );
 
   return (
-    <div className="error-display" role="alert">
+    // Phase 226.F1.b — data-testid added so e2e specs can use
+    // `getByTestId('error-display')` instead of the fragile
+    // `.locator('.error-display')` selector. Class kept for CSS.
+    <div className="error-display" role="alert" data-testid="error-display">
       <div className="error-display-icon">⚠️</div>
-      <h3 className="error-display-title">{title}</h3>
-      <p className="error-display-message">{errorMessage}</p>
+      <h3 className="error-display-title" data-testid="error-display-title">{title}</h3>
+      <p className="error-display-message" data-testid="error-display-message">{errorMessage}</p>
       {errorCode && (
         <p className="error-display-code">
           Error Code: <code>{errorCode}</code>
@@ -62,7 +68,12 @@ export function ErrorDisplay({ error, title = 'An error occurred', onRetry }: Er
         </p>
       )}
       {onRetry && (
-        <button className="error-display-retry" onClick={onRetry} type="button">
+        <button
+          className="error-display-retry"
+          onClick={onRetry}
+          type="button"
+          data-testid="error-display-retry"
+        >
           Retry
         </button>
       )}

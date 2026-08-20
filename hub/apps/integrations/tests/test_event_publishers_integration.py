@@ -7,9 +7,7 @@ Verifies that events are properly published during actual service operations.
 
 import uuid
 
-from django.db import connection, connections
-from django.db.utils import InterfaceError as DjangoInterfaceError, OperationalError
-from django.test import TransactionTestCase, override_settings
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from hub.apps.assets.models import Asset
@@ -17,8 +15,6 @@ from hub.apps.core.events.models import Event
 from hub.apps.integrations.base import MarketplaceType, SyncDirection, SyncStatus
 from hub.apps.integrations.event_publishers import MarketplaceEventPublisher
 from hub.apps.integrations.models import (
-    MarketplaceConnection,
-    MarketplaceMapping,
     MarketplaceSyncJob,
 )
 from hub.apps.integrations.services import MarketplaceIntegrationService
@@ -26,51 +22,22 @@ from hub.apps.tenants.models import KYCStatus, Tenant
 from hub.apps.users.models import User, UserStatus
 
 
-def _is_connection_closed_error(exc: BaseException) -> bool:
-    """True if the exception indicates the DB connection was closed (any backend or wrapper)."""
-    msg = str(exc).lower()
-    return "connection" in msg and "closed" in msg
-
-
-def _ensure_db_connection():
-    """Ensure default DB connection is open so setUp never see 'connection already closed'."""
-    try:
-        connections.close_all()
-        connection.ensure_connection()
-    except Exception:
-        pass
-
-
-def _ensure_db_connection_for_teardown():
-    """Ensure connection for tearDown/flush without closing it first (avoid breaking active test connection)."""
-    try:
-        connection.ensure_connection()
-    except Exception:
-        try:
-            connections.close_all()
-            connection.ensure_connection()
-        except Exception:
-            pass
-
-
 @override_settings(
     EVENT_BUS_ENABLE_PERSISTENCE=True,
     EVENT_BUS_ASYNC_PERSISTENCE=False,  # Use sync persistence for tests
     EVENT_BUS_WRITE_BEHIND_ENABLED=False,  # Disable write-behind for tests
 )
-class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
+class MarketplaceEventPublisherIntegrationTest(TestCase):
     """
     Integration tests for MarketplaceEventPublisher with real services.
 
-    Uses TransactionTestCase so each test gets a real transaction and fresh DB connection.
-    tearDown ensures connection is open before super().tearDown() (flush) to avoid
-    'connection already closed' in batched runs.
+    Uses TestCase (SAVEPOINT-wrapped) so each test auto-rolls back.
     """
 
     def setUp(self):
-        """Set up test fixtures; retry once on connection closed."""
-        _ensure_db_connection()
-        # CRITICAL: Disconnect semantic service signals to prevent timeouts
+        """Set up test fixtures."""
+        super().setUp()
+        # Disconnect semantic service signals to prevent timeouts
         from django.db.models.signals import post_save
 
         try:
@@ -83,33 +50,14 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
         except (ImportError, AttributeError):
             pass
 
-        last_error = None
-        for _ in range(3):
-            try:
-                self._create_fixtures()
-                last_error = None
-                break
-            except (DjangoInterfaceError, OperationalError) as e:
-                last_error = e
-                if _is_connection_closed_error(e):
-                    _ensure_db_connection()
-                    continue
-                raise
-            except Exception as e:
-                # Backend (e.g. psycopg2) InterfaceError may propagate in some paths
-                if _is_connection_closed_error(e):
-                    last_error = e
-                    _ensure_db_connection()
-                    continue
-                raise
-        if last_error is not None:
-            raise last_error
+        self._create_fixtures()
 
     def _create_fixtures(self):
         """Create tenant, user, publisher, service, and config. Uses unique slug per run to avoid collisions."""
         slug_suffix = uuid.uuid4().hex[:8]
+        self._suffix = slug_suffix
         self.tenant = Tenant.objects.create(
-            name="Test Tenant",
+            name=f"Test Tenant {slug_suffix}",
             slug=f"test-tenant-{slug_suffix}",
             kyc_status=KYCStatus.VERIFIED,
         )
@@ -132,7 +80,7 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
         }
 
     def tearDown(self):
-        """Re-establish connection, reconnect signals, then run TransactionTestCase teardown (flush)."""
+        """Reconnect signals, then run normal TestCase teardown (SAVEPOINT rollback)."""
         from django.db.models.signals import post_save
 
         try:
@@ -144,25 +92,7 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
             post_save.connect(asset_saved, sender=Asset, weak=False)
         except (ImportError, AttributeError):
             pass
-        last_err = None
-        for _ in range(3):
-            try:
-                _ensure_db_connection_for_teardown()
-                super().tearDown()
-                last_err = None
-                break
-            except (DjangoInterfaceError, OperationalError) as e:
-                last_err = e
-                if _is_connection_closed_error(e):
-                    continue
-                raise
-            except Exception as e:
-                if _is_connection_closed_error(e):
-                    last_err = e
-                    continue
-                raise
-        if last_err is not None:
-            raise last_err
+        super().tearDown()
 
     def test_publish_connection_events_integration(self):
         """Test publishing connection events during actual connection operations."""
@@ -171,7 +101,7 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Integration Test Connection",
+            name=f"Integration Test Connection {self._suffix}",
             config=self.config,
         )
 
@@ -183,7 +113,12 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
 
         # Now test our MarketplaceEventPublisher methods
         # Update connection and publish event
-        changes = {"name": {"old": "Integration Test Connection", "new": "Updated Connection"}}
+        changes = {
+            "name": {
+                "old": f"Integration Test Connection {self._suffix}",
+                "new": "Updated Connection",
+            }
+        }
         event_id = self.publisher.publish_connection_updated(
             connection_id=str(connection.id),
             changes=changes,
@@ -220,7 +155,7 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Sync Test Connection",
+            name=f"Sync Test Connection {self._suffix}",
             config=self.config,
         )
 
@@ -277,13 +212,16 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Mapping Test Connection",
+            name=f"Mapping Test Connection {self._suffix}",
             config=self.config,
         )
 
         # Create asset
         asset = Asset.objects.create(
-            tenant=self.tenant, created_by=self.user, name="Test Asset", source_type="FEDERATED"
+            tenant=self.tenant,
+            created_by=self.user,
+            name=f"Test Asset {self._suffix}",
+            source_type="FEDERATED",
         )
 
         # Create mapping using service
@@ -342,7 +280,7 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Failed Sync Test Connection",
+            name=f"Failed Sync Test Connection {self._suffix}",
             config=self.config,
         )
 
@@ -379,27 +317,29 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
         self.assertEqual(event.data["error_message"], error_message)
         self.assertEqual(event.data["error_details"], error_details)
 
-    def test_event_deduplication_works(self):
-        """Test that event deduplication works correctly."""
-        from django.conf import settings
+    def test_event_deduplication_when_redis_available(self):
+        """Test that deduplication returns same event ID for duplicate publishes.
 
+        Requires Redis.  Skips if Redis is unavailable so the test provides
+        a clear signal — a skip means "can't verify", not "verified OK."
+        """
         from hub.apps.core.events.deduplication import get_redis_client
 
-        # Check if Redis is available for deduplication
+        # Require Redis for this test
+        redis_client = get_redis_client()
+        if redis_client is None:
+            raise unittest.SkipTest("Redis client not available for deduplication test")
         try:
-            redis_client = get_redis_client()
-            if redis_client:
-                redis_client.ping()
-                redis_available = True
-            else:
-                redis_available = False
-        except Exception:
-            # Redis unavailable - deduplication will be skipped (fail-open)
-            redis_available = False
+            redis_client.ping()
+        except (OSError, TimeoutError):
+            raise unittest.SkipTest("Redis not reachable for deduplication test")
+
+        # Use a unique connection_id to avoid collisions with stale Redis keys
+        unique_conn_id = f"test-connection-{uuid.uuid4().hex[:8]}"
 
         # Publish same event twice
         event_id_1 = self.publisher.publish_connection_created(
-            connection_id="test-connection-123",
+            connection_id=unique_conn_id,
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
             name="Test Connection",
             tenant_id=str(self.tenant.id),
@@ -407,51 +347,78 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
         )
 
         event_id_2 = self.publisher.publish_connection_created(
-            connection_id="test-connection-123",
+            connection_id=unique_conn_id,
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
             name="Test Connection",
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
         )
 
-        if redis_available:
-            # When Redis is available, deduplication should work
-            # Verify both calls return the same event ID (deduplication)
-            self.assertEqual(
-                event_id_1,
-                event_id_2,
-                "Event deduplication should return same event ID when Redis is available",
-            )
+        # Deduplication should return the same event ID
+        self.assertEqual(
+            event_id_1, event_id_2,
+            "Event deduplication should return same event ID when Redis is available",
+        )
 
-            # Verify only one event exists in database
-            events = Event.objects.filter(event_id=event_id_1)
-            self.assertEqual(
-                events.count(), 1, "Only one event should exist when deduplication works"
-            )
-        else:
-            # When Redis is unavailable, deduplication is skipped (fail-open behavior)
-            # Events will be published separately, which is expected behavior
-            # Verify both events were published successfully
-            self.assertIsNotNone(
-                event_id_1, "First event should be published even when Redis is unavailable"
-            )
-            self.assertIsNotNone(
-                event_id_2, "Second event should be published even when Redis is unavailable"
-            )
+        # Only one event should exist in the database
+        events = Event.objects.filter(event_id=event_id_1)
+        self.assertEqual(
+            events.count(), 1,
+            "Only one event should exist when deduplication works",
+        )
 
-            # Both events should exist in database (deduplication skipped)
-            events = Event.objects.filter(event_id__in=[event_id_1, event_id_2])
-            self.assertEqual(
-                events.count(), 2, "Both events should exist when deduplication is unavailable"
-            )
+    def test_event_deduplication_fail_open_without_redis(self):
+        """Test that events are still published when deduplication is unavailable.
+
+        This verifies the fail-open behaviour: Redis unavailability must not
+        block event publishing.
+        """
+        unique_conn_id = f"test-connection-{uuid.uuid4().hex[:8]}"
+
+        event_id_1 = self.publisher.publish_connection_created(
+            connection_id=unique_conn_id,
+            marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
+            name="Test Connection",
+            tenant_id=str(self.tenant.id),
+            user_id=str(self.user.id),
+        )
+
+        event_id_2 = self.publisher.publish_connection_created(
+            connection_id=unique_conn_id,
+            marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
+            name="Test Connection",
+            tenant_id=str(self.tenant.id),
+            user_id=str(self.user.id),
+        )
+
+        # Both events should have been published successfully
+        self.assertIsNotNone(event_id_1)
+        self.assertIsNotNone(event_id_2)
+
+        # Both (or one, if Redis happens to be available) should exist in DB
+        events = Event.objects.filter(event_id__in=[event_id_1, event_id_2])
+        self.assertIn(
+            events.count(), [1, 2],
+            "Events should be persisted regardless of deduplication availability",
+        )
 
     def test_publish_connection_created_with_missing_required_fields(self):
         """Test error handling when publishing connection.created event with missing fields"""
-        # Test with None connection_id
+        # Test with None connection_id — should raise ValueError
         with self.assertRaises((ValueError, TypeError)):
             self.publisher.publish_connection_created(
-                connection_id=None,  # type: ignore[arg-type]
+                connection_id=None,  # type: ignore[arg-type]  # test: edge-case type exercise
                 marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
+                name="Test Connection",
+                tenant_id=str(self.tenant.id),
+                user_id=str(self.user.id),
+            )
+
+        # Test with None marketplace_type — should also raise ValueError
+        with self.assertRaises(ValueError):
+            self.publisher.publish_connection_created(
+                connection_id=str(uuid.uuid4()),
+                marketplace_type=None,  # type: ignore[arg-type]  # test: edge-case type exercise
                 name="Test Connection",
                 tenant_id=str(self.tenant.id),
                 user_id=str(self.user.id),
@@ -463,7 +430,7 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Error Test Connection",
+            name=f"Error Test Connection {self._suffix}",
             config=self.config,
         )
 
@@ -496,7 +463,7 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Nonexistent Mapping Test Connection",
+            name=f"Nonexistent Mapping Test Connection {self._suffix}",
             config=self.config,
         )
 
@@ -522,7 +489,7 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Missing Tenant Test Connection",
+            name=f"Missing Tenant Test Connection {self._suffix}",
             config=self.config,
         )
 
@@ -539,6 +506,11 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
         self.assertIsNotNone(event_id)
         event = Event.objects.get(event_id=event_id)
         self.assertEqual(event.event_type, "marketplace.connection.created")
+        # Verify fallback: None tenant_id should resolve to publisher default
+        self.assertEqual(
+            str(event.tenant_id), str(self.tenant.id),
+            msg="None tenant_id should fall back to publisher's default tenant_id",
+        )
 
     def test_event_publisher_handles_missing_user_id(self):
         """Test error handling when user_id is missing"""
@@ -546,11 +518,11 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Missing User Test Connection",
+            name=f"Missing User Test Connection {self._suffix}",
             config=self.config,
         )
 
-        # Should handle missing user_id gracefully (may use publisher's user_id)
+        # Should handle missing user_id gracefully — falls back to publisher default
         event_id = self.publisher.publish_connection_created(
             connection_id=str(connection.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
@@ -559,10 +531,14 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
             user_id=None,  # Missing user_id
         )
 
-        # Event should still be published (publisher has user_id from initialization)
         self.assertIsNotNone(event_id)
         event = Event.objects.get(event_id=event_id)
         self.assertEqual(event.event_type, "marketplace.connection.created")
+        # Verify fallback: None user_id should resolve to publisher default
+        self.assertEqual(
+            str(event.user_id), str(self.user.id),
+            msg="None user_id should fall back to publisher's default user_id",
+        )
 
     def test_event_publisher_handles_large_payload(self):
         """Test error handling when event payload is very large"""
@@ -570,7 +546,7 @@ class MarketplaceEventPublisherIntegrationTest(TransactionTestCase):
             tenant_id=str(self.tenant.id),
             user_id=str(self.user.id),
             marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value,
-            name="Large Payload Test Connection",
+            name=f"Large Payload Test Connection {self._suffix}",
             config=self.config,
         )
 

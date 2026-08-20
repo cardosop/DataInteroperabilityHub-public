@@ -24,11 +24,12 @@ class DataSLAMonitorTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -146,11 +147,12 @@ class DataSLAMonitorFailureTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -164,8 +166,10 @@ class DataSLAMonitorFailureTest(TestCase):
         )
 
     def test_create_sla_invalid_tenant_id(self):
-        """Test creating SLA with invalid tenant ID"""
-        with self.assertRaises(Exception):  # NotFoundError or ValidationError
+        """Test creating SLA with invalid tenant ID raises Tenant.DoesNotExist"""
+        from hub.apps.tenants.models import Tenant as TenantModel
+
+        with self.assertRaises(TenantModel.DoesNotExist):
             DataSLAMonitor.create_sla(
                 tenant_id=str(uuid.uuid4()),  # Non-existent tenant
                 name="Test SLA",
@@ -175,8 +179,10 @@ class DataSLAMonitorFailureTest(TestCase):
             )
 
     def test_create_sla_invalid_sla_type(self):
-        """Test creating SLA with invalid SLA type"""
-        with self.assertRaises(Exception):  # ValidationError
+        """Test creating SLA with invalid SLA type raises IntegrityError (CheckConstraint)"""
+        from django.db.utils import IntegrityError
+
+        with self.assertRaises(IntegrityError):
             DataSLAMonitor.create_sla(
                 tenant_id=str(self.tenant.id),
                 name="Test SLA",
@@ -185,16 +191,16 @@ class DataSLAMonitorFailureTest(TestCase):
             )
 
     def test_create_sla_missing_required_fields(self):
-        """Test creating SLA with missing required fields"""
-        with self.assertRaises(Exception):  # ValidationError or TypeError
+        """Test creating SLA with missing required fields raises TypeError"""
+        with self.assertRaises(TypeError):
             DataSLAMonitor.create_sla(
                 tenant_id=str(self.tenant.id),
                 # Missing name, sla_type
             )
 
     def test_check_compliance_invalid_sla_id(self):
-        """Test checking compliance with invalid SLA ID"""
-        with self.assertRaises(Exception):  # NotFoundError
+        """Test checking compliance with invalid SLA ID raises DataSLA.DoesNotExist"""
+        with self.assertRaises(DataSLA.DoesNotExist):
             DataSLAMonitor.check_compliance(str(uuid.uuid4()))  # Non-existent SLA
 
 
@@ -203,11 +209,12 @@ class DataSLAMonitorEdgeCasesTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -282,11 +289,12 @@ class DataSLAMonitorErrorHandlingTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com",
+            email=f"test-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,

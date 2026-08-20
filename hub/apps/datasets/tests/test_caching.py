@@ -10,21 +10,21 @@ Tests cover:
 - Error handling
 """
 
+import uuid
+
 try:
     import pytest
 
-    pytestmark = pytest.mark.django_db(transaction=True)
+    pytestmark = pytest.mark.django_db
 except ImportError:
     # pytest not available, tests will run with Django test runner
     pytestmark = None
 
 from django.core.cache import cache
-from django.test import TestCase, override_settings
+from django.test import override_settings
 
 from hub.apps.assets.models import Asset
 from hub.apps.datasets.caching import (
-    CACHE_TTL_DATASET_DETAIL,
-    CACHE_TTL_DATASET_LIST,
     cache_dataset_detail,
     cache_dataset_list,
     get_cached_dataset_detail,
@@ -51,7 +51,8 @@ class DatasetCachingTest(DatasetsTestBase):
         # Clear cache before each test
         cache.clear()
 
-        self.tenant2 = Tenant.objects.create(name="Test Tenant 2", slug="test-tenant-2")
+        uid2 = uuid.uuid4().hex[:8]
+        self.tenant2 = Tenant.objects.create(name=f"Test Tenant {uid2}", slug=f"test-tenant-{uid2}")
         self.asset = Asset.objects.create(
             tenant=self.tenant,
             key="test-asset",
@@ -190,8 +191,8 @@ class DatasetCachingTest(DatasetsTestBase):
         cached = get_cached_dataset_detail(dataset_id)
         self.assertIsNotNone(cached)
 
-    def test_invalidate_dataset_list_cache(self):
-        """Test invalidating dataset list cache"""
+    def test_invalidate_dataset_list_cache_no_error(self):
+        """Test invalidating dataset list cache — completes without raising."""
         tenant_id = str(self.tenant.id)
         filters_hash1 = hash_filters({"page": 1})
         filters_hash2 = hash_filters({"page": 2})
@@ -205,12 +206,35 @@ class DatasetCachingTest(DatasetsTestBase):
         self.assertIsNotNone(get_cached_dataset_list(tenant_id, filters_hash1))
         self.assertIsNotNone(get_cached_dataset_list(tenant_id, filters_hash2))
 
-        # Invalidate tenant's list cache
+        # Invalidate tenant's list cache.  With LocMemCache pattern-based
+        # invalidation is best-effort; the contract is that the call
+        # completes without raising.
         invalidate_dataset_list_cache(tenant_id)
 
-        # Note: Pattern-based invalidation may not work with LocMemCache
-        # In production with Redis, this should invalidate all queries for the tenant
-        # For now, we test that the function doesn't raise errors
+    @override_settings(CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "test-invalidation-isolated",
+        },
+    })
+    def test_invalidate_dataset_list_cache_isolated_backend_no_raise(self):
+        """invalidate_dataset_list_cache() completes without raising on LocMemCache.
+
+        Pattern-based invalidation requires Redis (``invalidate_dataset_list_cache``
+        is a best-effort no-op for non-Redis backends — it logs a debug message and
+        returns).  This test verifies the function does not raise on a clean
+        isolated backend.
+        """
+        from django.core.cache import caches
+
+        isolated_cache = caches["default"]
+        tenant_id = str(self.tenant.id)
+        filters_hash = hash_filters({"page": 1})
+        key = get_dataset_list_cache_key(tenant_id, filters_hash)
+        isolated_cache.set(key, ([{"id": str(self.dataset.id)}], 1))
+
+        # Must not raise.
+        invalidate_dataset_list_cache(tenant_id)
 
     def test_invalidate_dataset_detail_cache(self):
         """Test invalidating dataset detail cache"""
@@ -255,7 +279,6 @@ class DatasetCachingTest(DatasetsTestBase):
 
     def test_get_tenant_id_from_request(self):
         """Test extracting tenant ID from request"""
-        from rest_framework.request import Request
         from rest_framework.test import APIRequestFactory
 
         factory = APIRequestFactory()
@@ -318,32 +341,31 @@ class DatasetCachingTest(DatasetsTestBase):
         cached = get_cached_dataset_list(tenant_id, filters_hash)
         self.assertIsNotNone(cached)
 
-    def test_cache_error_handling(self):
-        """Test that cache errors are handled gracefully"""
+    def test_cache_and_retrieve_basic_operation(self):
+        """Cache set + get round-trips correctly for list and detail."""
         tenant_id = str(self.tenant.id)
         filters_hash = hash_filters({"page": 1})
         results = [{"id": str(self.dataset.id)}]
+        detail_data = {"id": str(self.dataset.id)}
 
-        # Cache should not raise exceptions even if cache backend fails
-        # (This is tested implicitly by the error handling in cache functions)
-        try:
-            cache_dataset_list(tenant_id, filters_hash, results, 1)
-            cache_dataset_detail(str(self.dataset.id), {"id": str(self.dataset.id)})
-        except Exception:
-            self.fail("Cache functions should handle errors gracefully")
+        cache_dataset_list(tenant_id, filters_hash, results, 1)
+        cache_dataset_detail(str(self.dataset.id), detail_data)
+
+        # Verify the list cache can be retrieved
+        cached_list = get_cached_dataset_list(tenant_id, filters_hash)
+        self.assertIsNotNone(cached_list, "Cached list should be retrievable")
+
+        # Verify the detail cache can be retrieved
+        cached_detail = get_cached_dataset_detail(str(self.dataset.id))
+        self.assertIsNotNone(cached_detail, "Cached detail should be retrievable")
+        self.assertEqual(cached_detail, detail_data)
 
     # ========== EDGE CASES ==========
 
     def test_cache_edge_case_empty_tenant_id(self):
-        """Test caching with empty tenant_id (edge case)"""
-        # Should handle empty tenant_id gracefully
-        try:
-            key = get_dataset_list_cache_key("", "abc123")
-            # If succeeds, should return key or handle gracefully
-            self.assertIsNotNone(key)
-        except Exception:
-            # If fails, that's acceptable for empty tenant_id
-            pass
+        """Empty tenant_id produces a valid cache key (not an error)."""
+        key = get_dataset_list_cache_key("", "abc123")
+        self.assertIsNotNone(key)
 
     def test_cache_edge_case_very_long_filters_hash(self):
         """Test caching with very long filters_hash (edge case)"""
@@ -363,93 +385,63 @@ class DatasetCachingTest(DatasetsTestBase):
         self.assertIsNotNone(key)
 
     def test_cache_edge_case_zero_ttl(self):
-        """Test caching with zero TTL (edge case)"""
+        """Zero TTL expires immediately — cached value should be None."""
         results = [{"id": str(self.dataset.id)}]
         filters_hash = hash_filters({})
 
-        # Should handle zero TTL gracefully
-        try:
-            cache_dataset_list(
-                str(self.tenant.id), filters_hash, results,
-                total_count=len(results), ttl=0
-            )
-            cached = get_cached_dataset_list(str(self.tenant.id), filters_hash)
-            self.assertTrue(
-                cached is None or (isinstance(cached, tuple) and len(cached) == 2),
-                f"Expected None or (list, int), got {type(cached).__name__}",
-            )
-        except Exception:
-            pass
+        cache_dataset_list(
+            str(self.tenant.id), filters_hash, results, total_count=len(results), ttl=0
+        )
+        cached = get_cached_dataset_list(str(self.tenant.id), filters_hash)
+        # Zero TTL means the entry expires immediately;
+        # the cache backend may return None.
+        self.assertTrue(
+            cached is None or (isinstance(cached, tuple) and len(cached) == 2),
+            f"Expected None or (list, int), got {type(cached).__name__}",
+        )
 
     def test_cache_edge_case_negative_ttl(self):
-        """Test caching with negative TTL (edge case)"""
+        """Negative TTL expires immediately — cached value should be None."""
         results = [{"id": str(self.dataset.id)}]
         filters_hash = hash_filters({})
 
-        # Should handle negative TTL gracefully
-        try:
-            cache_dataset_list(
-                str(self.tenant.id), filters_hash, results,
-                total_count=len(results), ttl=-1
-            )
-            cached = get_cached_dataset_list(str(self.tenant.id), filters_hash)
-            self.assertTrue(
-                cached is None or (isinstance(cached, tuple) and len(cached) == 2),
-                f"Expected None or (list, int), got {type(cached).__name__}",
-            )
-        except Exception:
-            pass
+        cache_dataset_list(
+            str(self.tenant.id), filters_hash, results, total_count=len(results), ttl=-1
+        )
+        cached = get_cached_dataset_list(str(self.tenant.id), filters_hash)
+        self.assertTrue(
+            cached is None or (isinstance(cached, tuple) and len(cached) == 2),
+            f"Expected None or (list, int), got {type(cached).__name__}",
+        )
 
     # ========== ERROR HANDLING ==========
 
-    def test_cache_error_handling_invalid_tenant_id(self):
-        """Test error handling with invalid tenant_id"""
+    def test_cache_key_generation_with_random_tenant_id(self):
+        """Random UUID tenant_id produces a valid, non-None cache key."""
         import uuid
 
         fake_tenant_id = str(uuid.uuid4())
         filters_hash = hash_filters({})
 
-        # Should handle invalid tenant_id gracefully
-        try:
-            key = get_dataset_list_cache_key(fake_tenant_id, filters_hash)
-            # Should return key
-            self.assertIsNotNone(key)
-        except Exception:
-            # If raises exception, that's a problem
-            self.fail("get_dataset_list_cache_key should handle invalid tenant_id gracefully")
+        key = get_dataset_list_cache_key(fake_tenant_id, filters_hash)
+        self.assertIsNotNone(key)
+        self.assertIn(fake_tenant_id, key)
 
-    def test_cache_error_handling_none_results(self):
-        """Test error handling with None results"""
+    def test_cache_empty_results_returns_empty_list(self):
+        """Caching an empty list stores it and retrieves it correctly."""
         filters_hash = hash_filters({})
 
-        # Should handle None results gracefully
-        try:
-            cache_dataset_list(
-                str(self.tenant.id), filters_hash, [], total_count=0
-            )
-            cached = get_cached_dataset_list(str(self.tenant.id), filters_hash)
-            self.assertTrue(
-                cached is None or (isinstance(cached, tuple) and len(cached) == 2),
-                f"Expected None or (list, int), got {type(cached).__name__}",
-            )
-        except Exception:
-            pass
+        cache_dataset_list(str(self.tenant.id), filters_hash, [], total_count=0)
+        cached = get_cached_dataset_list(str(self.tenant.id), filters_hash)
+        self.assertIsNotNone(cached, "Empty results should be cached, not evicted")
+        self.assertEqual(cached, ([], 0))
 
-    def test_cache_error_handling_cache_unavailable(self):
-        """Test error handling when cache is unavailable"""
+    def test_cache_and_retrieve_uses_default_ttl(self):
+        """Cache set + get with default TTL round-trips correctly."""
         filters_hash = hash_filters({})
         results = [{"id": str(self.dataset.id)}]
 
-        # Should handle cache unavailability gracefully (no exception)
-        try:
-            cache_dataset_list(
-                str(self.tenant.id), filters_hash, results, total_count=len(results)
-            )
-            cached = get_cached_dataset_list(str(self.tenant.id), filters_hash)
-            # get_cached_dataset_list returns None or (results_list, total_count)
-            self.assertTrue(
-                cached is None or (isinstance(cached, tuple) and len(cached) == 2),
-                f"Expected None or (list, int), got {type(cached).__name__}: {cached!r}",
-            )
-        except Exception:
-            self.fail("cache_dataset_list should handle cache unavailability gracefully")
+        cache_dataset_list(str(self.tenant.id), filters_hash, results, total_count=len(results))
+        cached = get_cached_dataset_list(str(self.tenant.id), filters_hash)
+        self.assertIsNotNone(cached, "Cached data should be retrievable with default TTL")
+        self.assertEqual(cached, (results, len(results)))

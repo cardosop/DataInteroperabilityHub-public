@@ -12,6 +12,8 @@ Verifies: workflow execution with business rules, all steps validate, workflow c
 
 import pytest
 
+pytestmark = pytest.mark.slow
+
 pytestmark = [
     pytest.mark.uc_journey_persona,
     pytest.mark.workflow_e2e,
@@ -28,7 +30,7 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-from hub.apps.assets.models import Asset, AssetStatus
+from hub.apps.assets.models import AssetStatus
 from hub.apps.assets.tests.factories import AssetFactory
 from hub.apps.contracts.models import (
     Contract,
@@ -51,9 +53,7 @@ from hub.apps.orchestration.workflows.marketplace_publication import (
 )
 from hub.apps.orchestration.workflows.product_creation import ProductCreationWorkflow
 from hub.apps.tenants.models import KYCStatus
-from tests.e2e.conftest import E2ETestBase
 from tests.e2e.workflow_e2e_base import WorkflowE2ETestBase
-from tests.factories import TenantFactory, UserFactory
 
 
 def _minimal_odcs_raw():
@@ -597,17 +597,21 @@ class TestAllDataProductOwnerJourneysThatUseWorkflowsE2E(WorkflowE2ETestBase):
     ]
 
     def test_all_dpo_workflow_journeys_covered(self):
-        """Assert that key DPO workflow journeys are covered by E2E tests."""
-        covered = [
-            "JOURNEY-DPO-001",  # contract_creation
-            "JOURNEY-DPO-002",  # marketplace_publication
-            "JOURNEY-DPO-015",  # product_creation
-        ]
-        self.assertGreaterEqual(len(covered), 3)
-        for journey_id in covered:
+        """Verify DPO workflow classes are importable and have WORKFLOW_NAME."""
+        expected_workflows = {
+            "contract_creation": ContractCreationWorkflow,
+            "marketplace_publication": MarketplacePublicationWorkflow,
+            "product_creation": ProductCreationWorkflow,
+        }
+        for name, cls in expected_workflows.items():
+            self.assertEqual(
+                cls.WORKFLOW_NAME,
+                name,
+                f"{cls.__name__}.WORKFLOW_NAME must be '{name}'",
+            )
             self.assertTrue(
-                journey_id.startswith("JOURNEY-DPO-"),
-                f"{journey_id} should be a DPO journey",
+                hasattr(cls, "register_workflow"),
+                f"{cls.__name__} must have register_workflow method",
             )
 
 
@@ -621,14 +625,14 @@ class TestAllDataEngineerJourneysThatUseWorkflowsE2E(WorkflowE2ETestBase):
     workflow_classes = [ContractCreationWorkflow, ProductCreationWorkflow]
 
     def test_all_de_workflow_journeys_covered(self):
-        """Assert that key DE workflow journeys are covered by E2E tests."""
-        covered = [
-            "JOURNEY-DE-001",  # contract_creation
-            "JOURNEY-DE-014",  # product_creation
-        ]
-        self.assertGreaterEqual(len(covered), 2)
-        for journey_id in covered:
-            self.assertTrue(
-                journey_id.startswith("JOURNEY-DE-"),
-                f"{journey_id} should be a DE journey",
+        """Verify DE workflow classes are importable and have WORKFLOW_NAME."""
+        expected_workflows = {
+            "contract_creation": ContractCreationWorkflow,
+            "product_creation": ProductCreationWorkflow,
+        }
+        for name, cls in expected_workflows.items():
+            self.assertEqual(
+                cls.WORKFLOW_NAME,
+                name,
+                f"{cls.__name__}.WORKFLOW_NAME must be '{name}'",
             )

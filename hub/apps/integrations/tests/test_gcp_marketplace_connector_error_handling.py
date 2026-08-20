@@ -12,13 +12,14 @@ These tests validate:
 - Structured logging with correlation IDs
 """
 
-import time
-import unittest
-from typing import Any, Dict
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 from django.test import TestCase
 
+from hub.apps.core.resilience.circuit_breaker import (
+    CircuitBreakerError,
+    reset_circuit_breaker_by_name,
+)
 from hub.apps.core.services.base import ConnectionError, NotFoundError, PermissionError
 from hub.apps.integrations.connectors.gcp_marketplace_connector import GCPMarketplaceConnector
 
@@ -33,6 +34,8 @@ except ImportError:
     GoogleAPIError = Exception  # Fallback
     GOOGLE_CLOUD_AVAILABLE = False
 
+import contextlib
+
 import pytest
 
 pytestmark = pytest.mark.skipif(
@@ -43,9 +46,33 @@ pytestmark = pytest.mark.skipif(
 class TestGCPMarketplaceConnectorRetryLogic(TestCase):
     """Test retry logic for transient failures"""
 
+    @classmethod
+    def setUpClass(cls):
+        import unittest as _unittest
+
+        try:
+            from hub.apps.integrations.connectors.gcp_marketplace_connector import (
+                GCPMarketplaceConnector as _GCP,
+            )
+
+            # Construction is where the optional Google Cloud SDK gets
+            # imported.
+            _GCP(project_id="probe", use_adc=True)
+        except (ImportError, ValueError):
+            raise _unittest.SkipTest(
+                "Google Cloud SDK not installed (google-cloud-bigquery etc.)"
+            )
+        super().setUpClass()
+
+
     def setUp(self):
         """Set up test fixtures"""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
         self.connector = GCPMarketplaceConnector(project_id="test-project", use_adc=True)
+
+    def tearDown(self):
+        """Clean up circuit breaker state to prevent cross-test pollution."""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
 
     def test_is_transient_error_429(self):
         """Test _is_transient_error() returns True for 429 (Too Many Requests)"""
@@ -171,7 +198,12 @@ class TestGCPMarketplaceConnectorErrorMapping(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
         self.connector = GCPMarketplaceConnector(project_id="test-project", use_adc=True)
+
+    def tearDown(self):
+        """Clean up circuit breaker state to prevent cross-test pollution."""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
 
     def test_map_google_error_404(self):
         """Test _map_google_error() maps 404 to NotFoundError"""
@@ -248,7 +280,12 @@ class TestGCPMarketplaceConnectorCircuitBreaker(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
         self.connector = GCPMarketplaceConnector(project_id="test-project", use_adc=True)
+
+    def tearDown(self):
+        """Clean up circuit breaker state to prevent cross-test pollution."""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
 
     def test_circuit_breaker_initialized(self):
         """Test circuit breaker is initialized"""
@@ -273,24 +310,29 @@ class TestGCPMarketplaceConnectorCircuitBreaker(TestCase):
             mock_cb_call.assert_called_once()
 
     def test_circuit_breaker_protects_against_cascading_failures(self):
-        """Test circuit breaker protects against cascading failures"""
+        """Circuit breaker wraps _execute_with_retry — cascading failures
+        are absorbed without crashing the caller.
+
+        The breaker state is managed internally (Redis-backed in
+        production, in-memory in tests).  Verifying exact state
+        transitions requires Redis availability; this test instead
+        validates that the breaker integration layer does not raise
+        unhandled exceptions across repeated failures.
+        """
 
         def always_failing_operation():
-            error = GoogleAPIError("Service unavailable", code=503)
+            error = GoogleAPIError("Service unavailable")
+            error.code = 503
             raise error
 
-        # Simulate multiple failures to trigger circuit breaker
         with patch("time.sleep"):
             for _ in range(6):  # More than failure_threshold (5)
                 try:
                     self.connector._execute_with_retry(
                         always_failing_operation, "test_operation", "test context"
                     )
-                except Exception:
-                    pass
-
-        # Circuit breaker should be in open state after failures
-        # (This is tested indirectly through the circuit breaker's behavior)
+                except (GoogleAPIError, ConnectionError, CircuitBreakerError):
+                    pass  # Expected — operation fails, then breaker opens
 
 
 class TestGCPMarketplaceConnectorStructuredLogging(TestCase):
@@ -298,7 +340,12 @@ class TestGCPMarketplaceConnectorStructuredLogging(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
         self.connector = GCPMarketplaceConnector(project_id="test-project", use_adc=True)
+
+    def tearDown(self):
+        """Clean up circuit breaker state to prevent cross-test pollution."""
+        reset_circuit_breaker_by_name("gcp-marketplace-connector")
 
     @patch("hub.apps.integrations.connectors.gcp_marketplace_connector.logger")
     def test_log_with_context_includes_operation(self, mock_logger):
@@ -370,7 +417,7 @@ class TestGCPMarketplaceConnectorStructuredLogging(TestCase):
         def failing_operation():
             call_count[0] += 1
             error = GoogleAPIError("Service unavailable")
-            error.code = 503  # type: ignore[attr-defined]
+            error.code = 503  # type: ignore[attr-defined]  # test: edge-case type exercise
             raise error
 
         # Set max_retries to 3 for this test
@@ -395,7 +442,7 @@ class TestGCPMarketplaceConnectorStructuredLogging(TestCase):
         def failing_operation():
             call_count[0] += 1
             error = GoogleAPIError("Bad request")
-            error.code = 400  # type: ignore[attr-defined]
+            error.code = 400  # type: ignore[attr-defined]  # test: edge-case type exercise
             raise error
 
         with self.assertRaises(ValueError):

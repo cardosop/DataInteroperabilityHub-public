@@ -101,9 +101,62 @@ export const datasetService = {
     params.append('version1', version1);
     params.append('version2', version2);
 
-    const response = await apiClient.getClient().get(
+    const response = await apiClient.getClient().get<{
+      version1: DatasetVersion;
+      version2: DatasetVersion;
+      differences: Array<{ field: string; version1_value: unknown; version2_value: unknown }>;
+    }>(
       `${DATASETS_BASE_PATH}/${id}/versions/compare/?${params.toString()}`
     );
     return response.data;
   },
+
+  /**
+   * Get sample data rows from a dataset
+   * GET /api/v1/datasets/{id}/sample/?limit=50
+   */
+  async getSample(id: string, limit = 50): Promise<DatasetSampleResponse> {
+    const response = await apiClient.getClient().get<DatasetSampleResponse>(
+      `${DATASETS_BASE_PATH}/${id}/sample/?limit=${limit}`
+    );
+    return response.data;
+  },
+
+  async refreshFromFile(datasetId: string): Promise<DatasetRefreshFromFileResponse> {
+    const response = await apiClient.getClient().post<DatasetRefreshFromFileResponse>(
+      `${DATASETS_BASE_PATH}/${datasetId}/refresh-from-file/`
+    );
+    return response.data;
+  },
 };
+
+export interface DatasetSampleResponse {
+  dataset_id: string;
+  format: string;
+  row_count: number;
+  sample_size: number;
+  sample_data: Record<string, unknown>[];
+}
+
+export interface DatasetRefreshFromFileResponse {
+  dataset_id: string;
+  status: string;
+  row_count?: number;
+}
+
+export interface DatasetSchemaDrift {
+  has_contract: boolean;
+  contract_id?: string | null;
+  detected?: boolean;
+  severity: 'NONE' | 'WARN' | 'FAIL';
+  missing_fields: string[];
+  extra_fields: string[];
+  type_mismatches: Array<{
+    field: string;
+    contract_type: string;
+    inferred_type: string;
+    compatible?: boolean;
+  }>;
+  structural_incompatibility?: boolean;
+  skip_reason?: string;
+}

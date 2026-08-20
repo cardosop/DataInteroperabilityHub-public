@@ -42,6 +42,9 @@ export interface Dataset {
   asset_name?: string;
   tenant_id: string;
   file_id?: string;
+  // Phase 230 (REQ-SEM-DISCO-001 / 230.1.2) — canonical IRI emitted
+  // by hub/apps/datasets/serializers.py:19.
+  canonical_iri?: string;
 }
 
 export interface DatasetCreateRequest {
@@ -72,4 +75,16 @@ export interface DatasetVersion {
   schema?: DatasetSchema;
   row_count?: number;
   size_bytes: number;
+}
+
+export interface DatasetSchemaEvolutionChange {
+  field_name?: string;
+  old_type?: string;
+  new_type?: string;
+  type?: string;
+  is_breaking?: boolean;
+  description?: string;
+  old_value?: unknown;
+  new_value?: unknown;
+  breaking?: boolean;
 }

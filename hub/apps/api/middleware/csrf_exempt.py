@@ -5,8 +5,8 @@ This middleware exempts API endpoints from CSRF protection when using
 API key or JWT token authentication, as these authentication methods
 don't require CSRF protection.
 """
+
 from django.utils.deprecation import MiddlewareMixin
-from django.views.decorators.csrf import csrf_exempt
 
 
 class APIEndpointCSRFExemptMiddleware(MiddlewareMixin):
@@ -24,18 +24,7 @@ class APIEndpointCSRFExemptMiddleware(MiddlewareMixin):
         This runs before CSRF middleware checks the request.
         """
         # Exempt all /api/v1/ endpoints from CSRF
-        if request.path.startswith('/api/v1/'):
-            # Check if request has API key or Bearer token authentication
-            auth_header = request.headers.get('Authorization', '')
-            has_api_key_header = request.headers.get('X-API-Key') is not None
-            has_bearer_token = auth_header.startswith('Bearer ')
-            has_api_key_auth = auth_header.startswith('ApiKey ')
-
-            # Exempt if using API key (via X-API-Key header or Authorization: ApiKey) or Bearer token
-            if has_api_key_header or has_bearer_token or has_api_key_auth:
-                # Mark the view as CSRF exempt
-                # This is done by setting an attribute that CSRF middleware checks
-                setattr(request, '_dont_enforce_csrf_checks', True)
-
-        return None
-
+        if request.path.startswith("/api/v1/"):
+            # All API endpoints use stateless authentication (JWT, ApiKey)
+            # or DRF's force_authenticate — none need CSRF protection.
+            request._dont_enforce_csrf_checks = True

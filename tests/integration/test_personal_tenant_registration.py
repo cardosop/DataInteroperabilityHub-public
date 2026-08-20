@@ -33,7 +33,7 @@ class PersonalTenantRegistrationIntegrationTest(TestCase):
     def test_register_then_login_then_fetch_me_has_tenant(self):
         """Register without tenant_id, login, GET /auth/me/ returns tenant_id."""
         email = f"int-{uuid.uuid4().hex[:8]}@example.com"
-        password = "SecurePass123"
+        password = "SecurePass!123@Test"
         name = "Integration User"
 
         reg = self.client.post(
@@ -63,7 +63,7 @@ class PersonalTenantRegistrationIntegrationTest(TestCase):
     def test_register_then_create_asset_in_personal_tenant(self):
         """Register without tenant_id, login, create asset in personal tenant."""
         email = f"asset-{uuid.uuid4().hex[:8]}@example.com"
-        password = "SecurePass123"
+        password = "SecurePass!123@Test"
         name = "Asset User"
 
         reg = self.client.post(
@@ -93,7 +93,7 @@ class PersonalTenantRegistrationIntegrationTest(TestCase):
     def test_register_then_access_marketplace_as_consumer(self):
         """Register without tenant_id, login, GET marketplace listings works (DATA_CONSUMER)."""
         email = f"consumer-{uuid.uuid4().hex[:8]}@example.com"
-        password = "SecurePass123"
+        password = "SecurePass!123@Test"
         name = "Consumer User"
 
         reg = self.client.post(
@@ -131,7 +131,7 @@ class PersonalTenantRegistrationIntegrationTest(TestCase):
 
         try:
             email = f"isol-{uuid.uuid4().hex[:8]}@example.com"
-            password = "SecurePass123"
+            password = "SecurePass!123@Test"
             name = "Isolation User"
 
             reg = self.client.post(
@@ -148,12 +148,10 @@ class PersonalTenantRegistrationIntegrationTest(TestCase):
                 format="json",
             )
             self.assertEqual(login.status_code, status.HTTP_200_OK)
-            self.client.credentials(
-                HTTP_AUTHORIZATION=f"Bearer {login.data['access_token']}"
-            )
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access_token']}")
 
             other_tenant = Tenant.objects.create(
-                name="Other Tenant",
+                name=f"Other Tenant {uuid.uuid4().hex[:8]}",
                 slug=f"other-{uuid.uuid4().hex[:8]}",
                 status="ACTIVE",
                 kyc_status="UNVERIFIED",
@@ -179,13 +177,13 @@ class PersonalTenantRegistrationIntegrationTest(TestCase):
     def test_register_with_tenant_id_still_works(self):
         """Register with tenant_id provided: user associated with that tenant (unchanged)."""
         other_tenant = Tenant.objects.create(
-            name="Provided Tenant",
+            name=f"Provided Tenant {uuid.uuid4().hex[:8]}",
             slug=f"provided-{uuid.uuid4().hex[:8]}",
             status="ACTIVE",
             kyc_status="UNVERIFIED",
         )
         email = f"provided-{uuid.uuid4().hex[:8]}@example.com"
-        password = "SecurePass123"
+        password = "SecurePass!123@Test"
         name = "Provided User"
 
         reg = self.client.post(

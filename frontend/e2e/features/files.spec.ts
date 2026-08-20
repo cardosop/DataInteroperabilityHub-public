@@ -9,6 +9,11 @@ import { clearAuthStorage, getTestUser, loginUser } from '../fixtures/auth';
 import { assertEdgeBehavior, assertFailureRedirect, assertSuccessLoad } from '../fixtures/journey-helpers';
 import { waitForAppMainReady } from '../fixtures/helpers';
 
+// storageState from chromium-mvp injects auth, but the token can expire
+// during long (1.4 h) staging runs. loginUser() fast-paths when storageState
+// is still valid (<1 s) and re-authenticates when it's not — eliminating
+// the "Redirected to login — session expired" skip that plagued this spec.
+
 test.describe('Feature: Files', () => {
   test.setTimeout(120000);
 
@@ -17,17 +22,9 @@ test.describe('Feature: Files', () => {
       const user = await getTestUser();
       await loginUser(page, user);
       await page.goto('/files');
-      try {
-        await waitForAppMainReady(page, { timeout: 60000 });
-      } catch (_err) {
-        if (page.url().includes('/login')) {
-          await assertFailureRedirect(page);
-          return;
-        }
-        throw _err;
-      }
+      await waitForAppMainReady(page, { timeout: 60000 });
       await assertSuccessLoad(page, {
-        successContentSelector: '[data-testid="file-list-page"], .file-list-page, [data-testid="file-list-empty-state"], .empty-state',
+        successContentSelector: '[data-testid="file-list-page"], .file-list-page, [data-testid="file-list-empty-state"], .empty-state, [data-testid="empty-state"]',
       });
     });
   });
@@ -36,8 +33,15 @@ test.describe('Feature: Files', () => {
     test('unauthenticated access to /files redirects to login', async ({ page }) => {
       await clearAuthStorage(page);
       await page.goto('/files');
-      await page.waitForLoadState('domcontentloaded');
-      await page.waitForTimeout(5000);
+      try {
+        await waitForAppMainReady(page, {
+          timeout: 60000,
+          acceptRedirectToLogin: true,
+        });
+      } catch (err) {
+        // Only acceptable if we ended up on /login (auth guard triggered)
+        if (!page.url().includes('/login')) throw err;
+      }
       await assertFailureRedirect(page);
     });
   });
@@ -47,15 +51,10 @@ test.describe('Feature: Files', () => {
       const user = await getTestUser();
       await loginUser(page, user);
       await page.goto('/files');
-      try {
-        await waitForAppMainReady(page, { timeout: 60000 });
-      } catch (_err) {
-        if (page.url().includes('/login')) return;
-        throw _err;
-      }
+      await waitForAppMainReady(page, { timeout: 60000 });
       await assertEdgeBehavior(page, {
-        emptyStateSelector: '[data-testid="file-list-empty-state"], .empty-state',
-        orContentSelector: '[data-testid="file-list-table"], .file-list-table',
+        emptyStateSelector: '[data-testid="file-list-empty-state"], .empty-state, [data-testid="empty-state"]',
+        orContentSelector: '.file-list-table, [data-testid="file-list-table"]',
       });
     });
   });

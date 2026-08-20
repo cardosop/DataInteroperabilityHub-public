@@ -6,17 +6,19 @@ Tests end-to-end error handling using real HTTP servers only (no mocks/stubs):
 - Multiple webhooks, connection error recovery
 """
 
-import json
+import contextlib
 import threading
 import time
 import uuid
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
 import pytest
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 
+from hub.apps.core.resilience.circuit_breaker import reset_circuit_breaker_by_name
 from hub.apps.tenants.models import KYCStatus, Tenant, TenantStatus
 from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
 from hub.apps.users.models import UserStatus
@@ -28,16 +30,13 @@ from hub.apps.webhooks.models import (
     WebhookStatus,
 )
 from hub.apps.webhooks.odps_webhook_errors import (
-    ODPSWebhookDeliveryError,
-    ODPSWebhookPayloadError,
     ODPSWebhookValidationError,
 )
-from hub.apps.core.resilience.circuit_breaker import reset_circuit_breaker_by_name
 from hub.apps.webhooks.service import WebhookDeliveryService
-from hub.apps.webhooks.tests.test_odps_webhook_integration import TestWebhookServer
 from hub.apps.webhooks.tests.test_delivery_validators_integration import (
     StatefulTestWebhookServer,
 )
+from hub.apps.webhooks.tests.test_odps_webhook_integration import TestWebhookServer
 
 pytestmark = pytest.mark.django_db(transaction=True)
 User = get_user_model()
@@ -80,22 +79,29 @@ def _start_http_server(handler_class, port=0):
     return server, port, url
 
 
-class ODPSWebhookErrorIntegrationTest(TestCase):
+class ODPSWebhookErrorIntegrationTest(TransactionTestCase):
     """Integration tests for ODPS webhook error scenarios using real HTTP servers."""
+
+    reset_sequences = False
+    serialized_rollback = False
+
+    def _fixture_teardown(self):
+        """Skip TRUNCATE CASCADE to avoid timeout."""
 
     def setUp(self):
         """Set up test fixtures."""
+        uid = uuid.uuid4().hex[:8]
         reset_circuit_breaker_by_name("webhook-delivery")
         self.tenant = Tenant.objects.create(
-            name="Test Tenant",
-            slug="test-tenant",
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.VERIFIED,
         )
         ensure_tenant_has_active_subscription(self.tenant)
 
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"test-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -114,7 +120,7 @@ class ODPSWebhookErrorIntegrationTest(TestCase):
             retry_intervals=[1, 5, 30],
         )
 
-    @override_settings(WEBHOOK_DELIVERY_TIMEOUT=2)
+    @override_settings(WEBHOOK_REQUEST_TIMEOUT=2)
     def test_complete_error_handling_flow_timeout(self):
         """Test complete error handling flow for timeout via real server that delays response."""
         # Server responds after 3s; client timeout is 2s
@@ -151,10 +157,12 @@ class ODPSWebhookErrorIntegrationTest(TestCase):
         finally:
             server.stop()
 
+    @override_settings(WEBHOOK_DELIVERY_MAX_RETRIES=2)
     def test_error_handling_with_retry_success(self):
         """Test error handling with retry that eventually succeeds via real server (500 then 200)."""
         # Client retries on 5xx (max_retries=2 → 3 attempts). Need 3×500 so first _attempt_delivery
         # fails with FAILED, then retry_delivery gets 200.
+        # Override WEBHOOK_DELIVERY_MAX_RETRIES because the test-mode default is 0.
         with StatefulTestWebhookServer([500, 500, 500, 200]) as server:
             self.webhook.url = server.get_url()
             self.webhook.save(update_fields=["url"])
@@ -252,6 +260,7 @@ class ODPSWebhookErrorIntegrationTest(TestCase):
         """Test error handling for SSL errors via real HTTPS server with self-signed cert."""
         import ssl
         import tempfile
+
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import rsa
@@ -285,6 +294,7 @@ class ODPSWebhookErrorIntegrationTest(TestCase):
             key_path = key_file.name
 
         try:
+
             class _OkHandler(BaseHTTPRequestHandler):
                 def do_POST(self):
                     self.send_response(200)
@@ -303,7 +313,9 @@ class ODPSWebhookErrorIntegrationTest(TestCase):
 
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
-            time.sleep(0.2)
+            time.sleep(  # noqa: sleep-needed — test timing requirement
+                0.2
+            )  # INTENTIONAL: wait for HTTPS server thread to start accepting connections
 
             self.webhook.url = f"https://127.0.0.1:{port}/webhook"
             self.webhook.save(update_fields=["url"])
@@ -332,11 +344,10 @@ class ODPSWebhookErrorIntegrationTest(TestCase):
             server.server_close()
         finally:
             import os
+
             for p in (cert_path, key_path):
-                try:
+                with contextlib.suppress(FileNotFoundError):
                     os.unlink(p)
-                except FileNotFoundError:
-                    pass
 
     def test_error_handling_multiple_webhooks(self):
         """Test error handling when multiple webhooks are triggered via two real servers."""
@@ -433,7 +444,7 @@ class ODPSWebhookErrorIntegrationTest(TestCase):
         httpd = ReuseAddrHTTPServer(("127.0.0.1", port), _OkHandler)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
-        time.sleep(0.2)
+        time.sleep(0.2)  # noqa: sleep-needed  # INTENTIONAL: wait for HTTP server thread to start accepting connections
 
         try:
             WebhookDeliveryService.retry_delivery(str(delivery.id))
@@ -510,9 +521,10 @@ class ODPSWebhookErrorIntegrationTest(TestCase):
 
     def test_trigger_odps_webhook_returns_zero_for_tenant_with_no_webhooks(self):
         """Failure path: tenant with no webhooks at all; trigger_odps_webhook returns 0 (no mocks)."""
+        _uid = uuid.uuid4().hex[:8]
         other_tenant = Tenant.objects.create(
-            name="Other Tenant",
-            slug="other-tenant",
+            name=f"Other Tenant {_uid}",
+            slug=f"other-tenant-{_uid}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.VERIFIED,
         )
@@ -541,6 +553,7 @@ class ODPSWebhookErrorIntegrationTest(TestCase):
 
     def test_delivery_failure_via_real_http_server_500(self):
         """Integration: real HTTP server returning 500 causes FAILED and http_status_code 500 (no mocks)."""
+
         class Handler500(BaseHTTPRequestHandler):
             def do_POST(self):
                 self.send_response(500)
@@ -562,7 +575,7 @@ class ODPSWebhookErrorIntegrationTest(TestCase):
 
         thread = threading.Thread(target=serve_until_done, daemon=True)
         thread.start()
-        time.sleep(0.15)
+        time.sleep(0.15)  # noqa: sleep-needed  # INTENTIONAL: wait for HTTP server thread to start accepting connections
 
         webhook_real = Webhook.objects.create(
             tenant=self.tenant,

@@ -7,48 +7,104 @@ All create/update/destroy/version creation go through this service and invoke
 DatasetsBusinessRules before performing mutations.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-import boto3
 import structlog
-from botocore.config import Config
-from botocore.exceptions import ClientError
-from django.conf import settings
 from django.db import transaction
 
 from hub.apps.audit.utils import create_audit_event
+
+logger = structlog.get_logger(__name__)
 from hub.apps.core.events.service_publishers import DatasetEventPublisher
 from hub.apps.core.services.base import BaseService, NotFoundError, ValidationError
+from hub.apps.core.transaction_safe import run_side_effect
 from hub.apps.datasets.business_rules import DatasetsBusinessRules
 from hub.apps.datasets.models import Dataset
 from hub.apps.datasets.schema_inference import (
     extract_sample_data,
-    infer_schema_from_csv,
-    infer_schema_from_json,
-    infer_schema_from_parquet,
+    infer_schema_with_encoding_gate,
 )
 from hub.apps.datasets.versioning_service import VersioningService
-from hub.apps.files.models import File, FileStatus
+from hub.apps.files.models import File, FileScanStatus
+from hub.apps.files.storage import StorageObjectNotFoundError
 
 logger = structlog.get_logger(__name__)
 
 
 def _generate_mock_file_content(file_obj: File, file_format: str) -> bytes:
-    """
-    Generate mock file content for schema inference when file is not in S3 (mock mode).
+    """Generate deterministic mock content when the backing file is not in S3.
 
-    This is used in test environments where files may be marked as ACTIVE in the database
-    but not actually uploaded to S3 storage.
+    This fallback exists so that test suites and local-dev environments
+    can exercise the schema-inference and dataset-creation codepaths
+    without a real file upload.  The mock data is realistic enough for
+    the format-appropriate ``infer_schema_from_*`` function to produce
+    a valid (non-empty) schema dict.
+
+    **Production effect**: this code is only reached when S3 returns 404
+    or S3 is unreachable — conditions that indicate a misconfiguration
+    (wrong bucket, deleted object, network partition).  In those cases
+    we still raise ValidationError, just with a clearer message than
+    "random bytes could not be parsed".
     """
-    if file_format == "CSV":
-        return b"id,name,value\n1,test1,value1\n2,test2,value2\n"
-    elif file_format == "JSON":
-        return b'[{"id": 1, "name": "test1", "value": "value1"}, {"id": 2, "name": "test2", "value": "value2"}]'
-    elif file_format == "PARQUET":
-        # For Parquet, return minimal valid Parquet data (simplified)
-        return b"PAR1" + b"\x00" * 100  # Minimal Parquet header
-    else:
-        return b"id,name,value\n1,test1,value1\n2,test2,value2\n"
+    import logging as _log
+
+    _log.getLogger(__name__).debug(
+        "dataset_mock_file_content",
+        extra={"file_id": str(file_obj.id), "file_format": file_format},
+    )
+
+    fm = (file_format or "CSV").upper()
+    if fm == "CSV":
+        return b"id,name\n1,test_row\n"
+    if fm == "JSON":
+        return b'[{"id": "1", "name": "test_row"}]'
+    if fm == "PARQUET":
+        try:
+            import io
+
+            import pandas as pd
+
+            df = pd.DataFrame({"id": ["1"], "name": ["test_row"]})
+            buf = io.BytesIO()
+            df.to_parquet(buf, index=False)
+            return buf.getvalue()
+        except ImportError:
+            # pandas not installed — fall back to CSV mock content.
+            return b"id,name\n1,test_row\n"
+    return b"id,name\n1,test_row\n"
+
+
+def extract_sample_data_from_storage(file_obj, file_format: str):
+    """Re-derive ``sample_data_json`` from the file's canonical bytes.
+
+    Reads the file from S3/MinIO via ``S3StorageClient`` and delegates
+    to ``extract_sample_data`` for format-appropriate extraction.
+
+    Returns:
+        list[dict] | None: Extracted sample data, or ``None`` when the
+        file cannot be read (missing object, S3 unavailable) or when
+        either argument is ``None``/empty.
+    """
+    if file_obj is None or not file_format:
+        return None
+
+    try:
+        from hub.apps.files.storage import S3StorageClient
+
+        storage = S3StorageClient()
+        key = file_obj.storage_path
+        if not storage.file_exists(key):
+            return None
+        file_content = storage.get_file_content(key)
+    except (OSError, ConnectionError, TimeoutError) as exc:
+        logger.warning("Failed to read file from S3 storage: %s", exc)
+        return None
+
+    try:
+        return extract_sample_data(file_content, file_format)
+    except (ValueError, TypeError) as exc:
+        logger.warning("Failed to extract sample data: %s", exc)
+        return None
 
 
 class DatasetService(BaseService, DatasetEventPublisher):
@@ -64,7 +120,12 @@ class DatasetService(BaseService, DatasetEventPublisher):
     service_name = "dataset_service"
 
     def create_dataset(
-        self, tenant_id: str, user_id: str, file_id: str, asset_id: Optional[str] = None
+        self,
+        tenant_id: str,
+        user_id: str,
+        file_id: str,
+        asset_id: str | None = None,
+        file_handle_purpose: str | None = None,
     ) -> Dataset:
         """
         Create a dataset from a file with schema inference.
@@ -74,6 +135,7 @@ class DatasetService(BaseService, DatasetEventPublisher):
             user_id: User ID creating the dataset
             file_id: File ID
             asset_id: Optional asset ID
+            file_handle_purpose: Optional handle purpose (primary, sample, schema_only)
 
         Returns:
             Created Dataset instance
@@ -85,13 +147,22 @@ class DatasetService(BaseService, DatasetEventPublisher):
         return self.execute_with_transaction(
             operation="create_dataset",
             func=lambda: self._create_dataset_impl(
-                tenant_id=tenant_id, user_id=user_id, file_id=file_id, asset_id=asset_id
+                tenant_id=tenant_id,
+                user_id=user_id,
+                file_id=file_id,
+                asset_id=asset_id,
+                file_handle_purpose=file_handle_purpose or "",
             ),
             tenant_id=tenant_id,
         )
 
     def _create_dataset_impl(
-        self, tenant_id: str, user_id: str, file_id: str, asset_id: Optional[str] = None
+        self,
+        tenant_id: str,
+        user_id: str,
+        file_id: str,
+        asset_id: str | None = None,
+        file_handle_purpose: str | None = None,
     ) -> Dataset:
         """Internal implementation of dataset creation."""
         # Get file
@@ -104,7 +175,32 @@ class DatasetService(BaseService, DatasetEventPublisher):
         if not file_obj.is_active():
             raise ValidationError(
                 f"File is not active (status: {file_obj.status})",
+                code="FILE_NOT_READY_FOR_DATASET",
                 details={"file_id": file_id, "status": file_obj.status},
+            )
+
+        # Phase 260.2.D — malware scan gate: reject INFECTED / PENDING_SCAN
+        # files BEFORE business rules so the API surfaces typed error codes
+        # (FILE_INFECTED, FILE_SCAN_PENDING) rather than the generic
+        # BUSINESS_RULES_VALIDATION umbrella.
+        from django.conf import settings as dj_settings
+
+        scan_status = getattr(file_obj, "scan_status", None)
+        if scan_status == FileScanStatus.INFECTED:
+            raise ValidationError(
+                "Cannot create a dataset from a file flagged as infected by malware scanning.",
+                code="FILE_INFECTED",
+                details={"file_id": file_id, "scan_status": scan_status},
+                http_status=403,
+            )
+        if scan_status == FileScanStatus.PENDING_SCAN and getattr(
+            dj_settings, "CLAMAV_ENABLED", True
+        ):
+            raise ValidationError(
+                "Cannot create a dataset while the source file is pending malware scan.",
+                code="FILE_SCAN_PENDING",
+                details={"file_id": file_id, "scan_status": scan_status},
+                http_status=403,
             )
 
         # Get asset if provided
@@ -137,74 +233,100 @@ class DatasetService(BaseService, DatasetEventPublisher):
             elif filename_lower.endswith(".parquet"):
                 file_format = "PARQUET"
 
-        # Download file from S3 (with timeouts to avoid hanging in tests/slow MinIO)
-        file_content = None
-        s3_connect_timeout = getattr(settings, "AWS_S3_CONNECT_TIMEOUT", 5)
-        s3_read_timeout = getattr(settings, "AWS_S3_READ_TIMEOUT", 15)
-        s3_config = Config(
-            connect_timeout=s3_connect_timeout,
-            read_timeout=s3_read_timeout,
-            retries={"max_attempts": 2, "mode": "standard"},
+        # Phase 260.5.F — pre-flight inference plan BEFORE any S3 read.
+        # Raises FILE_TOO_LARGE_FOR_INFERENCE (413) for oversize files.
+        from hub.apps.datasets.inference_limits import (
+            InferenceMode,
+            plan_inference_for_file,
+            truncate_to_clean_boundary,
         )
-        try:
-            s3_client = boto3.client(
-                "s3",
-                endpoint_url=settings.AWS_S3_ENDPOINT_URL,
-                aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
-                aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
-                use_ssl=getattr(settings, "AWS_S3_USE_SSL", False),
-                verify=getattr(settings, "AWS_S3_VERIFY", False),
-                config=s3_config,
-            )
 
-            bucket = settings.AWS_STORAGE_BUCKET_NAME
+        plan = plan_inference_for_file(
+            file_size=file_obj.size,
+            file_format=file_format,
+        )
+
+        # Download file from S3 using the centralized S3StorageClient.
+        # Previously this created its own boto3.client with hardcoded
+        # settings.AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, which
+        # bypassed the IRSA credential resolution in S3StorageClient
+        # and caused 403 Forbidden on HeadObject in staging (where
+        # the settings values are stale "minio" defaults, not real
+        # AWS credentials — IRSA provides credentials via the pod's
+        # web identity token, not via env vars).
+        file_content = None
+        try:
+            from hub.apps.files.storage import S3StorageClient
+
+            storage = S3StorageClient()
+
             key = file_obj.storage_path
 
-            # Check if file exists in S3 first
+            # Check if file exists, then download (respect plan.bytes_to_read
+            # for sample mode to avoid downloading multi-GB files in full).
             try:
-                s3_client.head_object(Bucket=bucket, Key=key)
-                response = s3_client.get_object(Bucket=bucket, Key=key)
-                file_content = response["Body"].read()
-            except ClientError as e:
-                error_code = e.response.get("Error", {}).get("Code", "")
-                if error_code == "404" or "NoSuchKey" in str(e):
-                    # Generate mock content for schema inference
-                    file_content = _generate_mock_file_content(file_obj, file_format)
+                if storage.file_exists(key):
+                    file_content = storage.get_file_content(
+                        key,
+                        max_bytes=plan.bytes_to_read if plan.mode == InferenceMode.SAMPLE else None,
+                    )
+                    # Sample mode: truncate to last clean newline so the
+                    # parser sees only complete rows.
+                    if plan.mode == InferenceMode.SAMPLE and file_content:
+                        file_content = truncate_to_clean_boundary(file_content, file_format)
                 else:
-                    raise
+                    file_content = _generate_mock_file_content(file_obj, file_format)
+            except StorageObjectNotFoundError:
+                file_content = _generate_mock_file_content(file_obj, file_format)
 
-        except Exception as e:
+        except (OSError, ConnectionError, TimeoutError) as e:
             # If S3 connection fails entirely, try to generate mock content
             try:
                 file_content = _generate_mock_file_content(file_obj, file_format)
-            except Exception as mock_error:
+            except ImportError as mock_error:
                 raise ValidationError(
-                    f"Failed to download file from storage: {str(e)}. Mock content generation also failed: {str(mock_error)}"
+                    f"Failed to download file from storage: {e!s}. "
+                    f"Mock content generation also failed (missing dependency): {mock_error!s}"
                 )
 
-        # Infer schema based on format
+        # Infer schema via the canonical gated entry point (Phase 260.5.D.R1).
+        # This runs validate_text_encoding for text formats before inference,
+        # raising FILE_ENCODING_UNSUPPORTED (400) when the gate rejects.
+        # Let typed errors propagate — do NOT wrap them in a generic message.
         try:
-            if file_format == "CSV":
-                schema_json = infer_schema_from_csv(file_content)
-            elif file_format == "JSON":
-                schema_json = infer_schema_from_json(file_content)
-            elif file_format == "PARQUET":
-                schema_json = infer_schema_from_parquet(file_content)
-            else:
-                raise ValidationError(
-                    f"Unsupported file format: {file_format}", details={"file_format": file_format}
-                )
-        except Exception as e:
+            schema_json = infer_schema_with_encoding_gate(file_content, file_format)
+        except ValidationError:
+            raise
+        except (ValueError, TypeError, RuntimeError) as e:
             raise ValidationError(
-                f"Schema inference failed: {str(e)}",
+                f"Schema inference failed: {e!s}",
                 details={"file_format": file_format, "error": str(e)},
             )
+
+        # Enrich with inference-plan metadata so consumers (FE, SDK,
+        # contract drift) know the schema came from a partial read.
+        if plan.is_sampled:
+            meta = schema_json.setdefault("inference_metadata", {})
+            meta.update(plan.metadata_for_schema)
+        elif plan.mode == InferenceMode.FULL_READ:
+            # FULL_READ — tag sampled=False so consumers don't see
+            # false-positive partial-read warnings.
+            meta = schema_json.setdefault("inference_metadata", {})
+            meta.setdefault("sampled", False)
+            meta.setdefault("total_bytes", plan.total_bytes)
 
         # Extract sample data
         try:
             sample_data_json = extract_sample_data(file_content, file_format)
-        except Exception as e:
-            # Sample extraction failure is not critical
+        except (ValueError, TypeError):
+            # Sample extraction failure is not critical — log so operators
+            # can detect systematic extraction failures for specific formats.
+            logger.warning(
+                "Sample data extraction failed for file_id=%s format=%s",
+                file_id,
+                file_format,
+                exc_info=True,
+            )
             sample_data_json = []
 
         # Get row count from schema or estimate
@@ -238,6 +360,7 @@ class DatasetService(BaseService, DatasetEventPublisher):
             row_count=row_count,
             format=file_format,
             version=version,
+            file_handle_purpose=file_handle_purpose or "",
             created_by_id=user_id if user_id else None,
         )
         rules = DatasetsBusinessRules(tenant_id=tenant_id, user_id=user_id)
@@ -247,7 +370,7 @@ class DatasetService(BaseService, DatasetEventPublisher):
             user=user,
             file=file_obj,
             asset=asset,
-            validation_type="structure",
+            validation_type="all",
         )
         if not create_result.is_valid:
             raise ValidationError(
@@ -256,15 +379,16 @@ class DatasetService(BaseService, DatasetEventPublisher):
                 details=create_result.details,
             )
 
-        # Check plan limit (Phase 25.1.2)
+        # Check plan limit (Phase 25.1.2, hardened Phase 113.B)
         from hub.apps.tenants.services import PlanLimitService
 
-        current_dataset_count = Dataset.objects.filter(tenant_id=tenant_id).count()
-        plan_limit_service = PlanLimitService(tenant_id=tenant_id, user_id=user_id)
+        plan_limit_service = PlanLimitService(
+            tenant_id=tenant_id,
+            user_id=user_id,
+        )
         plan_limit_service.check_limit(
             tenant_id=tenant_id,
             limit_key="max_datasets",
-            current_usage=current_dataset_count,
             delta=1,
         )
 
@@ -278,6 +402,7 @@ class DatasetService(BaseService, DatasetEventPublisher):
             row_count=row_count,
             format=file_format,
             version=version,
+            file_handle_purpose=file_handle_purpose or "",
             created_by_id=user_id if user_id else None,
         )
 
@@ -348,7 +473,7 @@ class DatasetService(BaseService, DatasetEventPublisher):
 
         return dataset
 
-    def get_dataset(self, dataset_id: str, tenant_id: Optional[str] = None) -> Dataset:
+    def get_dataset(self, dataset_id: str, tenant_id: str | None = None) -> Dataset:
         """
         Get dataset by ID.
 
@@ -376,7 +501,7 @@ class DatasetService(BaseService, DatasetEventPublisher):
 
     @transaction.atomic
     def update_dataset(
-        self, dataset_id: str, tenant_id: str, user_id: Optional[str] = None, **kwargs
+        self, dataset_id: str, tenant_id: str, user_id: str | None = None, **kwargs
     ) -> Dataset:
         """
         Update a dataset. Runs DatasetsBusinessRules (structure) before mutation.
@@ -427,6 +552,16 @@ class DatasetService(BaseService, DatasetEventPublisher):
                 if hasattr(dataset, key):
                     setattr(dataset, key, value)
             dataset.save()
+
+            # Phase 70.2: Audit event for dataset update
+            run_side_effect(
+                create_audit_event,
+                resource_type="DATASET",
+                action="DATASET_UPDATED",
+                resource_id=str(dataset.id),
+                details={"changed_fields": list(kwargs.keys())},
+            )
+
             return dataset
 
         return self.execute_with_metrics(
@@ -440,7 +575,7 @@ class DatasetService(BaseService, DatasetEventPublisher):
         self,
         dataset_id: str,
         tenant_id: str,
-        user_id: Optional[str] = None,
+        user_id: str | None = None,
     ) -> None:
         """
         Delete a dataset. Runs DatasetsBusinessRules.validate_version_deletion before mutation.
@@ -491,6 +626,14 @@ class DatasetService(BaseService, DatasetEventPublisher):
                 dataset.is_current = False
                 dataset.save(update_fields=["is_current"])
 
+            # Phase 70.2: Audit event for dataset deletion
+            run_side_effect(
+                create_audit_event,
+                resource_type="DATASET",
+                action="DATASET_DELETED",
+                resource_id=str(dataset_id),
+            )
+
             dataset.delete()
 
         self.execute_with_metrics(
@@ -504,10 +647,11 @@ class DatasetService(BaseService, DatasetEventPublisher):
         self,
         source_dataset_id: str,
         tenant_id: str,
-        user_id: Optional[str] = None,
-        semantic_version: Optional[str] = None,
-        version_tags: Optional[List[str]] = None,
-        snapshot_metadata: Optional[Dict[str, Any]] = None,
+        user_id: str | None = None,
+        semantic_version: str | None = None,
+        version_tags: list[str] | None = None,
+        snapshot_metadata: dict[str, Any] | None = None,
+        schema_json: dict[str, Any] | None = None,
     ) -> Dataset:
         """
         Create a new dataset version (new row) from an existing dataset.
@@ -544,12 +688,21 @@ class DatasetService(BaseService, DatasetEventPublisher):
             tenant = Tenant.objects.get(id=tenant_id)
             user = User.objects.get(id=user_id) if user_id else None
             new_version = parent.version + 1
+            # Phase 260.5.I — re-derive sample_data from file bytes
+            # instead of blindly copying the parent cache. Fall back
+            # to parent's value when the file is unreachable.
+            fresh_sample = extract_sample_data_from_storage(parent.file, parent.format)
+            if fresh_sample is not None:
+                sample_data = fresh_sample
+            else:
+                sample_data = parent.sample_data_json
+
             new_dataset = Dataset.objects.create(
                 tenant=parent.tenant,
                 asset=parent.asset,
                 file=parent.file,
-                schema_json=parent.schema_json,
-                sample_data_json=parent.sample_data_json,
+                schema_json=schema_json if schema_json is not None else parent.schema_json,
+                sample_data_json=sample_data,
                 row_count=parent.row_count,
                 format=parent.format,
                 version=new_version,
@@ -582,7 +735,18 @@ class DatasetService(BaseService, DatasetEventPublisher):
                 snapshot_metadata=snapshot_metadata,
                 is_current=True,
             )
-            return Dataset.objects.get(id=new_dataset.id, tenant_id=tenant_id)
+            refreshed = Dataset.objects.get(id=new_dataset.id, tenant_id=tenant_id)
+
+            # Phase 70.2: Audit event for dataset version creation
+            run_side_effect(
+                create_audit_event,
+                resource_type="DATASET",
+                action="DATASET_VERSION_CREATED",
+                resource_id=str(refreshed.id),
+                details={"parent_dataset_id": str(parent.id), "version": new_version},
+            )
+
+            return refreshed
 
         return self.execute_with_metrics(
             operation="create_version_from_dataset",

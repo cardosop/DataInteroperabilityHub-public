@@ -15,7 +15,7 @@ Redis uses real Redis client with graceful handling when unavailable.
 try:
     import pytest
 
-    pytestmark = pytest.mark.django_db(transaction=True)
+    pytestmark = pytest.mark.django_db
 except ImportError:
     # pytest not available, using Django test runner
     pytest = None
@@ -23,9 +23,7 @@ except ImportError:
 
 import time
 
-import redis
-from django.conf import settings
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import TestCase, override_settings
 
 from hub.apps.contracts.odps_rate_limiting import (
     RATE_LIMIT_GLOBAL,
@@ -211,15 +209,7 @@ class ODPSRefResolutionErrorTest(TestCase):
         self.assertIsNone(retry_header)
 
 
-def get_real_redis_client_or_none():
-    """Get real Redis client if available, None otherwise"""
-    try:
-        redis_url = getattr(settings, "REDIS_URL", "redis://redis:6379/0")
-        client = redis.from_url(redis_url, decode_responses=False, socket_connect_timeout=1)
-        client.ping()
-        return client
-    except Exception:
-        return None
+from hub.apps.contracts.tests.test_base import get_real_redis_client_or_none
 
 
 class ODPSRateLimitingCheckTest(TestCase):
@@ -273,7 +263,7 @@ class ODPSRateLimitingCheckTest(TestCase):
             is_allowed, error = check_rate_limit(
                 tenant_id=self.tenant_id, user_id=self.user_id, redis_client=self.redis_client
             )
-            self.assertTrue(is_allowed, f"Request {i+1} should be allowed when under limit")
+            self.assertTrue(is_allowed, f"Request {i + 1} should be allowed when under limit")
             self.assertIsNone(error, "No error should be returned when allowed")
 
     def test_check_rate_limit_rejects_when_over_limit(self):
@@ -284,7 +274,7 @@ class ODPSRateLimitingCheckTest(TestCase):
             is_allowed, error = check_rate_limit(
                 tenant_id=self.tenant_id, user_id=self.user_id, redis_client=self.redis_client
             )
-            self.assertTrue(is_allowed, f"Request {i+1} should be allowed")
+            self.assertTrue(is_allowed, f"Request {i + 1} should be allowed")
 
         # Next request should be rejected
         is_allowed, error = check_rate_limit(
@@ -305,7 +295,7 @@ class ODPSRateLimitingCheckTest(TestCase):
             is_allowed, error = check_rate_limit(
                 tenant_id=self.tenant_id, user_id=self.user_id, redis_client=self.redis_client
             )
-            self.assertTrue(is_allowed, f"Request {i+1} should be allowed")
+            self.assertTrue(is_allowed, f"Request {i + 1} should be allowed")
 
         # Next request should be rejected at user level
         is_allowed, error = check_rate_limit(
@@ -344,14 +334,15 @@ class ODPSRateLimitingCheckTest(TestCase):
             self.assertTrue(is_allowed, "Should allow requests when Redis unavailable (fail open)")
             self.assertIsNone(error, "No error when failing open")
 
-    def test_check_rate_limit_fails_open_on_redis_error(self):
+    def test_check_rate_limit_normal_operation_with_valid_redis(self):
         """
-        Test that rate limit check fails open on Redis errors.
+        Test rate limit check normal operation with valid Redis.
 
-        The implementation uses try/except blocks around Redis operations to catch
-        errors and fail open. This test verifies that the function handles errors gracefully.
-        Since we can't easily trigger Redis errors with a real client without mocks,
-        this test verifies the normal operation path which includes error handling.
+        The fail-open-on-Redis-error path is tested separately by
+        ``test_check_rate_limit_fails_open_when_redis_unavailable`` which
+        uses ``override_settings(REDIS_URL="redis://localhost:99999")``.
+        This test verifies normal operation: no unhandled exceptions,
+        valid bool return, and correct error code on rate-limit hit.
         """
         redis_client = get_real_redis_client_or_none()
         if not redis_client:
@@ -421,7 +412,7 @@ class ODPSRateLimitingInfoTest(TestCase):
     def test_get_rate_limit_info_returns_all_levels(self):
         """Test that get_rate_limit_info returns information for all levels using real Redis"""
         # Make some requests to populate rate limit data
-        for i in range(5):
+        for _i in range(5):
             check_rate_limit(
                 tenant_id=self.tenant_id, user_id=self.user_id, redis_client=self.redis_client
             )
@@ -438,7 +429,7 @@ class ODPSRateLimitingInfoTest(TestCase):
         """Test that rate limit info includes count and limit using real Redis"""
         # Make some requests to populate rate limit data
         request_count = 10
-        for i in range(request_count):
+        for _i in range(request_count):
             check_rate_limit(
                 tenant_id=self.tenant_id, user_id=self.user_id, redis_client=self.redis_client
             )
@@ -515,7 +506,7 @@ class ODPSRateLimitingIntegrationTest(TestCase):
             is_allowed, error = check_rate_limit(
                 tenant_id=self.tenant_id, user_id=user_ids[user_idx], redis_client=self.redis_client
             )
-            self.assertTrue(is_allowed, f"Request {i+1} should be allowed")
+            self.assertTrue(is_allowed, f"Request {i + 1} should be allowed")
             self.assertIsNone(error, "No error should be returned")
 
         # Next request should be rejected at tenant level
@@ -536,7 +527,7 @@ class ODPSRateLimitingIntegrationTest(TestCase):
             is_allowed, error = check_rate_limit(
                 tenant_id=self.tenant_id, user_id=self.user_id, redis_client=self.redis_client
             )
-            self.assertTrue(is_allowed, f"Request {i+1} should be allowed")
+            self.assertTrue(is_allowed, f"Request {i + 1} should be allowed")
             self.assertIsNone(error, "No error should be returned")
 
         # Next request should be rejected at user level
@@ -568,10 +559,9 @@ class ODPSRateLimitingIntegrationTest(TestCase):
             )
             if is_allowed:
                 request_count += 1
-            else:
-                # If we hit a limit, check if it's global
-                if error and "global" in error.message.lower():
-                    break
+            # If we hit a limit, check if it's global
+            elif error and "global" in error.message.lower():
+                break
 
         # Verify we can track global usage
         info = get_rate_limit_info(redis_client=self.redis_client)
@@ -591,7 +581,7 @@ class ODPSRateLimitingIntegrationTest(TestCase):
                 user_id=user_ids_tenant1[user_idx],
                 redis_client=self.redis_client,
             )
-            self.assertTrue(is_allowed, f"Tenant 1 request {i+1} should be allowed")
+            self.assertTrue(is_allowed, f"Tenant 1 request {i + 1} should be allowed")
 
         # Tenant 1 should be rate limited at tenant level
         is_allowed, error = check_rate_limit(
@@ -614,7 +604,7 @@ class ODPSRateLimitingIntegrationTest(TestCase):
             is_allowed, error = check_rate_limit(
                 tenant_id=self.tenant_id, user_id=self.user_id, redis_client=self.redis_client
             )
-            self.assertTrue(is_allowed, f"User 1 request {i+1} should be allowed")
+            self.assertTrue(is_allowed, f"User 1 request {i + 1} should be allowed")
 
         # User 1 should be rate limited
         is_allowed, error = check_rate_limit(
@@ -633,7 +623,7 @@ class ODPSRateLimitingIntegrationTest(TestCase):
     def test_rate_limit_error_message_includes_retry_after(self):
         """Integration test: Verify error message includes retry-after suggestion"""
         # Exceed rate limit
-        for i in range(RATE_LIMIT_PER_TENANT + 1):
+        for _i in range(RATE_LIMIT_PER_TENANT + 1):
             is_allowed, error = check_rate_limit(
                 tenant_id=self.tenant_id, user_id=self.user_id, redis_client=self.redis_client
             )
@@ -649,7 +639,7 @@ class ODPSRateLimitingIntegrationTest(TestCase):
     def test_rate_limit_logging_with_context(self):
         """Integration test: Verify rate limit violations are logged with context"""
         # Exceed user rate limit (which will be hit first)
-        for i in range(RATE_LIMIT_PER_USER + 1):
+        for _i in range(RATE_LIMIT_PER_USER + 1):
             is_allowed, error = check_rate_limit(
                 tenant_id=self.tenant_id, user_id=self.user_id, redis_client=self.redis_client
             )
@@ -667,7 +657,7 @@ class ODPSRateLimitingIntegrationTest(TestCase):
     def test_rate_limit_info_accuracy(self):
         """Integration test: Verify rate limit info is accurate"""
         # Make some requests
-        for i in range(10):
+        for _i in range(10):
             check_rate_limit(
                 tenant_id=self.tenant_id, user_id=self.user_id, redis_client=self.redis_client
             )
@@ -701,7 +691,7 @@ class ODPSRateLimitingIntegrationTest(TestCase):
             is_allowed, error = check_rate_limit(
                 tenant_id=self.tenant_id, user_id=self.user_id, redis_client=self.redis_client
             )
-            self.assertTrue(is_allowed, f"Request {i+1} should be allowed")
+            self.assertTrue(is_allowed, f"Request {i + 1} should be allowed")
 
         # Should be rate limited at user level
         is_allowed, error = check_rate_limit(
@@ -719,121 +709,104 @@ class ODPSRateLimitingIntegrationTest(TestCase):
 
     # Edge cases and error handling tests
     def test_generate_rate_limit_key_with_none_tenant_id(self):
-        """Test rate limit key generation with None tenant_id."""
-        try:
-            key = generate_rate_limit_key(tenant_id=None, level="tenant")  # type: ignore
-            # May raise exception
-            self.assertIsNone(key)
-        except ValueError:
-            # None tenant_id should raise ValueError
-            pass
+        """Rate limit key generation with None tenant_id raises ValueError."""
+        with self.assertRaises(ValueError):
+            generate_rate_limit_key(tenant_id=None, level="tenant")  # type: ignore[misc]  # test: edge-case type exercise
 
     def test_generate_rate_limit_key_with_empty_tenant_id(self):
-        """Test rate limit key generation with empty tenant_id."""
-        try:
-            key = generate_rate_limit_key(tenant_id="", level="tenant")
-            # May raise exception or handle empty string
-            self.assertIsNotNone(key)
-        except ValueError:
-            # Empty tenant_id may raise ValueError
-            pass
+        """Rate limit key generation with empty tenant_id raises ValueError."""
+        with self.assertRaises(ValueError):
+            generate_rate_limit_key(tenant_id="", level="tenant")
 
     def test_generate_rate_limit_key_with_special_characters(self):
-        """Test rate limit key generation with special characters."""
+        """Rate limit key generation handles special characters without crashing."""
         tenant_id = "tenant-<>&\"'"
-        try:
-            key = generate_rate_limit_key(tenant_id=tenant_id, level="tenant")
-            # Should handle special characters
-            self.assertIsNotNone(key)
-            self.assertIn(REDIS_KEY_PREFIX_TENANT, key)
-        except ValueError:
-            # Special characters may cause issues
-            pass
+        key = generate_rate_limit_key(tenant_id=tenant_id, level="tenant")
+        self.assertIsNotNone(key)
+        self.assertIn(REDIS_KEY_PREFIX_TENANT, key)
 
     def test_generate_rate_limit_key_with_unicode(self):
-        """Test rate limit key generation with unicode characters."""
+        """Rate limit key generation handles unicode characters without crashing."""
         tenant_id = "租户"
-        try:
-            key = generate_rate_limit_key(tenant_id=tenant_id, level="tenant")
-            # Should handle unicode
-            self.assertIsNotNone(key)
-            self.assertIn(REDIS_KEY_PREFIX_TENANT, key)
-        except ValueError:
-            # Unicode may cause issues
-            pass
+        key = generate_rate_limit_key(tenant_id=tenant_id, level="tenant")
+        self.assertIsNotNone(key)
+        self.assertIn(REDIS_KEY_PREFIX_TENANT, key)
 
     def test_check_rate_limit_with_none_tenant_id(self):
-        """Test rate limit check with None tenant_id: only global limit is checked (no rejection)."""
+        """Test rate limit check with None tenant_id: rejected for security (tenant_id required)."""
         is_allowed, error = check_rate_limit(
-            tenant_id=None, user_id=self.user_id, redis_client=self.redis_client  # type: ignore
+            tenant_id=None,
+            user_id=self.user_id,
+            redis_client=self.redis_client,  # type: ignore[misc]  # test: edge-case type exercise
         )
-        self.assertIsInstance(is_allowed, bool)
-        if error is not None:
-            self.assertNotIn("tenant_id is required", str(error))
+        self.assertFalse(is_allowed, "None tenant_id should be rejected")
+        self.assertIsNotNone(error)
+        self.assertIsInstance(error, ODPSRefResolutionError)
+        self.assertEqual(error.error_code, ODPSRefResolutionError.ERROR_CODE_RATE_LIMIT_EXCEEDED)
+        self.assertIn("tenant_id is required", str(error))
 
     def test_check_rate_limit_with_empty_tenant_id(self):
-        """Test rate limit check with empty tenant_id: only global limit is checked (no rejection)."""
+        """Test rate limit check with empty tenant_id: rejected for security (tenant_id required)."""
         is_allowed, error = check_rate_limit(
             tenant_id="", user_id=self.user_id, redis_client=self.redis_client
         )
-        self.assertIsInstance(is_allowed, bool)
-        if error is not None:
-            self.assertNotIn("tenant_id is required", str(error))
+        self.assertFalse(is_allowed, "Empty tenant_id should be rejected")
+        self.assertIsNotNone(error)
+        self.assertIsInstance(error, ODPSRefResolutionError)
+        self.assertEqual(error.error_code, ODPSRefResolutionError.ERROR_CODE_RATE_LIMIT_EXCEEDED)
+        self.assertIn("tenant_id is required", str(error))
 
     def test_check_rate_limit_with_none_redis_client(self):
         """Test rate limit check with None Redis client."""
         is_allowed, error = check_rate_limit(
-            tenant_id=self.tenant_id, user_id=self.user_id, redis_client=None  # type: ignore
+            tenant_id=self.tenant_id,
+            user_id=self.user_id,
+            redis_client=None,  # type: ignore[misc]  # test: edge-case type exercise
         )
         # Should handle None Redis client gracefully (fail-open)
         self.assertTrue(is_allowed)
         self.assertIsNone(error)
 
     def test_get_rate_limit_info_with_none_tenant_id(self):
-        """Test get rate limit info with None tenant_id."""
-        try:
-            info = get_rate_limit_info(
-                tenant_id=None, user_id=self.user_id, redis_client=self.redis_client  # type: ignore
-            )
-            # May raise exception or return empty dict
-            self.assertIsInstance(info, dict)
-        except (ValueError, TypeError):
-            # None tenant_id should raise exception
-            pass
+        """get_rate_limit_info with None tenant_id returns empty dict or raises."""
+        result = get_rate_limit_info(
+            tenant_id=None,
+            user_id=self.user_id,
+            redis_client=self.redis_client,  # type: ignore[misc]  # test: edge-case type exercise
+        )
+        self.assertIsInstance(
+            result, dict, "get_rate_limit_info must return a dict for None tenant_id"
+        )
 
     def test_get_rate_limit_info_with_none_redis_client(self):
         """Test get rate limit info with None Redis client."""
         info = get_rate_limit_info(
-            tenant_id=self.tenant_id, user_id=self.user_id, redis_client=None  # type: ignore
+            tenant_id=self.tenant_id,
+            user_id=self.user_id,
+            redis_client=None,  # type: ignore[misc]  # test: edge-case type exercise
         )
         # Should handle None Redis client gracefully
         self.assertIsInstance(info, dict)
 
     def test_rate_limit_with_very_long_tenant_id(self):
-        """Test rate limit with very long tenant_id."""
+        """Rate limit check handles very long tenant_id — must not crash, returns bool."""
         long_tenant_id = "a" * 10000
-        try:
-            is_allowed, error = check_rate_limit(
-                tenant_id=long_tenant_id, user_id=self.user_id, redis_client=self.redis_client
-            )
-            # Should handle very long tenant_id
-            self.assertIsNotNone(is_allowed)
-        except Exception:
-            # May raise exception if tenant_id too long
-            pass
+        is_allowed, _error = check_rate_limit(
+            tenant_id=long_tenant_id, user_id=self.user_id, redis_client=self.redis_client
+        )
+        self.assertIsInstance(
+            is_allowed, bool, "check_rate_limit must return a boolean for very long tenant_id"
+        )
 
     def test_rate_limit_with_very_long_user_id(self):
-        """Test rate limit with very long user_id."""
+        """Rate limit check handles very long user_id — must not crash, returns bool."""
         long_user_id = "a" * 10000
-        try:
-            is_allowed, error = check_rate_limit(
-                tenant_id=self.tenant_id, user_id=long_user_id, redis_client=self.redis_client
-            )
-            # Should handle very long user_id
-            self.assertIsNotNone(is_allowed)
-        except Exception:
-            # May raise exception if user_id too long
-            pass
+        is_allowed, _error = check_rate_limit(
+            tenant_id=self.tenant_id, user_id=long_user_id, redis_client=self.redis_client
+        )
+        self.assertIsInstance(
+            is_allowed, bool, "check_rate_limit must return a boolean for very long user_id"
+        )
 
     def test_rate_limit_key_consistency(self):
         """Test rate limit key consistency across calls."""
@@ -875,64 +848,38 @@ class ODPSRateLimitingIntegrationTest(TestCase):
             self.assertIn("remaining", level_info)
 
     def test_rate_limiting_handles_unicode_characters(self):
-        """Test that rate limiting handles unicode characters correctly."""
+        """Rate limiting key generation handles unicode tenant IDs without crashing."""
         tenant_id = "测试租户"
-        try:
-            key = generate_rate_limit_key(
-                tenant_id=tenant_id, user_id=None, level=RATE_LIMIT_PER_TENANT
-            )
-            # Should handle unicode characters
-            self.assertIsNotNone(key)
-        except Exception as e:
-            # If it fails, it should fail gracefully
-            self.assertIsInstance(e, (ValueError, TypeError))
+        key = generate_rate_limit_key(tenant_id=tenant_id, user_id=None, level="tenant")
+        self.assertIsNotNone(key)
+        self.assertIn(REDIS_KEY_PREFIX_TENANT, key)
+        self.assertIn(tenant_id, key)
 
     def test_rate_limiting_handles_special_characters(self):
-        """Test that rate limiting handles special characters correctly."""
+        """Rate limiting key generation handles special characters without crashing."""
         tenant_id = "Test & Co. (Special)"
-        try:
-            key = generate_rate_limit_key(
-                tenant_id=tenant_id, user_id=None, level=RATE_LIMIT_PER_TENANT
-            )
-            # Should handle special characters
-            self.assertIsNotNone(key)
-        except Exception as e:
-            # If it fails, it should fail gracefully
-            self.assertIsInstance(e, (ValueError, TypeError))
+        key = generate_rate_limit_key(tenant_id=tenant_id, user_id=None, level="tenant")
+        self.assertIsNotNone(key)
+        self.assertIn(REDIS_KEY_PREFIX_TENANT, key)
+        self.assertIn(tenant_id, key)
 
     def test_rate_limiting_handles_very_large_ids(self):
-        """Test that rate limiting handles very large IDs correctly."""
+        """Rate limiting key generation handles very large tenant IDs without crashing."""
         large_tenant_id = "A" * 1000  # Very long tenant ID
-        try:
-            key = generate_rate_limit_key(
-                tenant_id=large_tenant_id, user_id=None, level=RATE_LIMIT_PER_TENANT
-            )
-            # Should handle very large IDs
-            self.assertIsNotNone(key)
-        except Exception as e:
-            # If it fails, it should fail gracefully
-            self.assertIsInstance(e, (ValueError, TypeError))
+        key = generate_rate_limit_key(tenant_id=large_tenant_id, user_id=None, level="tenant")
+        self.assertIsNotNone(key)
+        self.assertIn(REDIS_KEY_PREFIX_TENANT, key)
 
     def test_rate_limiting_handles_none_values(self):
-        """Test that rate limiting handles None values correctly."""
-        try:
-            key = generate_rate_limit_key(tenant_id=None, user_id=None, level=RATE_LIMIT_GLOBAL)  # type: ignore
-            # Should handle None values gracefully
-            self.assertIsNotNone(key)
-        except Exception as e:
-            # If it fails, it should fail gracefully
-            self.assertIsInstance(e, (ValueError, TypeError))
+        """Global-level rate limit key generation succeeds with None tenant_id/user_id."""
+        key = generate_rate_limit_key(tenant_id=None, user_id=None, level="global")  # type: ignore[misc]  # test: edge-case type exercise
+        self.assertIsNotNone(key)
+        self.assertIn(REDIS_KEY_PREFIX_GLOBAL, key)
 
     def test_rate_limiting_handles_nested_structures(self):
-        """Test that rate limiting handles nested structures correctly."""
-        # Rate limiting keys are typically flat, but we can test with complex tenant IDs
+        """Rate limiting key generation handles complex tenant ID strings."""
         complex_tenant_id = "tenant-with-nested-structure"
-        try:
-            key = generate_rate_limit_key(
-                tenant_id=complex_tenant_id, user_id=None, level=RATE_LIMIT_PER_TENANT
-            )
-            # Should handle nested structures in IDs
-            self.assertIsNotNone(key)
-        except Exception as e:
-            # If it fails, it should fail gracefully
-            self.assertIsInstance(e, (ValueError, TypeError))
+        key = generate_rate_limit_key(tenant_id=complex_tenant_id, user_id=None, level="tenant")
+        self.assertIsNotNone(key)
+        self.assertIn(REDIS_KEY_PREFIX_TENANT, key)
+        self.assertIn(complex_tenant_id, key)

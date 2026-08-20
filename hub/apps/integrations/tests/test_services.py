@@ -9,13 +9,23 @@ Comprehensive tests for all service methods including:
 - Event publishing
 """
 
+import uuid
+
 import pytest
 from django.test import TestCase
-from django.utils import timezone
 
-from hub.apps.assets.models import Asset
-from hub.apps.core.services.base import ConflictError, NotFoundError, ServiceError, ValidationError
-from hub.apps.integrations.base import MarketplaceType, SyncDirection, SyncStatus
+from hub.apps.assets.models import Asset, AssetSourceType
+from hub.apps.core.services.base import ConflictError, NotFoundError, ValidationError
+from hub.apps.integrations.base import (
+    DataMarketplaceConnector,
+    MarketplaceAssetMapping,
+    MarketplaceListing,
+    MarketplaceType,
+    SyncDirection,
+    SyncResult,
+    SyncStatus,
+)
+from hub.apps.integrations.factory import MarketplaceConnectorFactory
 from hub.apps.integrations.models import (
     MarketplaceConnection,
     MarketplaceMapping,
@@ -23,7 +33,6 @@ from hub.apps.integrations.models import (
 )
 from hub.apps.integrations.services import MarketplaceIntegrationService
 from hub.apps.integrations.utils import MarketplaceAuthenticationError, MarketplaceConnectionError
-from hub.apps.jobs.models import JobType
 from hub.apps.tenants.models import Tenant
 from hub.apps.users.models import User, UserStatus
 
@@ -48,9 +57,10 @@ class MarketplaceIntegrationServiceTest(TestCase):
         except (ImportError, AttributeError):
             pass
 
-        self.tenant = Tenant.objects.create(name="Test Tenant", slug="test-tenant")
+        uid = uuid.uuid4().hex[:8]
+        self.tenant = Tenant.objects.create(name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}")
         self.user = User.objects.create_user(
-            email="test@example.com", tenant=self.tenant, status=UserStatus.ACTIVE
+            email=f"test-{uid}@example.com", tenant=self.tenant, status=UserStatus.ACTIVE
         )
         self.service = MarketplaceIntegrationService(
             tenant_id=str(self.tenant.id), user_id=str(self.user.id)
@@ -60,6 +70,180 @@ class MarketplaceIntegrationServiceTest(TestCase):
             "endpoint": "https://api.example.com",
             "timeout": 30,
         }
+
+        # ── Register a test CKAN connector that does NOT make real HTTP calls ──
+        # The workflow engine's _validate_connection_task creates a connector via
+        # the factory and calls test_connection().  Without this stub, the real
+        # CKANConnector attempts a live HTTP request to ``base_url`` (e.g.
+        # ckan.example.com), which generates ERROR logs from real DNS/timeout
+        # failures and opens the circuit breaker — polluting subsequent tests.
+        factory = MarketplaceConnectorFactory()
+
+        class _TestCKANConnector(DataMarketplaceConnector):
+            """Test stub: validates without making real HTTP requests."""
+
+            @property
+            def marketplace_type(self) -> MarketplaceType:
+                return MarketplaceType.CKAN_INSTANCE
+
+            @property
+            def supported_sync_directions(self):
+                return [SyncDirection.PUSH, SyncDirection.PULL]
+
+            def authenticate(self, credentials):
+                return True
+
+            def test_connection(self):
+                return True
+
+            def list_listings(self, filters=None, limit=None, offset=None):
+                return []
+
+            def get_listing(self, listing_id: str):
+                return MarketplaceListing(
+                    marketplace_id=listing_id,
+                    marketplace_type=MarketplaceType.CKAN_INSTANCE,
+                    title="Test Listing",
+                )
+
+            def list_resources(self, listing_id: str):
+                return []
+
+            def create_listing(self, listing: MarketplaceListing):
+                return listing
+
+            def update_listing(self, listing_id: str, listing: MarketplaceListing):
+                return listing
+
+            def publish_resource(self, listing_id: str, resource):
+                return resource
+
+            def download_resource(self, resource_id: str, destination_path: str):
+                return destination_path
+
+            def map_to_hub_asset(self, listing, sync_job_id=None):
+                return MarketplaceAssetMapping(
+                    asset_data={"name": listing.title, "description": listing.description or ""},
+                    source_type=AssetSourceType.FEDERATED,
+                    source_metadata={
+                        "marketplace_type": self.marketplace_type.value,
+                        "listing_id": listing.marketplace_id,
+                    },
+                    odps_metadata=None,
+                    odcs_metadata=None,
+                    resources=[],
+                )
+
+            def map_from_hub_asset(self, asset_data, odps_metadata=None, odcs_metadata=None):
+                return MarketplaceListing(
+                    marketplace_id=asset_data.get("id", "test"),
+                    marketplace_type=MarketplaceType.CKAN_INSTANCE,
+                    title=asset_data.get("name", "Unknown"),
+                )
+
+            def sync_push(self, asset_ids: list, options=None) -> SyncResult:
+                return SyncResult(
+                    status=SyncStatus.COMPLETED,
+                    total_items=len(asset_ids),
+                    successful_items=len(asset_ids),
+                )
+
+            def sync_pull(self, listing_ids=None, filters=None, options=None) -> SyncResult:
+                return SyncResult(
+                    status=SyncStatus.COMPLETED,
+                    total_items=0,
+                    successful_items=0,
+                    metadata={"mappings": []},
+                )
+
+        # Save original so we can restore it in tearDown — avoids polluting
+        # other test classes that may rely on the real CKANConnector.
+        self._original_ckan_connector = factory._connectors.get(MarketplaceType.CKAN_INSTANCE.value)
+        factory.register_connector(MarketplaceType.CKAN_INSTANCE, _TestCKANConnector)
+
+        # Register a test Snowflake connector so connection-test tests have a
+        # reliable connector and don't silently skip on infrastructure failures.
+        class _TestSnowflakeConnector(DataMarketplaceConnector):
+            @property
+            def marketplace_type(self) -> MarketplaceType:
+                return MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE
+
+            @property
+            def supported_sync_directions(self):
+                return [SyncDirection.PUSH, SyncDirection.PULL]
+
+            def authenticate(self, credentials):
+                return True
+
+            def test_connection(self):
+                return True
+
+            def list_listings(self, filters=None, limit=None, offset=None):
+                return []
+
+            def get_listing(self, listing_id: str):
+                return MarketplaceListing(
+                    marketplace_id=listing_id,
+                    marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE,
+                    title="Test Listing",
+                )
+
+            def list_resources(self, listing_id: str):
+                return []
+
+            def create_listing(self, listing: MarketplaceListing):
+                return listing
+
+            def update_listing(self, listing_id: str, listing: MarketplaceListing):
+                return listing
+
+            def publish_resource(self, listing_id: str, resource):
+                return resource
+
+            def download_resource(self, resource_id: str, destination_path: str):
+                return destination_path
+
+            def map_to_hub_asset(self, listing, sync_job_id=None):
+                return MarketplaceAssetMapping(
+                    asset_data={"name": listing.title, "description": listing.description or ""},
+                    source_type=AssetSourceType.FEDERATED,
+                    source_metadata={
+                        "marketplace_type": self.marketplace_type.value,
+                        "listing_id": listing.marketplace_id,
+                    },
+                    odps_metadata=None,
+                    odcs_metadata=None,
+                    resources=[],
+                )
+
+            def map_from_hub_asset(self, asset_data, odps_metadata=None, odcs_metadata=None):
+                return MarketplaceListing(
+                    marketplace_id=asset_data.get("id", "test"),
+                    marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE,
+                    title=asset_data.get("name", "Unknown"),
+                )
+
+            def sync_push(self, asset_ids: list, options=None) -> SyncResult:
+                return SyncResult(
+                    status=SyncStatus.COMPLETED,
+                    total_items=len(asset_ids),
+                    successful_items=len(asset_ids),
+                )
+
+            def sync_pull(self, listing_ids=None, filters=None, options=None) -> SyncResult:
+                return SyncResult(
+                    status=SyncStatus.COMPLETED,
+                    total_items=0,
+                    successful_items=0,
+                    metadata={"mappings": []},
+                )
+
+        self._original_snowflake_connector = factory._connectors.get(
+            MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE.value
+        )
+        factory.register_connector(
+            MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE, _TestSnowflakeConnector
+        )
 
     def test_create_connection_success(self):
         """Test successful connection creation"""
@@ -392,9 +576,8 @@ class MarketplaceIntegrationServiceTest(TestCase):
             self.assertIn("tested_at", result)
             # Success may be True or False depending on connector availability
             self.assertIsInstance(result["success"], bool)
-        except (ValueError, ImportError, AttributeError):
-            # Connector not available - skip test gracefully
-            self.skipTest("Connector not available in test environment")
+        except (ValidationError, ValueError, ImportError, AttributeError) as e:
+            self.fail(f"Test Snowflake connector should be registered in setUp: {e}")
 
     def test_test_connection_failure(self):
         """Test connection testing with failure"""
@@ -421,9 +604,8 @@ class MarketplaceIntegrationServiceTest(TestCase):
                 # If connector test fails, success should be False
                 if not result["success"]:
                     self.assertIsNotNone(result.get("error"))
-        except (ValueError, ImportError, AttributeError, ValidationError):
-            # Connector not available or invalid config - acceptable
-            pass
+        except (ValueError, ImportError, AttributeError, ValidationError) as e:
+            self.fail(f"Test Snowflake connector should be registered in setUp: {e}")
 
     def test_test_connection_connection_error(self):
         """Test connection testing with connection error"""
@@ -447,9 +629,14 @@ class MarketplaceIntegrationServiceTest(TestCase):
             # If connection test fails, verify error handling
             if not result.get("success", True):
                 self.assertIn("error", result)
-        except (MarketplaceConnectionError, ValueError, ImportError, AttributeError):
-            # Connection error or connector not available - acceptable
-            pass
+        except (
+            MarketplaceConnectionError,
+            ValidationError,
+            ValueError,
+            ImportError,
+            AttributeError,
+        ) as e:
+            self.fail(f"Test Snowflake connector should be registered in setUp: {e}")
 
     def test_test_connection_authentication_error(self):
         """Test connection testing with authentication error"""
@@ -473,9 +660,14 @@ class MarketplaceIntegrationServiceTest(TestCase):
             # If authentication fails, verify error handling
             if not result.get("success", True):
                 self.assertIn("error", result)
-        except (MarketplaceAuthenticationError, ValueError, ImportError, AttributeError):
-            # Authentication error or connector not available - acceptable
-            pass
+        except (
+            MarketplaceAuthenticationError,
+            ValidationError,
+            ValueError,
+            ImportError,
+            AttributeError,
+        ) as e:
+            self.fail(f"Test Snowflake connector should be registered in setUp: {e}")
 
     def test_test_connection_not_found(self):
         """Test connection testing with non-existent connection"""
@@ -543,10 +735,12 @@ class MarketplaceIntegrationServiceTest(TestCase):
             self.assertEqual(sync_job.direction, SyncDirection.PUSH.value)
             self.assertEqual(sync_job.status, SyncStatus.PENDING.value)
             self.assertEqual(sync_job.metadata["asset_ids"], asset_ids)
-            self.assertEqual(MarketplaceSyncJob.objects.count(), 1)
-        except (ImportError, AttributeError, ValueError) as e:
-            # Workflow engine or connector may not be available - skip gracefully
-            self.skipTest(f"Workflow engine or connector not available: {e}")
+            self.assertEqual(MarketplaceSyncJob.objects.filter(tenant=self.tenant).count(), 1)
+        except ImportError as e:
+            self.skipTest(f"Required dependency not available: {e}")
+        except AttributeError as e:
+            self.skipTest(f"Required module attribute not available: {e}")
+        # ValueError from the service layer is a test failure, not a skip.
 
     def test_sync_assets_to_marketplace_invalid_connection(self):
         """Test sync with invalid connection ID."""
@@ -640,9 +834,11 @@ class MarketplaceIntegrationServiceTest(TestCase):
             self.assertEqual(sync_job.status, SyncStatus.PENDING.value)
             self.assertEqual(sync_job.metadata["listing_ids"], listing_ids)
             self.assertEqual(sync_job.metadata["filters"], filters)
-        except (ImportError, AttributeError, ValueError) as e:
-            # Workflow engine or connector may not be available - skip gracefully
-            self.skipTest(f"Workflow engine or connector not available: {e}")
+        except ImportError as e:
+            self.skipTest(f"Required dependency not available: {e}")
+        except AttributeError as e:
+            self.skipTest(f"Required module attribute not available: {e}")
+        # ValueError from the service layer is a test failure, not a skip.
 
     def test_sync_from_marketplace_without_listing_ids(self):
         """Test PULL sync without listing_ids (sync all)."""
@@ -669,9 +865,11 @@ class MarketplaceIntegrationServiceTest(TestCase):
             self.assertEqual(sync_job.direction, SyncDirection.PULL.value)
             # listing_ids should be empty list when None is provided
             self.assertEqual(sync_job.metadata.get("listing_ids"), [])
-        except (ImportError, AttributeError, ValueError) as e:
-            # Workflow engine or connector may not be available - skip gracefully
-            self.skipTest(f"Workflow engine or connector not available: {e}")
+        except ImportError as e:
+            self.skipTest(f"Required dependency not available: {e}")
+        except AttributeError as e:
+            self.skipTest(f"Required module attribute not available: {e}")
+        # ValueError from the service layer is a test failure, not a skip.
 
     # --- get_sync_job tests ---
     def test_get_sync_job_success(self):
@@ -896,7 +1094,7 @@ class MarketplaceIntegrationServiceTest(TestCase):
         self.assertEqual(mapping.external_listing_id, "listing-123")
         self.assertEqual(mapping.external_resource_ids, ["resource-1", "resource-2"])
         self.assertEqual(mapping.sync_metadata["last_sync"], "2024-01-01")
-        self.assertEqual(MarketplaceMapping.objects.count(), 1)
+        self.assertEqual(MarketplaceMapping.objects.filter(tenant=self.tenant).count(), 1)
 
     def test_create_mapping_duplicate(self):
         """Test creating duplicate mapping raises ConflictError."""
@@ -1227,7 +1425,8 @@ class MarketplaceIntegrationServiceTest(TestCase):
         )
 
         updated_mapping = self.service.update_mapping(
-            mapping_id=str(mapping.id), external_listing_id="listing-123"  # Same value
+            mapping_id=str(mapping.id),
+            external_listing_id="listing-123",  # Same value
         )
 
         self.assertEqual(updated_mapping.id, mapping.id)
@@ -1332,7 +1531,7 @@ class MarketplaceIntegrationServiceTest(TestCase):
             reason="Test deletion",
         )
 
-        self.assertEqual(MarketplaceMapping.objects.count(), 0)
+        self.assertEqual(MarketplaceMapping.objects.filter(tenant=self.tenant).count(), 0)
 
     def test_delete_mapping_not_found(self):
         """Test deleting a non-existent mapping."""
@@ -1345,7 +1544,7 @@ class MarketplaceIntegrationServiceTest(TestCase):
             )
 
     def tearDown(self):
-        """Reconnect signals after test"""
+        """Reconnect signals and restore original connector registration after test"""
         from django.db.models.signals import post_save
 
         try:
@@ -1357,3 +1556,28 @@ class MarketplaceIntegrationServiceTest(TestCase):
             post_save.connect(asset_saved, sender=Asset, weak=False)
         except (ImportError, AttributeError):
             pass
+
+        # Restore original connector classes so other tests aren't affected
+        try:
+            factory = MarketplaceConnectorFactory()
+            for mkt_type, attr in [
+                (MarketplaceType.CKAN_INSTANCE, "_original_ckan_connector"),
+                (MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE, "_original_snowflake_connector"),
+            ]:
+                original = getattr(self, attr, None)
+                if original is not None:
+                    factory.register_connector(mkt_type, original)
+                else:
+                    factory.unregister_connector(mkt_type)
+        except (ValueError, AttributeError, TypeError):
+            # ValueError: connector already/not registered (harmless race)
+            # AttributeError: factory internals may change
+            # TypeError: original may not be a valid connector class
+            pass
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "Unexpected error restoring connector registration in tearDown",
+                exc_info=True,
+            )

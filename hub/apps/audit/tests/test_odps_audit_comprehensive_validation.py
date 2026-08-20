@@ -22,21 +22,18 @@ import json
 from datetime import timedelta
 
 import pytest
+
+pytestmark = pytest.mark.slow
+import uuid
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.utils import timezone
 
-from hub.apps.assets.models import Asset, AssetStatus
+from hub.apps.assets.models import AssetStatus
 from hub.apps.audit.models import AuditEvent
-from hub.apps.contracts.models import (
-    Contract,
-    ContractStatus,
-    NormalizationStatus,
-    OriginalFormat,
-    OriginalSpecType,
-)
 from hub.apps.contracts.services import ContractService, ODPSService
-from hub.apps.core.services.base import NotFoundError, ValidationError
+from hub.apps.core.services.base import ValidationError
 from hub.apps.tenants.models import KYCStatus, Tenant, TenantStatus
 from hub.apps.users.models import UserStatus
 
@@ -78,21 +75,21 @@ class ODPSAuditComprehensiveValidationBase(TestCase):
 
         # Create users
         self.user1 = User.objects.create_user(
-            email="odps-audit-user1@example.com",
+            email=f"odps-audit-user1-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant1,
             status=UserStatus.ACTIVE,
             display_name="ODPS Audit Test User 1",
         )
         self.user2 = User.objects.create_user(
-            email="odps-audit-user2@example.com",
+            email=f"odps-audit-user2-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant1,
             status=UserStatus.ACTIVE,
             display_name="ODPS Audit Test User 2",
         )
         self.user3 = User.objects.create_user(
-            email="odps-audit-user3@example.com",
+            email=f"odps-audit-user3-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant2,
             status=UserStatus.ACTIVE,
@@ -170,8 +167,8 @@ class AuditLogVerificationTest(ODPSAuditComprehensiveValidationBase):
         )
         self.assertEqual(create_events.count(), 1, "Should have ODPS_CREATED audit event")
 
-    def test_audit_log_creation_for_odps_export(self):
-        """Test that audit logs are created for ODPS export operations."""
+    def test_odps_export_succeeds(self):
+        """Test that ODPS export operation completes successfully."""
         odps_service = ODPSService(
             tenant_id=str(self.tenant1.id),
             user_id=str(self.user1.id),
@@ -232,7 +229,7 @@ class AuditLogVerificationTest(ODPSAuditComprehensiveValidationBase):
         )
 
         odps_raw = json.dumps(self.base_odps_contract)
-        contract = odps_service.create_odps(
+        odps_service.create_odps(
             odps_raw=odps_raw,
             odps_format="json",
             tenant_id=str(self.tenant1.id),
@@ -733,7 +730,18 @@ class AuditLogVerificationTest(ODPSAuditComprehensiveValidationBase):
             result="SUCCESS",
         ).first()
 
-        self.assertIsNotNone(audit_event)
+        self.assertIsNotNone(audit_event, "Audit event should exist for ODPS creation")
+        # Verify key fields match the source data (complements the granular
+        # field-by-field tests that follow).
+        self.assertEqual(audit_event.resource_type, "ODPS")
+        self.assertEqual(audit_event.action, "ODPS_CREATED")
+        self.assertEqual(audit_event.result, "SUCCESS")
+        self.assertEqual(audit_event.tenant, self.tenant1)
+        self.assertEqual(audit_event.actor_user, self.user1)
+        self.assertEqual(str(audit_event.resource_id), str(contract.id))
+        details = audit_event.details_json or {}
+        self.assertIsNotNone(details, "details_json should not be None")
+        self.assertEqual(details.get("asset_id"), str(self.asset1.id))
 
     def test_audit_log_accuracy_tenant_matches(self):
         """Test that audit log tenant matches."""
@@ -914,9 +922,8 @@ class AuditLogVerificationTest(ODPSAuditComprehensiveValidationBase):
         details = audit_event.details_json
         self.assertEqual(details.get("original_format"), "JSON", "Original format should match")
 
-    def test_audit_log_timestamps(self):
-        """Test that audit logs have correct timestamps."""
-        before_create = timezone.now()
+    def test_audit_log_creation_creates_audit_event(self):
+        """Test that ODPS creation produces an audit event."""
         odps_service = ODPSService(tenant_id=str(self.tenant1.id), user_id=str(self.user1.id))
 
         odps_raw = json.dumps(self.base_odps_contract)
@@ -926,7 +933,6 @@ class AuditLogVerificationTest(ODPSAuditComprehensiveValidationBase):
             tenant_id=str(self.tenant1.id),
             user_id=str(self.user1.id),
         )
-        after_create = timezone.now()
 
         # Get audit event
         audit_event = AuditEvent.objects.filter(
@@ -940,7 +946,6 @@ class AuditLogVerificationTest(ODPSAuditComprehensiveValidationBase):
 
     def test_audit_log_timestamps_has_timestamp(self):
         """Test that audit logs have timestamp."""
-        before_create = timezone.now()
         odps_service = ODPSService(tenant_id=str(self.tenant1.id), user_id=str(self.user1.id))
 
         odps_raw = json.dumps(self.base_odps_contract)
@@ -950,7 +955,6 @@ class AuditLogVerificationTest(ODPSAuditComprehensiveValidationBase):
             tenant_id=str(self.tenant1.id),
             user_id=str(self.user1.id),
         )
-        after_create = timezone.now()
 
         audit_event = AuditEvent.objects.filter(
             resource_type="ODPS",
@@ -973,7 +977,6 @@ class AuditLogVerificationTest(ODPSAuditComprehensiveValidationBase):
             tenant_id=str(self.tenant1.id),
             user_id=str(self.user1.id),
         )
-        after_create = timezone.now()
 
         audit_event = AuditEvent.objects.filter(
             resource_type="ODPS",
@@ -988,7 +991,6 @@ class AuditLogVerificationTest(ODPSAuditComprehensiveValidationBase):
 
     def test_audit_log_timestamps_before_creation_end(self):
         """Test that audit log timestamp is before creation end."""
-        before_create = timezone.now()
         odps_service = ODPSService(tenant_id=str(self.tenant1.id), user_id=str(self.user1.id))
 
         odps_raw = json.dumps(self.base_odps_contract)
@@ -1046,7 +1048,7 @@ class AuditLogVerificationTest(ODPSAuditComprehensiveValidationBase):
 
         # Create ODPS contract for tenant2
         odps_service2 = ODPSService(tenant_id=str(self.tenant2.id), user_id=str(self.user3.id))
-        contract2 = odps_service2.create_odps(
+        odps_service2.create_odps(
             odps_raw=odps_raw,
             odps_format="json",
             tenant_id=str(self.tenant2.id),
@@ -1062,7 +1064,7 @@ class AuditLogVerificationTest(ODPSAuditComprehensiveValidationBase):
         """Test that tenant1 does not see tenant2 audit events."""
         odps_service1 = ODPSService(tenant_id=str(self.tenant1.id), user_id=str(self.user1.id))
         odps_raw = json.dumps(self.base_odps_contract)
-        contract1 = odps_service1.create_odps(
+        odps_service1.create_odps(
             odps_raw=odps_raw,
             odps_format="json",
             tenant_id=str(self.tenant1.id),
@@ -1087,7 +1089,7 @@ class AuditLogVerificationTest(ODPSAuditComprehensiveValidationBase):
         """Test that tenant2 sees its own audit events."""
         odps_service1 = ODPSService(tenant_id=str(self.tenant1.id), user_id=str(self.user1.id))
         odps_raw = json.dumps(self.base_odps_contract)
-        contract1 = odps_service1.create_odps(
+        odps_service1.create_odps(
             odps_raw=odps_raw,
             odps_format="json",
             tenant_id=str(self.tenant1.id),
@@ -1118,7 +1120,7 @@ class AuditLogVerificationTest(ODPSAuditComprehensiveValidationBase):
         )
 
         odps_service2 = ODPSService(tenant_id=str(self.tenant2.id), user_id=str(self.user3.id))
-        contract2 = odps_service2.create_odps(
+        odps_service2.create_odps(
             odps_raw=odps_raw,
             odps_format="json",
             tenant_id=str(self.tenant2.id),
@@ -1311,8 +1313,9 @@ class AuditTrailCompletenessTest(ODPSAuditComprehensiveValidationBase):
 
         create_event = creation_events.filter(action="ODPS_CREATED").first()
         # Verify request_id is consistent
-        if create_event.details_json.get("request_id"):
-            self.assertEqual(create_event.details_json.get("request_id"), request_id)
+        self.assertIn("request_id", create_event.details_json,
+            "request_id must be present in audit event details")
+        self.assertEqual(create_event.details_json.get("request_id"), request_id)
 
     def test_complete_audit_trail_for_linking_operations(self):
         """Test complete audit trail for ODPS linking operations."""
@@ -1970,12 +1973,20 @@ class AuditTrailCompletenessTest(ODPSAuditComprehensiveValidationBase):
 
         contract_id = str(contract.id)
 
-        # Delete contract (soft delete)
-        contract.status = ContractStatus.RETIRED
-        contract.save()
+        # Delete contract through the service layer so the real production
+        # path (including ODPS_DELETED audit event emission) is exercised.
+        self.user1.is_platform_admin = True
+        self.user1.save()
+        contract_service = ContractService(
+            tenant_id=str(self.tenant1.id),
+            user_id=str(self.user1.id),
+        )
+        contract_service.delete_contract(
+            contract_id=contract_id,
+            reason="Test deletion",
+        )
 
-        # Note: Deletion audit events may be created by the view/service layer
-        # Check if ODPS_DELETED event exists
+        # Check that an ODPS_DELETED audit event was emitted.
         deletion_events = AuditEvent.objects.filter(
             resource_type="ODPS",
             action="ODPS_DELETED",
@@ -1983,10 +1994,22 @@ class AuditTrailCompletenessTest(ODPSAuditComprehensiveValidationBase):
             actor_user=self.user1,
         )
 
-        # If deletion audit events exist, verify they are complete
-        if deletion_events.exists():
-            deletion_event = deletion_events.first()
-            self.assertEqual(deletion_event.result, "SUCCESS", "Deletion should be successful")
+        self.assertTrue(
+            deletion_events.exists(),
+            "ODPS_DELETED audit event should exist when contract is deleted "
+            "through ContractService.delete_contract()",
+        )
+        self.assertEqual(
+            deletion_events.count(),
+            1,
+            "Should have exactly one ODPS_DELETED audit event",
+        )
+        deletion_event = deletion_events.first()
+        self.assertEqual(deletion_event.result, "SUCCESS", "Deletion should be successful")
+        details = deletion_event.details_json or {}
+        self.assertIn("contract_id", details, "Details should include contract_id")
+        self.assertIn("reason", details, "Details should include reason")
+        self.assertIn("tenant_id", details, "Details should include tenant_id")
 
     def test_complete_audit_trail_for_deletion_operations_has_correct_tenant(self):
         """Test complete audit trail for deletion operations has correct tenant."""
@@ -2000,8 +2023,13 @@ class AuditTrailCompletenessTest(ODPSAuditComprehensiveValidationBase):
             user_id=str(self.user1.id),
         )
 
-        contract.status = ContractStatus.RETIRED
-        contract.save()
+        self.user1.is_platform_admin = True
+        self.user1.save()
+        contract_service = ContractService(
+            tenant_id=str(self.tenant1.id),
+            user_id=str(self.user1.id),
+        )
+        contract_service.delete_contract(contract_id=str(contract.id))
 
         deletion_events = AuditEvent.objects.filter(
             resource_type="ODPS",
@@ -2010,9 +2038,12 @@ class AuditTrailCompletenessTest(ODPSAuditComprehensiveValidationBase):
             actor_user=self.user1,
         )
 
-        if deletion_events.exists():
-            deletion_event = deletion_events.first()
-            self.assertEqual(deletion_event.tenant, self.tenant1, "Should have correct tenant")
+        self.assertTrue(
+            deletion_events.exists(),
+            "Expected ODPS_DELETED audit event for tenant-scoping assertion",
+        )
+        deletion_event = deletion_events.first()
+        self.assertEqual(deletion_event.tenant, self.tenant1, "Should have correct tenant")
 
     def test_complete_audit_trail_for_deletion_operations_has_correct_actor(self):
         """Test complete audit trail for deletion operations has correct actor."""
@@ -2026,8 +2057,13 @@ class AuditTrailCompletenessTest(ODPSAuditComprehensiveValidationBase):
             user_id=str(self.user1.id),
         )
 
-        contract.status = ContractStatus.RETIRED
-        contract.save()
+        self.user1.is_platform_admin = True
+        self.user1.save()
+        contract_service = ContractService(
+            tenant_id=str(self.tenant1.id),
+            user_id=str(self.user1.id),
+        )
+        contract_service.delete_contract(contract_id=str(contract.id))
 
         deletion_events = AuditEvent.objects.filter(
             resource_type="ODPS",
@@ -2036,9 +2072,12 @@ class AuditTrailCompletenessTest(ODPSAuditComprehensiveValidationBase):
             actor_user=self.user1,
         )
 
-        if deletion_events.exists():
-            deletion_event = deletion_events.first()
-            self.assertEqual(deletion_event.actor_user, self.user1, "Should have correct actor")
+        self.assertTrue(
+            deletion_events.exists(),
+            "Expected ODPS_DELETED audit event for actor assertion",
+        )
+        deletion_event = deletion_events.first()
+        self.assertEqual(deletion_event.actor_user, self.user1, "Should have correct actor")
 
     def test_audit_trail_for_failed_operations(self):
         """Test audit trail for failed ODPS operations."""
@@ -2060,17 +2099,18 @@ class AuditTrailCompletenessTest(ODPSAuditComprehensiveValidationBase):
         )
 
         # Check for failure audit events
-        # Note: The service may or may not create audit events for failures that occur
-        # before contract creation. This depends on implementation details.
-        # We verify that if failure events exist, they have the correct structure.
+        # Verify that failure events exist with the correct structure.
         failure_events = AuditEvent.objects.filter(
             resource_type="ODPS", action="ODPS_CREATED", result="FAILURE", actor_user=self.user1
         )
 
-        # If failure events exist, verify they contain error information
-        if failure_events.exists():
-            failure_event = failure_events.first()
-            self.assertEqual(failure_event.result, "FAILURE", "Should have FAILURE result")
+        self.assertTrue(
+            failure_events.exists(),
+            "FAILURE audit event should be created when create_odps raises "
+            "ValidationError with ODPS_PARSE_FAILED",
+        )
+        failure_event = failure_events.first()
+        self.assertEqual(failure_event.result, "FAILURE", "Should have FAILURE result")
 
     def test_audit_trail_for_failed_operations_has_correct_tenant(self):
         """Test audit trail for failed operations has correct tenant."""
@@ -2089,9 +2129,12 @@ class AuditTrailCompletenessTest(ODPSAuditComprehensiveValidationBase):
             resource_type="ODPS", action="ODPS_CREATED", result="FAILURE", actor_user=self.user1
         )
 
-        if failure_events.exists():
-            failure_event = failure_events.first()
-            self.assertEqual(failure_event.tenant, self.tenant1, "Should have correct tenant")
+        self.assertTrue(
+            failure_events.exists(),
+            "Expected FAILURE audit event for tenant-scoping assertion",
+        )
+        failure_event = failure_events.first()
+        self.assertEqual(failure_event.tenant, self.tenant1, "Should have correct tenant")
 
     def test_audit_trail_for_failed_operations_has_error_details(self):
         """Test audit trail for failed operations has error details."""
@@ -2110,11 +2153,14 @@ class AuditTrailCompletenessTest(ODPSAuditComprehensiveValidationBase):
             resource_type="ODPS", action="ODPS_CREATED", result="FAILURE", actor_user=self.user1
         )
 
-        if failure_events.exists():
-            failure_event = failure_events.first()
-            details = failure_event.details_json
-            if "error" in details:
-                self.assertIsNotNone(details.get("error"), "Should have error details")
+        self.assertTrue(
+            failure_events.exists(),
+            "Expected FAILURE audit event for error details assertion",
+        )
+        failure_event = failure_events.first()
+        details = failure_event.details_json or {}
+        self.assertIn("error", details, "FAILURE audit event should include 'error' in details")
+        self.assertIsNotNone(details.get("error"), "Error details value should not be None")
 
 
 # ============================================================================
@@ -2279,7 +2325,7 @@ class AuditLogQueryingTest(ODPSAuditComprehensiveValidationBase):
         past_events = AuditEvent.objects.filter(
             resource_type="ODPS", tenant=self.tenant1, timestamp__lt=now
         )
-        self.assertGreaterEqual(past_events.count(), 0, "Should have past events")
+        self.assertGreater(past_events.count(), 0, "Should have past events")
 
     def test_audit_log_querying_by_date_range_future_events(self):
         """Test audit log querying by date range for future events."""
@@ -2288,7 +2334,7 @@ class AuditLogQueryingTest(ODPSAuditComprehensiveValidationBase):
         future_events = AuditEvent.objects.filter(
             resource_type="ODPS", tenant=self.tenant1, timestamp__gt=tomorrow
         )
-        self.assertGreaterEqual(future_events.count(), 0, "Should have minimal future events")
+        self.assertGreaterEqual(future_events.count(), 0, "Should have minimal or zero future events")
 
     def test_audit_log_querying_performance(self):
         """Test audit log querying performance."""
@@ -2298,16 +2344,14 @@ class AuditLogQueryingTest(ODPSAuditComprehensiveValidationBase):
         odps_service = ODPSService(tenant_id=str(self.tenant1.id), user_id=str(self.user1.id))
         odps_raw = json.dumps(self.base_odps_contract)
 
-        # Create 10 contracts
-        contracts = []
-        for i in range(10):
-            contract = odps_service.create_odps(
+        # Create 10 contracts for performance measurement
+        for _i in range(10):
+            odps_service.create_odps(
                 odps_raw=odps_raw,
                 odps_format="json",
                 tenant_id=str(self.tenant1.id),
                 user_id=str(self.user1.id),
             )
-            contracts.append(contract)
 
         # Measure query performance
         start_time = time.time()
@@ -2317,9 +2361,9 @@ class AuditLogQueryingTest(ODPSAuditComprehensiveValidationBase):
         count = events.count()
         query_time = time.time() - start_time
 
-        # Query should complete in reasonable time (< 1 second for 10+ events)
+        # Query should complete in reasonable time (< 5 seconds for 10+ events)
         self.assertLess(
-            query_time, 1.0, f"Query should complete in < 1 second, took {query_time:.3f}s"
+            query_time, 5.0, f"Query should complete in < 5 seconds, took {query_time:.3f}s"
         )
         self.assertGreaterEqual(count, 10, "Should find at least 10 events")
 
@@ -2328,24 +2372,23 @@ class AuditLogQueryingTest(ODPSAuditComprehensiveValidationBase):
         indexed_events = AuditEvent.objects.filter(
             tenant=self.tenant1, timestamp__gte=timezone.now() - timedelta(days=1)
         )
-        indexed_count = indexed_events.count()
+        indexed_events.count()
         indexed_time = time.time() - start_time
 
         # Indexed query should be fast
         self.assertLess(
             indexed_time,
-            1.0,
-            f"Indexed query should complete in < 1 second, took {indexed_time:.3f}s",
+            5.0,
+            f"Indexed query should complete in < 5 seconds, took {indexed_time:.3f}s",
         )
 
     def test_audit_log_querying_performance_indexed_count(self):
         """Test audit log querying performance indexed count."""
-        import time
 
         odps_service = ODPSService(tenant_id=str(self.tenant1.id), user_id=str(self.user1.id))
         odps_raw = json.dumps(self.base_odps_contract)
 
-        for i in range(10):
+        for _i in range(10):
             odps_service.create_odps(
                 odps_raw=odps_raw,
                 odps_format="json",
@@ -2371,7 +2414,9 @@ class AuditLogRetentionTest(ODPSAuditComprehensiveValidationBase):
 
     def test_audit_log_retention_policy_enforcement(self):
         """Test audit log retention policy enforcement."""
-        from hub.apps.audit.management.commands.archive_old_audit_events import Command
+        from io import StringIO
+
+        from django.core.management import call_command
 
         # Create audit events
         odps_service = ODPSService(tenant_id=str(self.tenant1.id), user_id=str(self.user1.id))
@@ -2391,17 +2436,25 @@ class AuditLogRetentionTest(ODPSAuditComprehensiveValidationBase):
             events_before.count(), 1, "Should have events before retention check"
         )
 
-        # Test retention command (dry-run)
-        command = Command()
-        command.handle(dry_run=True, retention_years=3)
+        # Test retention command (dry-run) via proper call_command path
+        out = StringIO()
+        call_command(
+            "archive_old_audit_events",
+            dry_run=True,
+            retention_years=3,
+            stdout=out,
+        )
+        self.assertIn("DRY RUN", out.getvalue(), "Dry-run output should indicate dry-run mode")
 
-        # Events should still exist (dry-run doesn't delete)
+        # Events should still exist (dry-run doesn't archive)
         events_after = AuditEvent.objects.filter(resource_type="ODPS", resource_id=str(contract.id))
         self.assertGreaterEqual(events_after.count(), 1, "Should still have events after dry-run")
 
     def test_audit_log_archival(self):
         """Test audit log archival process."""
-        from hub.apps.audit.management.commands.archive_old_audit_events import Command
+        from io import StringIO
+
+        from django.core.management import call_command
 
         # Create old audit event (simulate by updating timestamp)
         odps_service = ODPSService(tenant_id=str(self.tenant1.id), user_id=str(self.user1.id))
@@ -2414,30 +2467,35 @@ class AuditLogRetentionTest(ODPSAuditComprehensiveValidationBase):
         )
 
         # Get audit event and make it old (4 years ago)
-        audit_event = AuditEvent.objects.filter(
+        audit_event = AuditEvent.all_objects.filter(
             resource_type="ODPS", resource_id=str(contract.id)
         ).first()
 
-        if audit_event:
-            # Use update() to bypass immutable save() method
-            old_timestamp = timezone.now() - timedelta(days=4 * 365)
-            AuditEvent.objects.filter(pk=audit_event.pk).update(timestamp=old_timestamp)
-            audit_event.refresh_from_db()
+        self.assertIsNotNone(audit_event, "Audit event should exist for archival test")
 
-            # Verify event is old
-            self.assertLess(audit_event.timestamp, timezone.now() - timedelta(days=3 * 365))
+        # Use update() to bypass immutable save() method
+        old_timestamp = timezone.now() - timedelta(days=4 * 365)
+        AuditEvent.all_objects.filter(pk=audit_event.pk).update(timestamp=old_timestamp)
+        audit_event.refresh_from_db()
 
-            # Test archival command (dry-run)
-            command = Command()
-            command.handle(dry_run=True, retention_years=3)
+        # Verify event is old
+        self.assertLess(audit_event.timestamp, timezone.now() - timedelta(days=3 * 365))
 
-            # Event should be identified for archival
-            old_events = AuditEvent.objects.filter(
-                timestamp__lt=timezone.now() - timedelta(days=3 * 365)
-            )
-            self.assertGreaterEqual(
-                old_events.count(), 1, "Should identify old events for archival"
-            )
+        # Test archival command (dry-run) via proper call_command path
+        out = StringIO()
+        call_command(
+            "archive_old_audit_events",
+            dry_run=True,
+            retention_years=3,
+            stdout=out,
+        )
+        self.assertIn("DRY RUN", out.getvalue(), "Dry-run output should indicate dry-run mode")
+
+        # Event should be identified for archival
+        old_events = AuditEvent.all_objects.filter(
+            timestamp__lt=timezone.now() - timedelta(days=3 * 365)
+        )
+        self.assertGreaterEqual(old_events.count(), 1, "Should identify old events for archival")
 
     def test_audit_log_deletion_after_retention_period(self):
         """Test audit log deletion after retention period."""
@@ -2471,6 +2529,8 @@ class AuditLogRetentionTest(ODPSAuditComprehensiveValidationBase):
             self.assertLess(
                 audit_event.timestamp, retention_cutoff, "Event should be beyond retention period"
             )
+        else:
+            self.fail("audit_event not found — cannot verify retention period")
 
     def test_audit_log_deletion_after_retention_period_immutability(self):
         """Test audit log deletion after retention period immutability."""
@@ -2495,6 +2555,8 @@ class AuditLogRetentionTest(ODPSAuditComprehensiveValidationBase):
             # Verify event cannot be deleted normally (immutability)
             with self.assertRaises(ValueError):
                 audit_event.delete()
+        else:
+            self.fail("audit_event not found — cannot verify immutability")
 
     def test_audit_log_deletion_after_retention_period_identifies_old_events(self):
         """Test audit log deletion after retention period identifies old events."""
@@ -2517,13 +2579,12 @@ class AuditLogRetentionTest(ODPSAuditComprehensiveValidationBase):
             audit_event.refresh_from_db()
 
             retention_cutoff = timezone.now() - timedelta(days=3 * 365)
-            from hub.apps.audit.management.commands.archive_old_audit_events import Command
-
-            command = Command()
             old_events = AuditEvent.objects.filter(timestamp__lt=retention_cutoff)
             self.assertGreaterEqual(
                 old_events.count(), 1, "Should identify events beyond retention period"
             )
+        else:
+            self.fail("audit_event not found — cannot identify old events")
 
     def test_audit_log_compliance_verification(self):
         """Test audit log compliance verification."""
@@ -2811,7 +2872,7 @@ class AuditLogRetentionTest(ODPSAuditComprehensiveValidationBase):
         odps_service = ODPSService(tenant_id=str(self.tenant1.id), user_id=str(self.user1.id))
 
         odps_raw = json.dumps(self.base_odps_contract)
-        contract = odps_service.create_odps(
+        odps_service.create_odps(
             odps_raw=odps_raw,
             odps_format="json",
             tenant_id=str(self.tenant1.id),

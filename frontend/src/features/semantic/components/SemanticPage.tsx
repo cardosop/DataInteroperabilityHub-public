@@ -3,7 +3,14 @@
  * Tabs: SPARQL Query, URI Lookup, Ontology Browser (real API; no mocks)
  */
 
-import { useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import ReactCodeMirror from '@uiw/react-codemirror';
+import { StreamLanguage } from '@codemirror/language';
+import { sparql } from '@codemirror/legacy-modes/mode/sparql';
+import { Banner } from '../../../shared/components/Banner';
+import { Button } from '../../../shared/components/Button';
+import { CodeBlock } from '../../../shared/components/CodeBlock';
 import { ErrorDisplay } from '../../../shared/components/ErrorDisplay';
 import { LoadingSpinner } from '../../../shared/components/LoadingSpinner';
 import type { SPARQLOutputFormat } from '../../../shared/types/semantic';
@@ -14,18 +21,82 @@ import {
   useResolveURI,
   useSPARQLQuery,
 } from '../hooks/useSemantic';
+import { useSPARQLHistory } from '../hooks/useSPARQLHistory';
+import { LdnSettings } from './LdnSettings';
+import { OntologyManager } from './OntologyManager';
+import { OntologyTree } from './OntologyTree';
+import { SPARQLResultTable } from './SPARQLResultTable';
+import { useAuthStore } from '../../auth/store/authStore';
 import './SemanticPage.css';
 
-type TabId = 'sparql' | 'uri-lookup' | 'ontology';
+type TabId =
+  | 'sparql'
+  | 'uri-lookup'
+  | 'ontology'
+  | 'export'
+  | 'custom-ontologies'
+  | 'ldn'
+  | 'graphql';
+type OntologySubTab = 'turtle' | 'jsonld';
+type ExportFormat = 'n-triples' | 'turtle' | 'rdf-xml' | 'ld+json';
 
-const TABS: { id: TabId; label: string }[] = [
+const TABS: { id: TabId; label: string; tenantAdminOnly?: boolean }[] = [
   { id: 'sparql', label: 'SPARQL Query' },
   { id: 'uri-lookup', label: 'URI Lookup' },
   { id: 'ontology', label: 'Ontology' },
+  { id: 'export', label: 'Export' },
+  // Phase 230.10 (REQ-SEM-ONTO-001) — TENANT_ADMIN-only sub-tab.
+  // The OntologyManager component itself enforces the role guard on
+  // render; this flag only controls visibility in the tab strip so
+  // non-admins don't see a tab they can't use.
+  { id: 'custom-ontologies', label: 'Custom Ontologies', tenantAdminOnly: true },
+  // Phase 230.12 (REQ-SEM-LDN-001) — TENANT_ADMIN-only LDN tab.
+  { id: 'ldn', label: 'LDN', tenantAdminOnly: true },
+  // Phase 230.13 (REQ-SEM-GQL-001) — GraphQL-LD playground tab.
+  { id: 'graphql', label: 'GraphQL-LD' },
 ];
 
+// Phase 230.13.9 — GraphiQL playground is loaded lazily so the
+// main bundle doesn't grow with the GraphQL playground assets.
+// Per the spec ("lazy-loaded via React.lazy()") and the bundlesize
+// CI gate (D230.10) — the playground is only fetched when the user
+// activates the tab.
+const GraphQLPlayground = lazy(
+  () => import('./GraphQLLDPlayground'),
+);
+
+const EXPORT_FORMATS: { value: ExportFormat; label: string; ext: string }[] = [
+  { value: 'n-triples', label: 'N-Triples', ext: 'nt' },
+  { value: 'turtle', label: 'Turtle', ext: 'ttl' },
+  { value: 'rdf-xml', label: 'RDF/XML', ext: 'rdf' },
+  { value: 'ld+json', label: 'JSON-LD', ext: 'jsonld' },
+];
+
+const sparqlLang = StreamLanguage.define(sparql);
+
 export function SemanticPage() {
-  const [activeTab, setActiveTab] = useState<TabId>('sparql');
+  const user = useAuthStore((s) => s.user);
+  const isTenantAdmin =
+    !!user && (user.is_platform_admin || (user.roles ?? []).includes('TENANT_ADMIN'));
+  const visibleTabs = TABS.filter((t) => !t.tenantAdminOnly || isTenantAdmin);
+
+  // Phase 230.13.9 — read ``?tab=graphql`` so the spec-mandated
+  // deep link (`/semantic?tab=graphql`) lands directly on the
+  // playground.  Other tab ids are also honoured.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = (searchParams.get('tab') || 'sparql') as TabId;
+  const [activeTab, setActiveTab] = useState<TabId>(
+    visibleTabs.some((t) => t.id === initialTab) ? initialTab : 'sparql',
+  );
+
+  // Mirror tab → URL so deep-linking + back/forward stay consistent.
+  useEffect(() => {
+    if (searchParams.get('tab') === activeTab) return;
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', activeTab);
+    setSearchParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
   const [sparqlQuery, setSparqlQuery] = useState('SELECT ?s ?p ?o WHERE { ?s ?p ?o } LIMIT 10');
   const [sparqlFormat, setSparqlFormat] = useState<SPARQLOutputFormat>('json');
   const [uriResourceType, setUriResourceType] = useState('asset');
@@ -33,6 +104,12 @@ export function SemanticPage() {
   const [fieldAssetUuid, setFieldAssetUuid] = useState('');
   const [fieldName, setFieldName] = useState('');
   const [uriLookupType, setUriLookupType] = useState<'resource' | 'field'>('resource');
+  const [ontologySubTab, setOntologySubTab] = useState<OntologySubTab>('turtle');
+  // Phase 230.2.10 — Export tab state.
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('n-triples');
+  const [exportLoading, setExportLoading] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportSize, setExportSize] = useState<number | null>(null);
 
   const sparqlMutation = useSPARQLQuery();
   const uriQuery = useResolveURI(
@@ -45,6 +122,7 @@ export function SemanticPage() {
   );
   const ontologyQuery = useOntology();
   const contextQuery = useJSONLDContext();
+  const { history, pushToHistory, clearHistory } = useSPARQLHistory();
 
   const handleSPARQLSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -54,14 +132,43 @@ export function SemanticPage() {
         format: sparqlFormat,
         timeout: 30,
       });
+      pushToHistory(sparqlQuery);
     } catch (err) {
       // Error handled by mutation
       console.error('SPARQL query failed:', err);
     }
   };
 
+  const handleExport = async () => {
+    setExportLoading(true);
+    setExportError(null);
+    setExportSize(null);
+    try {
+      const { semanticService } = await import('../services/semanticService');
+      const blob = await semanticService.exportRdf(exportFormat);
+      setExportSize(blob.size);
+      // Trigger browser download via an in-memory <a download> click.
+      const fmt = EXPORT_FORMATS.find((f) => f.value === exportFormat);
+      const ext = fmt ? fmt.ext : 'rdf';
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `semantic-export.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      // Surface a structured error message — 413 (cap exceeded) and
+      // 429 (throttle) include guidance the user can act on.
+      const message = err instanceof Error ? err.message : 'Export failed';
+      setExportError(message);
+    } finally {
+      setExportLoading(false);
+    }
+  };
+
   const handleURILookup = () => {
-    // Trigger query by changing state (handled by useQuery enabled flag)
     if (uriLookupType === 'resource' && uriResourceId) {
       uriQuery.refetch();
     } else if (uriLookupType === 'field' && fieldAssetUuid && fieldName) {
@@ -76,12 +183,13 @@ export function SemanticPage() {
       </div>
 
       <div className="semantic-tabs">
-        {TABS.map((tab) => (
+        {visibleTabs.map((tab) => (
           <button
             key={tab.id}
             type="button"
             className={`semantic-tab ${activeTab === tab.id ? 'active' : ''}`}
             onClick={() => setActiveTab(tab.id)}
+            data-testid={`semantic-tab-${tab.id}`}
           >
             {tab.label}
           </button>
@@ -97,14 +205,13 @@ export function SemanticPage() {
                 <label htmlFor="sparql-query">
                   SPARQL Query <span className="required">*</span>
                 </label>
-                <textarea
-                  id="sparql-query"
+                <ReactCodeMirror
                   value={sparqlQuery}
-                  onChange={(e) => setSparqlQuery(e.target.value)}
-                  rows={10}
-                  required
-                  placeholder="SELECT ?s ?p ?o WHERE { ?s ?p ?o } LIMIT 10"
-                  className="sparql-query-input"
+                  onChange={(value) => setSparqlQuery(value)}
+                  extensions={[sparqlLang]}
+                  basicSetup={{ lineNumbers: true, foldGutter: false }}
+                  minHeight="150px"
+                  maxHeight="400px"
                 />
               </div>
               <div className="form-group">
@@ -121,13 +228,37 @@ export function SemanticPage() {
                 </select>
               </div>
               <div className="form-actions">
-                <button type="submit" className="btn-primary" disabled={sparqlMutation.isPending}>
-                  {sparqlMutation.isPending ? 'Executing...' : 'Execute Query'}
-                </button>
+                <Button type="submit" variant="primary" loading={sparqlMutation.isPending}>
+                  Execute Query
+                </Button>
               </div>
             </form>
 
-            {sparqlMutation.error && (
+            {/* SPARQL History */}
+            {history.length > 0 && (
+              <details className="sparql-history">
+                <summary>History ({history.length})</summary>
+                <ul className="sparql-history__list">
+                  {history.map((entry, idx) => (
+                    <li key={idx}>
+                      <button
+                        type="button"
+                        className="sparql-history__entry"
+                        onClick={() => setSparqlQuery(entry)}
+                        title={entry}
+                      >
+                        {entry.length > 80 ? entry.slice(0, 80) + '...' : entry}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <Button variant="ghost" size="sm" onClick={clearHistory}>
+                  Clear history
+                </Button>
+              </details>
+            )}
+
+            {!!sparqlMutation.error && (
               <ErrorDisplay
                 error={sparqlMutation.error}
                 title="SPARQL query failed"
@@ -139,13 +270,29 @@ export function SemanticPage() {
               <div className="sparql-results">
                 <h3>Results</h3>
                 {sparqlMutation.data.truncated && (
-                  <div className="sparql-warning">
-                    ⚠️ {sparqlMutation.data.warning || 'Results were truncated'}
-                  </div>
+                  <Banner variant="warning">
+                    {sparqlMutation.data.warning || 'Results were truncated'}
+                  </Banner>
                 )}
-                <pre className="sparql-results-json">
-                  {JSON.stringify(sparqlMutation.data.results, null, 2)}
-                </pre>
+                {(() => {
+                  const results = sparqlMutation.data?.results as Record<string, unknown> | string | undefined;
+                  const bindings = typeof results === 'object' && results !== null
+                    ? (results as Record<string, unknown>).bindings
+                    : undefined;
+                  if (sparqlFormat === 'json' && Array.isArray(bindings)) {
+                    const head = (results as Record<string, unknown>).head as { vars?: string[] } | undefined;
+                    const vars = head?.vars ?? ((results as Record<string, unknown>).vars as string[] | undefined) ?? [];
+                    return <SPARQLResultTable vars={vars} bindings={bindings} />;
+                  }
+                  return (
+                    <CodeBlock
+                      language={sparqlFormat === 'csv' ? 'plaintext' : sparqlFormat}
+                      code={typeof results === 'string'
+                        ? results
+                        : JSON.stringify(results, null, 2)}
+                    />
+                  );
+                })()}
               </div>
             )}
           </section>
@@ -224,9 +371,8 @@ export function SemanticPage() {
               )}
 
               <div className="form-actions">
-                <button
-                  type="button"
-                  className="btn-primary"
+                <Button
+                  variant="primary"
                   onClick={handleURILookup}
                   disabled={
                     (uriLookupType === 'resource' && !uriResourceId) ||
@@ -236,7 +382,7 @@ export function SemanticPage() {
                   }
                 >
                   {uriQuery.isLoading || fieldUriQuery.isLoading ? 'Resolving...' : 'Resolve URI'}
-                </button>
+                </Button>
               </div>
             </div>
 
@@ -258,9 +404,10 @@ export function SemanticPage() {
             {(uriQuery.data || fieldUriQuery.data) && (
               <div className="uri-results">
                 <h3>JSON-LD Result</h3>
-                <pre className="uri-results-json">
-                  {JSON.stringify(uriQuery.data || fieldUriQuery.data, null, 2)}
-                </pre>
+                <CodeBlock
+                  language="json"
+                  code={JSON.stringify(uriQuery.data || fieldUriQuery.data, null, 2)}
+                />
               </div>
             )}
           </section>
@@ -269,39 +416,144 @@ export function SemanticPage() {
         {activeTab === 'ontology' && (
           <section className="semantic-section" data-testid="semantic-ontology-section">
             <h2>Ontology</h2>
-            {ontologyQuery.isLoading && <LoadingSpinner message="Loading ontology..." />}
-            {ontologyQuery.error && (
-              <ErrorDisplay
-                error={ontologyQuery.error}
-                title="Failed to load ontology"
-                onRetry={() => ontologyQuery.refetch()}
-              />
-            )}
-            {ontologyQuery.data && (
-              <div className="ontology-content">
-                <h3>Ontology Definition (Turtle)</h3>
-                <pre className="ontology-turtle">{ontologyQuery.data}</pre>
-              </div>
+
+            {/* Sub-tab bar */}
+            <div className="semantic-subtabs">
+              <button
+                type="button"
+                className={`semantic-subtab ${ontologySubTab === 'turtle' ? 'active' : ''}`}
+                onClick={() => setOntologySubTab('turtle')}
+              >
+                Turtle
+              </button>
+              <button
+                type="button"
+                className={`semantic-subtab ${ontologySubTab === 'jsonld' ? 'active' : ''}`}
+                onClick={() => setOntologySubTab('jsonld')}
+              >
+                JSON-LD Context
+              </button>
+            </div>
+
+            {ontologySubTab === 'turtle' && (
+              <>
+                {ontologyQuery.isLoading && <LoadingSpinner message="Loading ontology..." />}
+                {ontologyQuery.error && (
+                  <ErrorDisplay
+                    error={ontologyQuery.error}
+                    title="Failed to load ontology"
+                    onRetry={() => ontologyQuery.refetch()}
+                  />
+                )}
+                {ontologyQuery.data && (
+                  <div className="ontology-content">
+                    <OntologyTree turtle={ontologyQuery.data} />
+                    <CodeBlock language="turtle" code={ontologyQuery.data} />
+                  </div>
+                )}
+              </>
             )}
 
-            <div className="semantic-divider" />
-
-            <h2>JSON-LD Context</h2>
-            {contextQuery.isLoading && <LoadingSpinner message="Loading JSON-LD context..." />}
-            {contextQuery.error && (
-              <ErrorDisplay
-                error={contextQuery.error}
-                title="Failed to load JSON-LD context"
-                onRetry={() => contextQuery.refetch()}
-              />
-            )}
-            {contextQuery.data && (
-              <div className="context-content">
-                <h3>JSON-LD Context</h3>
-                <pre className="context-json">{JSON.stringify(contextQuery.data, null, 2)}</pre>
-              </div>
+            {ontologySubTab === 'jsonld' && (
+              <>
+                {contextQuery.isLoading && <LoadingSpinner message="Loading JSON-LD context..." />}
+                {contextQuery.error && (
+                  <ErrorDisplay
+                    error={contextQuery.error}
+                    title="Failed to load JSON-LD context"
+                    onRetry={() => contextQuery.refetch()}
+                  />
+                )}
+                {contextQuery.data && (
+                  <div className="context-content">
+                    <CodeBlock
+                      language="json"
+                      code={JSON.stringify(contextQuery.data, null, 2)}
+                    />
+                  </div>
+                )}
+              </>
             )}
           </section>
+        )}
+
+        {activeTab === 'export' && (
+          <section
+            className="semantic-section"
+            data-testid="semantic-export-section"
+          >
+            <h2>Bulk RDF Export</h2>
+            <p className="semantic-export-help">
+              Export your tenant&rsquo;s entire semantic graph in the
+              requested RDF serialization. Throttled to 5 requests / 5
+              minutes / user. Hard cap 100 million triples — above this,
+              use <code>SPARQL pagination</code> via the SPARQL Query tab.
+            </p>
+            <div className="form-group">
+              <label htmlFor="export-format">Format</label>
+              <select
+                id="export-format"
+                data-testid="semantic-export-format"
+                value={exportFormat}
+                onChange={(e) => setExportFormat(e.target.value as ExportFormat)}
+                disabled={exportLoading}
+              >
+                {EXPORT_FORMATS.map((f) => (
+                  <option key={f.value} value={f.value}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="button"
+              data-testid="semantic-export-download"
+              onClick={handleExport}
+              disabled={exportLoading}
+              aria-busy={exportLoading ? 'true' : 'false'}
+            >
+              {exportLoading ? 'Exporting…' : 'Download'}
+            </button>
+            {exportError && (
+              <p
+                role="alert"
+                data-testid="semantic-export-error"
+                className="semantic-export-error"
+              >
+                {exportError}
+              </p>
+            )}
+            {exportSize != null && (
+              <p
+                data-testid="semantic-export-size"
+                className="semantic-export-size"
+                role="status"
+                aria-live="polite"
+              >
+                Last export: {(exportSize / 1024).toFixed(1)} KB
+              </p>
+            )}
+          </section>
+        )}
+
+        {/* Phase 230.10 (REQ-SEM-ONTO-001) — TENANT_ADMIN-only sub-tab */}
+        {activeTab === 'custom-ontologies' && <OntologyManager />}
+
+        {/* Phase 230.12 (REQ-SEM-LDN-001) — TENANT_ADMIN-only LDN sub-tab */}
+        {activeTab === 'ldn' && <LdnSettings />}
+
+        {/* Phase 230.13 (REQ-SEM-GQL-001) — GraphQL-LD playground.
+            Lazy-loaded via React.lazy() so the playground bundle is
+            only fetched when the tab is activated (D230.10 bundle-
+            size gate). */}
+        {activeTab === 'graphql' && (
+          <Suspense
+            fallback={
+              <LoadingSpinner message="Loading GraphQL playground..." />
+            }
+          >
+            <GraphQLPlayground />
+          </Suspense>
         )}
       </div>
     </div>

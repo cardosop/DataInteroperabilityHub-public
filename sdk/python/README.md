@@ -87,6 +87,72 @@ except UnauthorizedError as e:
     print(f"Authentication required: {e.message}")
 ```
 
+## MVP Compatibility
+
+Several large feature areas in the hub backend are gated behind an `MVP_MODE`
+deployment flag. When `MVP_MODE=true`, requests to those routes return HTTP 404
+— the route exists in the codebase and **will** be enabled post-MVP, but is
+currently off by deliberate policy, not because the resource is missing.
+
+The SDK distinguishes these gated 404s from real "not found" errors by raising
+`MVPGatedFeatureError`, a subclass of `NotFoundError`, with the stable error
+code `MVP_FEATURE_GATED` plus structured fields (`feature`, `prefix`,
+`endpoint`, `environment_url`).
+
+### Gated modules
+
+| Backend prefix         | Feature                          | Gated by  |
+| ---------------------- | -------------------------------- | --------- |
+| `mesh/`                | Data Mesh                        | MVP_MODE  |
+| `virtualization/`      | Data Virtualization              | MVP_MODE  |
+| `integrations/`        | Marketplace Integrations         | MVP_MODE  |
+| `baas/`                | Backend-as-a-Service             | MVP_MODE  |
+| `ml/`                  | Machine Learning Workbench       | MVP_MODE  |
+| `ai/`                  | AI Assistants                    | MVP_MODE  |
+| `transformation/`      | Data Transformation Pipelines    | MVP_MODE  |
+| `social/`              | Social / Collaboration           | MVP_MODE  |
+| `scheduled-ingestions/`| Scheduled Ingestions             | MVP_MODE  |
+| `scheduled-exports/`   | Scheduled Exports                | MVP_MODE  |
+| `developer/`           | Developer Portal                 | MVP_MODE  |
+| `dpia/`                | Data Protection Impact Assessments | MVP_MODE  |
+| `ropa/`                | Record of Processing Activities  | MVP_MODE  |
+
+### Programmatic detection
+
+```python
+from datahub_interoperability import MVPGatedFeatureError, NotFoundError
+
+try:
+    await client.request("GET", "/api/v1/mesh/clusters")
+except MVPGatedFeatureError as e:
+    # Stable, machine-readable contract — branch on the code, not the message.
+    assert e.code == "MVP_FEATURE_GATED"
+    print(f"Feature {e.feature!r} is gated until post-MVP")
+    print(f"  Prefix: {e.prefix}")
+    print(f"  Endpoint: {e.endpoint}")
+    print(f"  Environment: {e.environment_url}")
+```
+
+### Offline introspection
+
+To pre-check whether a path would be MVP-gated **without** making an HTTP
+request, import the canonical prefix set:
+
+```python
+from datahub_interoperability import MVP_GATED_PREFIXES
+
+path = "mesh/clusters/abc"
+if any(path.startswith(p) for p in MVP_GATED_PREFIXES):
+    print("This path is MVP-gated; skipping the call.")
+```
+
+### Backwards compatibility
+
+`MVPGatedFeatureError` subclasses `NotFoundError`, so any existing
+`except NotFoundError:` handler continues to catch every MVP-gated 404 unchanged.
+You only need to refine your handlers to `except MVPGatedFeatureError:` if you
+want the structured fields.
+
 ## Retry Logic
 
 The SDK automatically retries transient errors (5xx, network timeouts) with exponential backoff:
@@ -1012,6 +1078,46 @@ if validation_result["validation_status"] == "VALID":
     print("Contract is valid")
 else:
     print(f"Errors: {validation_result.get('errors', [])}")
+```
+
+## New Modules (Phase 118F)
+
+### 15 New API Modules
+
+| Module | Class | Key Methods |
+|--------|-------|-------------|
+| `compliance` | `ComplianceAPI` | `create_run`, `list_runs`, `get_run`, `get_results`, `poll_async` |
+| `transformation` | `TransformationAPI` | pipeline CRUD + `execute_pipeline`, `cancel_execution` |
+| `semantic` | `SemanticAPI` | `sparql_query`, `shacl_validate`, `get_ontology`, `get_void` |
+| `datasets` | `DatasetsAPI` | `list_datasets`, `get_dataset`, `create_dataset`, `list_versions` |
+| `assets` | `AssetsAPI` | CRUD + `get_health_score`, `get_recommendations`, `classify_asset` |
+| `files` | `FilesAPI` | `init_upload`, `complete_upload`, `get_download_url` |
+| `dq` | `DQAPI` | `create_run`, `get_scorecard`, `get_anomalies`, `get_trends` |
+| `workflows` | `WorkflowsAPI` | `list_workflows`, `get_workflow`, `trigger_workflow`, `retry_workflow` |
+| `auth` | `AuthAPI` | `login`, `register`, `refresh_token`, `get_profile` |
+| `jobs` | `JobsAPI` | `list_jobs`, `get_job`, `cancel_job` |
+| `audit` | `AuditAPI` | `list_events`, `get_event`, `export_events` |
+| `social` | `SocialAPI` | ratings, reviews, comments, communities |
+| `ai` | `AIAPI` | `search`, `schema_matching` |
+| `users` | `UsersAPI` | CRUD + `create_invitation` |
+| `marketplace_listings` | `MarketplaceListingsAPI` | listings, orders, entitlements, `check_access` |
+
+### Expanded Modules
+
+- **billing**: `list_plans`, `change_plan`, `get_plan_limits`, `get_usage`, `process_refund`, `trigger_reconciliation`
+- **baas**: `list_customers`, `get_customer_usage`, billing reports CRUD, `rotate_api_key`, `get_dashboard`
+- **ml**: `deploy_model`, `undeploy_model`, `rollback_deployment`, `publish_to_marketplace`, `get_ml_plan_limits`
+- **governance**: `get_access_request_expiration`, `set_access_request_expiration`
+
+### New Error Classes
+
+`BillingError`, `DowngradeLimitExceededError`, `TransformationError`, `ComplianceError`, `SemanticError`, `SPARQLError`, `SHACLValidationError`, `WorkflowError`, `DLQError`, `EntitlementRequiredError`, `CircuitBreakerOpenError`, `ModelDeploymentError`
+
+```python
+from datahub_interoperability import (
+    TransformationAPI, SemanticAPI, DQAPI,
+    BillingError, EntitlementRequiredError,
+)
 ```
 
 ## License

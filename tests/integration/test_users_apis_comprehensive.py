@@ -8,12 +8,15 @@ Phase 28.1.2: Admin user edit flow (PUT/PATCH /users/{id}/).
 import uuid
 
 import pytest
+
+pytestmark = pytest.mark.slow
 from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from hub.apps.tenants.models import Tenant
 from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
+from hub.apps.testing.role_support import ensure_user_has_data_provider_role
 from hub.apps.users.models import Role, UserRole, UserStatus
 
 User = get_user_model()
@@ -34,12 +37,13 @@ class TestUsersAPIsComprehensiveIntegration:
         )
         ensure_tenant_has_active_subscription(self.tenant)
         self.user = User.objects.create_user(
-            email="users_integ@example.com",
+            email=f"users_integ-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
         )
         self.client.force_authenticate(user=self.user)
+        ensure_user_has_data_provider_role(self.user)
 
     def test_auth_me_returns_current_user(self):
         """GET /api/v1/auth/me/ returns 200 and current user info."""

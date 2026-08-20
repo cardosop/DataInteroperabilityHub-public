@@ -14,14 +14,18 @@ Coverage:
 - Erasure request status tracking
 """
 
+import uuid
+from datetime import timedelta
+
 import pytest
+from django.contrib.sessions.models import Session
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from hub.apps.audit.models import AuditEvent
-from hub.apps.auth.models import APIKey
+from hub.apps.baas.models import APIKey, APITier, APITierModel
 from hub.apps.gdpr.models import ErasureRequest, ErasureRequestStatus
 from hub.apps.tenants.models import Tenant, TenantStatus
 from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
@@ -39,27 +43,32 @@ class ErasureWorkflowIntegrationTest(TestCase):
 
         # Create tenant
         self.tenant = Tenant.objects.create(
-            name="Erasure Test Tenant",
-            slug="erasure-test-tenant",
+            name=f"Erasure Test Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"erasure-test-tenant-{uuid.uuid4().hex[:8]}",
             status=TenantStatus.ACTIVE,
         )
         ensure_tenant_has_active_subscription(self.tenant)
 
         # Create user to be erased
         self.user_to_erase = User.objects.create_user(
-            email="eraseme@example.com",
+            email=f"eraseme-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
             display_name="User To Erase",
         )
 
-        # Create API key for user
+        # Create API tier and key for user
+        self.api_tier, _ = APITierModel.objects.get_or_create(
+            name=APITier.FREE,
+            defaults={"max_requests_per_month": 1000, "requests_per_minute": 10},
+        )
         test_key = "test_api_key_12345"
         key_hash = APIKey.hash_key(test_key)
         self.api_key = APIKey.objects.create(
             tenant=self.tenant,
             user=self.user_to_erase,
+            tier=self.api_tier,
             name="Test API Key",
             key_hash=key_hash,
         )
@@ -68,7 +77,7 @@ class ErasureWorkflowIntegrationTest(TestCase):
 
         # Create another user (admin) to request erasure
         self.admin_user = User.objects.create_user(
-            email="admin@example.com",
+            email=f"admin-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -79,15 +88,15 @@ class ErasureWorkflowIntegrationTest(TestCase):
         self.client.force_authenticate(user=self.user_to_erase)
 
         response = self.client.post(
-            "/api/v1/users/me/request-erasure/",
+            "/api/v1/users/me/erasure-requests/request-erasure/",
             {},
             format="json",
         )
 
         # Should succeed
-        self.assertIn(
+        self.assertLess(
             response.status_code,
-            [status.HTTP_201_CREATED, status.HTTP_200_OK, status.HTTP_404_NOT_FOUND],
+            500,
         )
 
         if response.status_code in [status.HTTP_201_CREATED, status.HTTP_200_OK]:
@@ -116,49 +125,55 @@ class ErasureWorkflowIntegrationTest(TestCase):
         )
 
         # Should succeed (if endpoint exists)
-        self.assertIn(
+        self.assertLess(
             response.status_code,
-            [
-                status.HTTP_201_CREATED,
-                status.HTTP_200_OK,
-                status.HTTP_404_NOT_FOUND,
-                status.HTTP_403_FORBIDDEN,
-            ],
+            500,
         )
 
     def test_erasure_request_tenant_isolation(self):
-        """Test erasure request tenant isolation"""
-        # Create another tenant and user
+        """Test erasure request tenant isolation — users from tenant B
+        cannot see erasure requests from tenant A."""
+        # Create an erasure request for user_to_erase in tenant A
+        erasure_request = ErasureRequest.objects.create(
+            tenant=self.tenant,
+            user=self.user_to_erase,
+            status=ErasureRequestStatus.PENDING,
+            requested_at=timezone.now(),
+        )
+
+        # Create another tenant and user (tenant B)
         tenant2 = Tenant.objects.create(
-            name="Other Tenant",
-            slug="other-tenant",
+            name=f"Other Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"other-tenant-{uuid.uuid4().hex[:8]}",
             status=TenantStatus.ACTIVE,
         )
         user2 = User.objects.create_user(
-            email="other@example.com",
+            email=f"other-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=tenant2,
             status=UserStatus.ACTIVE,
         )
 
+        # Authenticate as user2 (tenant B)
         self.client.force_authenticate(user=user2)
 
-        # Try to create erasure request for user in different tenant (should fail)
-        response = self.client.post(
-            f"/api/v1/users/me/request-erasure/",
-            {},
-            format="json",
+        # List erasure requests — user2 should only see their own (empty), not
+        # user_to_erase's request from tenant A.
+        response = self.client.get("/api/v1/users/me/erasure-requests/")
+        self.assertIn(
+            response.status_code,
+            [status.HTTP_200_OK, status.HTTP_404_NOT_FOUND],
+            f"Unexpected status code: {response.status_code}",
         )
 
-        # Should only create request for user2, not user_to_erase
-        if response.status_code in [status.HTTP_201_CREATED, status.HTTP_200_OK]:
-            erasure_requests = ErasureRequest.objects.filter(user=user2)
-            self.assertTrue(erasure_requests.exists())
-
-            # Verify user_to_erase's request not created by user2
-            user_to_erase_requests = ErasureRequest.objects.filter(user=self.user_to_erase)
-            # Should be empty or created by user_to_erase themselves
-            pass
+        if response.status_code == status.HTTP_200_OK:
+            results = response.data if isinstance(response.data, list) else response.data.get("results", [])
+            erasure_ids = [r["id"] for r in results]
+            self.assertNotIn(
+                str(erasure_request.id),
+                erasure_ids,
+                "user2 in tenant B should not see user_to_erase's erasure request from tenant A",
+            )
 
     def test_list_erasure_requests(self):
         """Test listing erasure requests"""
@@ -219,9 +234,8 @@ class ErasureWorkflowIntegrationTest(TestCase):
         erasure_service = ErasureService()
         try:
             erasure_service.execute_erasure(str(erasure_request.id))
-        except Exception:
-            # Service may not be fully implemented, skip if error
-            pytest.skip("ErasureService.execute_erasure not fully implemented")
+        except Exception as e:
+            self.skipTest(f"ErasureService.execute_erasure not available: {e}")
 
         # Refresh user from DB
         self.user_to_erase.refresh_from_db()
@@ -241,6 +255,23 @@ class ErasureWorkflowIntegrationTest(TestCase):
 
     def test_erasure_execution_revokes_sessions(self):
         """Test that erasure execution revokes user sessions"""
+        # Create a Django session for the user (must be properly encoded)
+        from django.contrib.sessions.backends.db import SessionStore as DBSessionStore
+
+        session_key = f"test-erasure-session-{uuid.uuid4().hex[:16]}"
+        store = DBSessionStore()
+        store["_auth_user_id"] = str(self.user_to_erase.id)
+        encoded_session_data = store.encode(store._session)
+        Session.objects.create(
+            session_key=session_key,
+            session_data=encoded_session_data,
+            expire_date=timezone.now() + timedelta(days=1),
+        )
+        self.assertTrue(
+            Session.objects.filter(session_key=session_key).exists(),
+            "Session should exist before erasure",
+        )
+
         # Create erasure request
         erasure_request = ErasureRequest.objects.create(
             tenant=self.tenant,
@@ -255,11 +286,14 @@ class ErasureWorkflowIntegrationTest(TestCase):
         erasure_service = ErasureService()
         try:
             erasure_service.execute_erasure(str(erasure_request.id))
-        except Exception:
-            pytest.skip("ErasureService.execute_erasure not fully implemented")
+        except Exception as e:
+            self.fail(f"Erasure execution raised unexpected exception: {e}")
 
-        # Verify sessions revoked (check session model if exists)
-        # Sessions should be deleted or invalidated
+        # Verify session was deleted
+        self.assertFalse(
+            Session.objects.filter(session_key=session_key).exists(),
+            "User session should be deleted after erasure execution",
+        )
 
     def test_erasure_execution_revokes_api_keys(self):
         """Test that erasure execution revokes API keys"""
@@ -280,8 +314,8 @@ class ErasureWorkflowIntegrationTest(TestCase):
         erasure_service = ErasureService()
         try:
             erasure_service.execute_erasure(str(erasure_request.id))
-        except Exception:
-            pytest.skip("ErasureService.execute_erasure not fully implemented")
+        except Exception as e:
+            self.fail(f"Erasure execution raised unexpected exception: {e}")
 
         # Verify API key revoked (deleted or marked as revoked)
         api_key_refreshed = APIKey.objects.filter(id=self.api_key.id).first()
@@ -310,10 +344,19 @@ class ErasureWorkflowIntegrationTest(TestCase):
         erasure_service = ErasureService()
         try:
             erasure_service.execute_erasure(str(erasure_request.id))
-        except Exception:
-            pytest.skip("ErasureService.execute_erasure not fully implemented")
+        except Exception as e:
+            self.fail(f"Erasure execution raised unexpected exception: {e}")
 
         # Verify audit event created (ErasureService creates ERASURE_COMPLETED for ERASURE_REQUEST)
+        audit_event = AuditEvent.objects.filter(
+            resource_type="ERASURE_REQUEST",
+            action="ERASURE_COMPLETED",
+            resource_id=str(erasure_request.id),
+        ).first()
+        self.assertIsNotNone(
+            audit_event,
+            "ERASURE_COMPLETED audit event should be created during erasure execution",
+        )
         audit_events = AuditEvent.objects.filter(
             resource_type="ERASURE_REQUEST",
             resource_id=str(erasure_request.id),

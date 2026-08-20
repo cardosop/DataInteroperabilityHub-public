@@ -13,6 +13,7 @@ Tests cover:
 All tests use real implementations - no mocks/stubs.
 """
 
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -21,13 +22,9 @@ from django.test import TestCase
 from django.utils import timezone
 
 from hub.apps.assets.models import Asset, AssetStatus
-from hub.apps.datasets.models import Dataset
-from hub.apps.observability.data_slas import DataSLAMonitor
 from hub.apps.observability.freshness import FreshnessMonitor
 from hub.apps.observability.incident_management import IncidentManager
 from hub.apps.observability.models import (
-    DataIncident,
-    DataObservabilityMetric,
     DataSLA,
     FreshnessSLA,
 )
@@ -42,11 +39,12 @@ class FreshnessSLABusinessRulesTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.asset = Asset.objects.create(
             tenant=self.tenant,
@@ -139,11 +137,12 @@ class DataSLABusinessRulesTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.asset = Asset.objects.create(
             tenant=self.tenant,
@@ -228,13 +227,12 @@ class DataSLABusinessRulesTest(TestCase):
         # Initially not violated
         self.assertFalse(sla.is_violated)
 
-        # Mark as violated
+        # Mark as violated (is_violated is a real BooleanField on DataSLA)
         sla.is_violated = True
-        sla.violated_at = timezone.now()
         sla.save()
+        sla.refresh_from_db()
 
         self.assertTrue(sla.is_violated)
-        self.assertIsNotNone(sla.violated_at)
 
 
 class IncidentManagementBusinessRulesTest(TestCase):
@@ -242,11 +240,12 @@ class IncidentManagementBusinessRulesTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.asset = Asset.objects.create(
             tenant=self.tenant,
@@ -337,7 +336,7 @@ class IncidentManagementBusinessRulesTest(TestCase):
         # Wait so resolution_time_seconds is at least 1 (int of fractional seconds can be 0)
         import time
 
-        time.sleep(1.1)
+        time.sleep(1.1)  # noqa: sleep-needed  # INTENTIONAL: test-specific timing requirement
 
         resolved = IncidentManager.resolve_incident(
             incident_id=str(incident.id),
@@ -356,11 +355,12 @@ class ObservabilityBusinessRulesFailureTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.asset = Asset.objects.create(
             tenant=self.tenant,
@@ -422,11 +422,12 @@ class ObservabilityBusinessRulesEdgeCasesTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.asset = Asset.objects.create(
             tenant=self.tenant,

@@ -1,167 +1,111 @@
 # Service Integration Impact Report
 
-**Generated:** 2025-12-28T14:20:51.165638
+**Generated:** 2026-06-13T21:03:51.404101
 
 ## Summary
 
-- **Total Services:** 31
-- **Total Integrations:** 18
-- **Total Service Calls:** 1920
-- **Services Involved:** api-service, asset, cli, compliance-service, contract, datacontract, datacontract-service, dataset, dq, dq-service, event-bus-health-service, event-schema-registry-service, governance, grafana, ingestion, jaeger, lineage, normalization, observability-service, prefect-integration, prefect-server, prometheus, sdk, search-service, semantic-service, unknown, versioning, webhook-service, worker-service, workflow-engine-service, workflow-registry-service
+- **Total Services:** 21
+- **Total Integrations:** 10
+- **Total Service Calls:** 2880
+- **Services Involved:** api-gateway, api-service, compliance-service, datacontract, datacontract-service, dq, dq-service, frontend, grafana, jaeger, observability-service, prefect-integration, prefect-server, prometheus, sdk, search-service, semantic-service, unknown, webhook-delivery, webhook-service, worker-service
 
 ## Service Integration Matrix
 
 This matrix shows the number of service calls from each source service to each target service.
 
 
-| Source → Target | api-service | asset | cli | compliance-service | contract | datacontract | datacontract-service | dataset | dq | dq-service | event-bus-health-service | event-schema-registry-service | governance | grafana | ingestion | jaeger | lineage | normalization | observability-service | prefect-integration | prefect-server | prometheus | sdk | search-service | semantic-service | unknown | versioning | webhook-service | worker-service | workflow-engine-service | workflow-registry-service |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| api-service | - | - | - | 79 | - | - | 59 | - | - | 123 | 1 | 1 | - | - | - | - | - | - | 1 | - | - | - | - | 1 | 106 | - | - | 1 | 131 | 1 | 1 |
-| asset | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| cli | 126 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| compliance-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| contract | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| datacontract | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| datacontract-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| dataset | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| dq | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| dq-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| event-bus-health-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| event-schema-registry-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| governance | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| grafana | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| ingestion | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| jaeger | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| lineage | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| normalization | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| observability-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| prefect-integration | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| prefect-server | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| prometheus | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| sdk | 63 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| search-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| semantic-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| unknown | - | - | - | 54 | - | - | 31 | - | - | 82 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 99 | - | - | - | - | - | - |
-| versioning | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| webhook-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| worker-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| workflow-engine-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| workflow-registry-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| Source → Target | api-gateway | api-service | compliance-service | datacontract | datacontract-service | dq | dq-service | frontend | grafana | jaeger | observability-service | prefect-integration | prefect-server | prometheus | sdk | search-service | semantic-service | unknown | webhook-delivery | webhook-service | worker-service |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| api-gateway | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| api-service | - | - | 185 | - | 91 | - | 216 | - | - | - | - | - | - | - | - | - | 197 | - | - | - | 21 |
+| compliance-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| datacontract | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| datacontract-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| dq | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| dq-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| frontend | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| grafana | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| jaeger | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| observability-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| prefect-integration | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| prefect-server | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| prometheus | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| sdk | - | 369 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| search-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| semantic-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| unknown | - | - | 85 | - | 22 | - | 107 | - | - | - | - | - | - | - | - | - | 147 | - | - | - | - |
+| webhook-delivery | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| webhook-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| worker-service | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
 
 
 ## Service Integration Details
+
+### api-gateway
+
+#### Gateway Routes
+
+- **Traefik Router**: api-gateway
+  - Path Prefix: `/api/v1`
+  - Middlewares: cors-middleware, tracing-middleware
+
+- **Traefik Router**: api-gateway-host
+  - Middlewares: cors-middleware, tracing-middleware
+
+#### Endpoints (1)
+
+- `/api/v1`
+
+---
 
 ### api-service
 
 #### Outbound Integrations
 
-- **worker-service**: 131 calls
-  - Endpoints: redis-queue, http://datacontract-service:8080, http://localhost:8080, /health, unknown
-  - ... and 2 more
+- **dq-service**: 216 calls
+  - Endpoints: unknown, /health, /api/v1/dq/runs/, http://localhost:8083
 
-- **dq-service**: 123 calls
-  - Endpoints: unknown, /.dockerenv, http://dq-service-test:8083, http://dq-service:8083, http://localhost:8083
-  - ... and 2 more
-
-- **compliance-service**: 79 calls
-  - Endpoints: unknown, http://compliance-service:8082, http://localhost:8082, /health
-
-- **datacontract-service**: 59 calls
-  - Endpoints: unknown, http://datacontract-service:8080, http://localhost:8080, /health, http://localhost:8080/webhooks/payment
+- **compliance-service**: 185 calls
+  - Endpoints: unknown, /scan-file-async, /health, /api/v1/compliance/runs/, http://127.0.0.1:65535
   - ... and 1 more
 
-- **semantic-service**: 106 calls
-  - Endpoints: unknown, http://semantic-service:8081, http://localhost:8081, http://localhost:8081/health, /health
+- **datacontract-service**: 91 calls
+  - Endpoints: unknown, http://datacontract-service:8080, http://localhost:8080, http://127.0.0.1:8080/sparql, /health
+  - ... and 6 more
 
-- **search-service**: 1 calls
-  - Endpoints: /health
+- **semantic-service**: 197 calls
+  - Endpoints: unknown, http://localhost:8081, http://semantic-service:8081, /api/v1/semantic/ontologies/{ont.id}/, http://semantic-service-test:8081/health
+  - ... and 2 more
 
-- **observability-service**: 1 calls
-  - Endpoints: /health
-
-- **webhook-service**: 1 calls
-  - Endpoints: /health
-
-- **workflow-engine-service**: 1 calls
-  - Endpoints: /health
-
-- **workflow-registry-service**: 1 calls
-  - Endpoints: /healthz
-
-- **event-bus-health-service**: 1 calls
-  - Endpoints: /health
-
-- **event-schema-registry-service**: 1 calls
-  - Endpoints: unknown
+- **worker-service**: 21 calls
+  - Endpoints: http://datacontract-service:8080, http://localhost:8080, http://127.0.0.1:8080/sparql, /health, http://test-odh:8080
+  - ... and 3 more
 
 #### Inbound Integrations
 
-- **cli**: 126 calls
-  - Endpoints: unknown, http://localhost:8000/api/v1, http://localhost:8000/api/v1/, /home/ph/Desktop/DataInteroperabilityHub, http://localhost:8000/api/v1/health/
-  - ... and 5 more
-
-- **sdk**: 63 calls
-  - Endpoints: http://localhost:8000/api/v1, unknown, /home/ph/Desktop/DataInteroperabilityHub
+- **sdk**: 369 calls
+  - Endpoints: unknown, https://meshant-internal.example.com/api/v1/mesh/, http://localhost:8000/api/v1/mesh/, http://localhost:8000/api/v1, /api/v1
+  - ... and 15 more
 
 #### Gateway Routes
-
-- **Traefik Router**: api-gateway
-  - Middlewares: auth-middleware, rate-limit-middleware, cors-middleware
 
 - **Kubernetes Ingress**: api-service-ingress
   - Host: `api.example.com`
   - Path: `/`
 
-#### Endpoints (27)
+#### Endpoints (41)
 
-- `/.dockerenv`
+- `/api/v1`
+- `/api/v1/assets/{asset.id}/contracts/`
+- `/api/v1/compliance/runs/`
+- `/api/v1/contracts/{contract.id}/validate/`
+- `/api/v1/contracts/{invalid_contract.id}/validate/`
+- `/api/v1/contracts/{self.contract.id}/validate/`
 - `/api/v1/dq/runs/`
+- `/api/v1/semantic/ontologies/{ont.id}/`
 - `/app/hub/manage.py`
 - `/health`
-- `/healthz`
-- `/home/ph/Desktop/DataInteroperabilityHub`
-- `http://127.0.0.1:8080/webhooks/payment`
-- `http://compliance-service:8082`
-- `http://datacontract-service:8080`
-- `http://dq-service-test:8083`
-- ... and 17 more endpoints
-
----
-
-### asset
-
-#### Gateway Routes
-
-- **Traefik Router**: asset-service
-  - Path Prefix: `/api/v1/assets`
-  - Middlewares: auth-middleware, rate-limit-middleware, tracing-middleware
-
-#### Endpoints (1)
-
-- `/api/v1/assets`
-
----
-
-### cli
-
-#### Outbound Integrations
-
-- **api-service**: 126 calls
-  - Endpoints: unknown, http://localhost:8000/api/v1, http://localhost:8000/api/v1/, /home/ph/Desktop/DataInteroperabilityHub, http://localhost:8000/api/v1/health/
-  - ... and 5 more
-
-#### Endpoints (10)
-
-- `/app/hub/manage.py`
-- `/home/ph/Desktop/DataInteroperabilityHub`
-- `http://invalid-host:8000/api/v1`
-- `http://localhost:8000/api/v1`
-- `http://localhost:8000/api/v1/`
-- `http://localhost:8000/api/v1/assets/assets/`
-- `http://localhost:8000/api/v1/contracts/`
-- `http://localhost:8000/api/v1/health/`
-- `http://test.example.com/api/v1`
-- `unknown`
+- ... and 31 more endpoints
 
 ---
 
@@ -169,17 +113,14 @@ This matrix shows the number of service calls from each source service to each t
 
 #### Inbound Integrations
 
-- **api-service**: 79 calls
-  - Endpoints: unknown, http://compliance-service:8082, http://localhost:8082, /health
+- **api-service**: 185 calls
+  - Endpoints: unknown, /scan-file-async, /health, /api/v1/compliance/runs/, http://127.0.0.1:65535
+  - ... and 1 more
 
-- **unknown**: 54 calls
-  - Endpoints: unknown
+- **unknown**: 85 calls
+  - Endpoints: unknown, /api/v1/compliance/runs/, http://127.0.0.1:65535
 
 #### Gateway Routes
-
-- **Traefik Router**: compliance-service
-  - Path Prefix: `/api/v1/compliance`
-  - Middlewares: auth-middleware, rate-limit-middleware, tracing-middleware
 
 - **Kubernetes Ingress**: compliance-service-ingress
   - Host: `compliance.example.com`
@@ -188,31 +129,19 @@ This matrix shows the number of service calls from each source service to each t
 #### Service Clients
 
 - **ComplianceServiceClient**
-  - Base URL: `http://localhost:8082`
-  - Methods: 2
+  - Base URL: `http://compliance-service:8082`
+  - Methods: 4
 
-#### Endpoints (6)
+#### Endpoints (8)
 
-- `/api/v1/compliance`
+- `/api/v1/compliance/runs/`
 - `/health`
 - `/scan-file`
-- `http://compliance-service:8082`
+- `/scan-file-async`
+- `/scan-result/`
+- `http://127.0.0.1:65535`
 - `http://localhost:8082`
 - `unknown`
-
----
-
-### contract
-
-#### Gateway Routes
-
-- **Traefik Router**: contract-service
-  - Path Prefix: `/api/v1/contracts`
-  - Middlewares: auth-middleware, rate-limit-middleware, tracing-middleware
-
-#### Endpoints (1)
-
-- `/api/v1/contracts`
 
 ---
 
@@ -230,11 +159,11 @@ This matrix shows the number of service calls from each source service to each t
 
 #### Inbound Integrations
 
-- **api-service**: 59 calls
-  - Endpoints: unknown, http://datacontract-service:8080, http://localhost:8080, /health, http://localhost:8080/webhooks/payment
-  - ... and 1 more
+- **api-service**: 91 calls
+  - Endpoints: unknown, http://datacontract-service:8080, http://localhost:8080, http://127.0.0.1:8080/sparql, /health
+  - ... and 6 more
 
-- **unknown**: 31 calls
+- **unknown**: 22 calls
   - Endpoints: unknown
 
 #### Gateway Routes
@@ -243,28 +172,19 @@ This matrix shows the number of service calls from each source service to each t
   - Host: `datacontract.example.com`
   - Path: `/`
 
-#### Endpoints (6)
+#### Endpoints (11)
 
+- `/api/v1/contracts/{contract.id}/validate/`
+- `/api/v1/contracts/{invalid_contract.id}/validate/`
+- `/api/v1/contracts/{self.contract.id}/validate/`
 - `/health`
+- `http://127.0.0.1:8080/sparql`
 - `http://127.0.0.1:8080/webhooks/payment`
 - `http://datacontract-service:8080`
 - `http://localhost:8080`
 - `http://localhost:8080/webhooks/payment`
-- `unknown`
-
----
-
-### dataset
-
-#### Gateway Routes
-
-- **Traefik Router**: dataset-service
-  - Path Prefix: `/api/v1/datasets`
-  - Middlewares: auth-middleware, rate-limit-middleware, tracing-middleware
-
-#### Endpoints (1)
-
-- `/api/v1/datasets`
+- `http://test-odh:8080`
+- ... and 1 more endpoints
 
 ---
 
@@ -273,7 +193,7 @@ This matrix shows the number of service calls from each source service to each t
 #### Service Clients
 
 - **DQServiceClient**
-  - Base URL: `http://dq-service:8083`
+  - Base URL: `http://localhost:8084`
   - Methods: 2
 
 #### Endpoints (2)
@@ -287,73 +207,32 @@ This matrix shows the number of service calls from each source service to each t
 
 #### Inbound Integrations
 
-- **api-service**: 123 calls
-  - Endpoints: unknown, /.dockerenv, http://dq-service-test:8083, http://dq-service:8083, http://localhost:8083
-  - ... and 2 more
+- **api-service**: 216 calls
+  - Endpoints: unknown, /health, /api/v1/dq/runs/, http://localhost:8083
 
-- **unknown**: 82 calls
+- **unknown**: 107 calls
   - Endpoints: unknown, /api/v1/dq/runs/
 
-#### Gateway Routes
+#### Endpoints (4)
 
-- **Traefik Router**: dq-service
-  - Path Prefix: `/api/v1/dq`
-  - Middlewares: auth-middleware, rate-limit-middleware, tracing-middleware
-
-- **Kubernetes Ingress**: dq-service-ingress
-  - Host: `dq.example.com`
-  - Path: `/`
-
-#### Endpoints (8)
-
-- `/.dockerenv`
-- `/api/v1/dq`
 - `/api/v1/dq/runs/`
 - `/health`
-- `http://dq-service-test:8083`
-- `http://dq-service:8083`
 - `http://localhost:8083`
 - `unknown`
 
 ---
 
-### event-bus-health-service
-
-#### Inbound Integrations
-
-- **api-service**: 1 calls
-  - Endpoints: /health
-
-#### Endpoints (1)
-
-- `/health`
-
----
-
-### event-schema-registry-service
-
-#### Inbound Integrations
-
-- **api-service**: 1 calls
-  - Endpoints: unknown
-
-#### Endpoints (1)
-
-- `unknown`
-
----
-
-### governance
+### frontend
 
 #### Gateway Routes
 
-- **Traefik Router**: governance-service
-  - Path Prefix: `/api/v1/governance`
-  - Middlewares: auth-middleware, rate-limit-middleware, tracing-middleware
+- **Traefik Router**: frontend
+  - Path Prefix: `/`
+  - Middlewares: cors-middleware, tracing-middleware
 
 #### Endpoints (1)
 
-- `/api/v1/governance`
+- `/`
 
 ---
 
@@ -367,20 +246,6 @@ This matrix shows the number of service calls from each source service to each t
 
 ---
 
-### ingestion
-
-#### Gateway Routes
-
-- **Traefik Router**: ingestion-service
-  - Path Prefix: `/api/v1/ingestion`
-  - Middlewares: auth-middleware, rate-limit-middleware, tracing-middleware
-
-#### Endpoints (1)
-
-- `/api/v1/ingestion`
-
----
-
 ### jaeger
 
 #### Gateway Routes
@@ -391,55 +256,13 @@ This matrix shows the number of service calls from each source service to each t
 
 ---
 
-### lineage
-
-#### Gateway Routes
-
-- **Traefik Router**: lineage-service
-  - Path Prefix: `/api/v1/lineage`
-  - Middlewares: auth-middleware, rate-limit-middleware, tracing-middleware
-
-#### Endpoints (1)
-
-- `/api/v1/lineage`
-
----
-
-### normalization
-
-#### Gateway Routes
-
-- **Traefik Router**: normalization-service
-  - Path Prefix: `/api/v1/normalization`
-  - Middlewares: auth-middleware, rate-limit-middleware, tracing-middleware
-
-#### Endpoints (1)
-
-- `/api/v1/normalization`
-
----
-
 ### observability-service
 
-#### Inbound Integrations
-
-- **api-service**: 1 calls
-  - Endpoints: /health
-
 #### Gateway Routes
-
-- **Traefik Router**: observability-service
-  - Path Prefix: `/api/v1/observability`
-  - Middlewares: auth-middleware, rate-limit-middleware, tracing-middleware
 
 - **Kubernetes Ingress**: observability-service-ingress
   - Host: `observability.example.com`
   - Path: `/`
-
-#### Endpoints (2)
-
-- `/api/v1/observability`
-- `/health`
 
 ---
 
@@ -481,38 +304,33 @@ This matrix shows the number of service calls from each source service to each t
 
 #### Outbound Integrations
 
-- **api-service**: 63 calls
-  - Endpoints: http://localhost:8000/api/v1, unknown, /home/ph/Desktop/DataInteroperabilityHub
+- **api-service**: 369 calls
+  - Endpoints: unknown, https://meshant-internal.example.com/api/v1/mesh/, http://localhost:8000/api/v1/mesh/, http://localhost:8000/api/v1, /api/v1
+  - ... and 15 more
 
-#### Endpoints (3)
+#### Endpoints (20)
 
+- `/api/v1`
+- `/app/hub/manage.py`
 - `/home/ph/Desktop/DataInteroperabilityHub`
+- `http://invalid-host:8000/api/v1`
 - `http://localhost:8000/api/v1`
-- `unknown`
+- `http://localhost:8000/api/v1/`
+- `http://localhost:8000/api/v1/assets/`
+- `http://localhost:8000/api/v1/assets/{asset_id}/`
+- `http://localhost:8000/api/v1/datasets/`
+- `http://localhost:8000/api/v1/datasets/{dataset_id}/`
+- ... and 10 more endpoints
 
 ---
 
 ### search-service
 
-#### Inbound Integrations
-
-- **api-service**: 1 calls
-  - Endpoints: /health
-
 #### Gateway Routes
-
-- **Traefik Router**: search-service
-  - Path Prefix: `/api/v1/search`
-  - Middlewares: auth-middleware, rate-limit-middleware, tracing-middleware
 
 - **Kubernetes Ingress**: search-service-ingress
   - Host: `search.example.com`
   - Path: `/`
-
-#### Endpoints (2)
-
-- `/api/v1/search`
-- `/health`
 
 ---
 
@@ -520,17 +338,14 @@ This matrix shows the number of service calls from each source service to each t
 
 #### Inbound Integrations
 
-- **api-service**: 106 calls
-  - Endpoints: unknown, http://semantic-service:8081, http://localhost:8081, http://localhost:8081/health, /health
+- **api-service**: 197 calls
+  - Endpoints: unknown, http://localhost:8081, http://semantic-service:8081, /api/v1/semantic/ontologies/{ont.id}/, http://semantic-service-test:8081/health
+  - ... and 2 more
 
-- **unknown**: 99 calls
-  - Endpoints: unknown, http://localhost:3030
+- **unknown**: 147 calls
+  - Endpoints: unknown, http://localhost:9999, /api/v1/assets/{asset.id}/contracts/
 
 #### Gateway Routes
-
-- **Traefik Router**: semantic-service
-  - Path Prefix: `/api/v1/semantic`
-  - Middlewares: auth-middleware, rate-limit-middleware, tracing-middleware
 
 - **Kubernetes Ingress**: semantic-service-ingress
   - Host: `semantic.example.com`
@@ -539,22 +354,22 @@ This matrix shows the number of service calls from each source service to each t
 #### Service Clients
 
 - **SemanticServiceClient**
-  - Base URL: `http://localhost:8081`
-  - Methods: 9
+  - Base URL: `http://semantic-service:8081`
+  - Methods: 14
 
-#### Endpoints (15)
+#### Endpoints (19)
 
-- `/api/v1/semantic`
+- `/api/v1/assets/{asset.id}/contracts/`
+- `/api/v1/semantic/ontologies/{ont.id}/`
 - `/context.jsonld`
 - `/health`
 - `/id/`
+- `/ingest`
 - `/map/asset`
 - `/map/contract`
 - `/map/dataset`
 - `/map/odps`
-- `/ontology`
-- `/sparql`
-- ... and 5 more endpoints
+- ... and 9 more endpoints
 
 ---
 
@@ -562,61 +377,46 @@ This matrix shows the number of service calls from each source service to each t
 
 #### Outbound Integrations
 
-- **compliance-service**: 54 calls
-  - Endpoints: unknown
+- **compliance-service**: 85 calls
+  - Endpoints: unknown, /api/v1/compliance/runs/, http://127.0.0.1:65535
 
-- **dq-service**: 82 calls
+- **dq-service**: 107 calls
   - Endpoints: unknown, /api/v1/dq/runs/
 
-- **datacontract-service**: 31 calls
+- **datacontract-service**: 22 calls
   - Endpoints: unknown
 
-- **semantic-service**: 99 calls
-  - Endpoints: unknown, http://localhost:3030
+- **semantic-service**: 147 calls
+  - Endpoints: unknown, http://localhost:9999, /api/v1/assets/{asset.id}/contracts/
 
-#### Endpoints (3)
+#### Endpoints (6)
 
+- `/api/v1/assets/{asset.id}/contracts/`
+- `/api/v1/compliance/runs/`
 - `/api/v1/dq/runs/`
-- `http://localhost:3030`
+- `http://127.0.0.1:65535`
+- `http://localhost:9999`
 - `unknown`
 
 ---
 
-### versioning
+### webhook-delivery
 
-#### Gateway Routes
+#### Service Clients
 
-- **Traefik Router**: versioning-service
-  - Path Prefix: `/api/v1/versioning`
-  - Middlewares: auth-middleware, rate-limit-middleware, tracing-middleware
-
-#### Endpoints (1)
-
-- `/api/v1/versioning`
+- **WebhookDeliveryClient**
+  - Base URL: `unknown`
+  - Methods: 3
 
 ---
 
 ### webhook-service
 
-#### Inbound Integrations
-
-- **api-service**: 1 calls
-  - Endpoints: /health
-
 #### Gateway Routes
-
-- **Traefik Router**: webhook-service
-  - Path Prefix: `/api/v1/webhooks`
-  - Middlewares: auth-middleware, rate-limit-middleware, tracing-middleware
 
 - **Kubernetes Ingress**: webhook-service-ingress
   - Host: `webhook.example.com`
   - Path: `/`
-
-#### Endpoints (2)
-
-- `/api/v1/webhooks`
-- `/health`
 
 ---
 
@@ -624,44 +424,19 @@ This matrix shows the number of service calls from each source service to each t
 
 #### Inbound Integrations
 
-- **api-service**: 131 calls
-  - Endpoints: redis-queue, http://datacontract-service:8080, http://localhost:8080, /health, unknown
-  - ... and 2 more
+- **api-service**: 21 calls
+  - Endpoints: http://datacontract-service:8080, http://localhost:8080, http://127.0.0.1:8080/sparql, /health, http://test-odh:8080
+  - ... and 3 more
 
-#### Endpoints (7)
+#### Endpoints (8)
 
 - `/health`
+- `http://127.0.0.1:8080/sparql`
 - `http://127.0.0.1:8080/webhooks/payment`
 - `http://datacontract-service:8080`
 - `http://localhost:8080`
 - `http://localhost:8080/webhooks/payment`
-- `redis-queue`
+- `http://test-odh:8080`
 - `unknown`
-
----
-
-### workflow-engine-service
-
-#### Inbound Integrations
-
-- **api-service**: 1 calls
-  - Endpoints: /health
-
-#### Endpoints (1)
-
-- `/health`
-
----
-
-### workflow-registry-service
-
-#### Inbound Integrations
-
-- **api-service**: 1 calls
-  - Endpoints: /healthz
-
-#### Endpoints (1)
-
-- `/healthz`
 
 ---

@@ -20,7 +20,7 @@ import json
 import os
 import tempfile
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any
 
 import structlog
 from click.testing import CliRunner
@@ -51,14 +51,13 @@ from hub.apps.baas.models import APIUsage
 from hub.apps.contracts.models import (
     Contract,
     ContractStatus,
-    NormalizationStatus,
     OriginalFormat,
     OriginalSpecType,
-    ValidationStatus,
 )
 from hub.apps.contracts.services import ContractService, ODPSService
 from hub.apps.tenants.models import Tenant
 from hub.apps.testing.billing_support import ensure_e2e_tenant_ready
+from hub.apps.testing.role_support import ensure_user_has_data_provider_role
 from hub.apps.users.models import UserStatus
 from hub.apps.webhooks.models import (
     DeliveryStatus,
@@ -100,7 +99,6 @@ class CLIComprehensiveTest(TransactionTestCase):
         which provides isolation without flushing.
         """
         # Don't flush - transactions are rolled back which provides isolation
-        pass
 
     def setUp(self):
         """Set up test fixtures."""
@@ -504,14 +502,15 @@ class CLIComprehensiveTest(TransactionTestCase):
 
         result = self.runner.invoke(cli, ["contracts", "list"])
 
-        # Should fail with auth error
-        if result.exit_code != 0:
-            self.assertTrue(
-                "error" in result.output.lower()
-                or "auth" in result.output.lower()
-                or "unauthorized" in result.output.lower(),
-                "CLI should provide clear error message for authentication failure",
-            )
+        # CLI MUST fail with an invalid API key
+        self.assertNotEqual(result.exit_code, 0,
+                            "CLI must fail with non-zero exit code when using an invalid API key")
+        self.assertTrue(
+            "error" in result.output.lower()
+            or "auth" in result.output.lower()
+            or "unauthorized" in result.output.lower(),
+            f"CLI should provide clear error message for authentication failure, got: {result.output}",
+        )
 
     def test_cli_link_odps_command(self):
         """Test CLI link-odps command works correctly."""
@@ -690,7 +689,6 @@ class PythonSDKComprehensiveTest(TransactionTestCase):
         which provides isolation without flushing.
         """
         # Don't flush - transactions are rolled back which provides isolation
-        pass
 
     def setUp(self):
         """Set up test fixtures."""
@@ -817,7 +815,7 @@ class PythonSDKComprehensiveTest(TransactionTestCase):
                     return
                 except IntegrityError:
                     if attempt < 2:
-                        time.sleep(0.5)
+                        time.sleep(0.5)  # noqa: sleep-needed  # INTENTIONAL: e2e/integration test polling real services
                     else:
                         raise
         if hasattr(self, "user"):
@@ -840,7 +838,12 @@ class PythonSDKComprehensiveTest(TransactionTestCase):
             from datahub_interoperability import DataHubClient, DataHubClientConfig
 
             api_base_url = self._get_sdk_base_url()
-            config = DataHubClientConfig(base_url=api_base_url, api_token=self.api_key_plaintext)
+            # Use a longer timeout (300s, matching jobs/compliance operations)
+            # because ODPS creation triggers parsing, normalization, and
+            # semantic mapping which can take >30s on a loaded server.
+            config = DataHubClientConfig(
+                base_url=api_base_url, api_token=self.api_key_plaintext, timeout=300.0
+            )
             return DataHubClient(config)
         except ImportError:
             return None
@@ -990,11 +993,10 @@ class PythonSDKComprehensiveTest(TransactionTestCase):
             asyncio.run(run_test())
         except ImportError:
             self.skipTest("SDK not installed")
-        except Exception as e:
+        except OSError as e:
             if "Connection" in str(e) or "Network" in str(e):
                 self.skipTest(f"API not available: {e}")
-            # If NotFoundError is not raised, verify error is handled gracefully
-            pass
+            raise
 
     def test_sdk_error_handling_validation_error(self):
         """Test SDK error handling for validation errors."""
@@ -1024,11 +1026,10 @@ class PythonSDKComprehensiveTest(TransactionTestCase):
             asyncio.run(run_test())
         except ImportError:
             self.skipTest("SDK not installed")
-        except Exception as e:
+        except OSError as e:
             if "Connection" in str(e) or "Network" in str(e):
                 self.skipTest(f"API not available: {e}")
-            # If ValidationError is not raised, verify error is handled gracefully
-            pass
+            raise
 
     def test_sdk_authentication_works(self):
         """Test SDK authentication works correctly."""
@@ -1127,9 +1128,7 @@ class PythonSDKComprehensiveTest(TransactionTestCase):
 
         try:
             result = asyncio.run(run_test())
-            self.assertIsInstance(
-                result, dict, "SDK link_odps_to_odcs should return dictionary"
-            )
+            self.assertIsInstance(result, dict, "SDK link_odps_to_odcs should return dictionary")
             odps_contract.refresh_from_db()
             odcs_contract.refresh_from_db()
             from hub.apps.contracts.linking_validation import _get_linked_contract_ids
@@ -1176,7 +1175,6 @@ class GraphQLComprehensiveTest(TransactionTestCase):
         which provides isolation without flushing.
         """
         # Don't flush - transactions are rolled back which provides isolation
-        pass
 
     def setUp(self):
         """Set up test fixtures."""
@@ -1201,16 +1199,18 @@ class GraphQLComprehensiveTest(TransactionTestCase):
 
         # Assign DATA_PROVIDER role for contract creation permissions
         from hub.apps.users.models import Role, UserRole
+
         provider_role, _ = Role.objects.get_or_create(
             tenant=self.tenant,
             name="DATA_PROVIDER",
-            defaults={"description": "Data Provider with contract creation permissions"}
+            defaults={"description": "Data Provider with contract creation permissions"},
         )
         UserRole.objects.create(user=self.user, role=provider_role)
 
         # Set up API client with authentication
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+        ensure_user_has_data_provider_role(self.user)
 
         # Initialize services
         self.contract_service = ContractService(tenant_id=self.tenant_id, user_id=self.user_id)
@@ -1272,7 +1272,7 @@ class GraphQLComprehensiveTest(TransactionTestCase):
             Tenant.objects.filter(id=self.tenant_id).delete()
         super().tearDown()
 
-    def _graphql_query(self, query: str, variables: Optional[Dict[str, Any]] = None):
+    def _graphql_query(self, query: str, variables: dict[str, Any] | None = None):
         """Execute GraphQL query."""
         data = {"query": query}
         if variables:
@@ -1683,7 +1683,6 @@ class WebhookComprehensiveTest(TransactionTestCase):
         which provides isolation without flushing.
         """
         # Don't flush - transactions are rolled back which provides isolation
-        pass
 
     def setUp(self):
         """Set up test fixtures."""
@@ -1849,7 +1848,7 @@ class WebhookComprehensiveTest(TransactionTestCase):
             )
 
             # Give server time to receive request and delivery to complete
-            time.sleep(1.0)
+            time.sleep(1.0)  # noqa: sleep-needed  # INTENTIONAL: e2e/integration test polling real services
 
             # Verify webhook was triggered
             self.assertGreater(
@@ -1979,7 +1978,7 @@ class WebhookComprehensiveTest(TransactionTestCase):
             from hub.apps.webhooks.service import WebhookDeliveryService
 
             # Trigger ODPS_CREATED event
-            created_count = WebhookDeliveryService.trigger_webhook(
+            WebhookDeliveryService.trigger_webhook(
                 tenant_id=str(self.tenant.id),
                 event_type=WebhookEventType.ODPS_CREATED.value,
                 resource_type="ODPS",
@@ -1988,7 +1987,7 @@ class WebhookComprehensiveTest(TransactionTestCase):
             )
 
             # Trigger ODPS_LINKED event
-            linked_count = WebhookDeliveryService.trigger_webhook(
+            WebhookDeliveryService.trigger_webhook(
                 tenant_id=str(self.tenant.id),
                 event_type=WebhookEventType.ODPS_LINKED.value,
                 resource_type="ODPS",
@@ -1997,7 +1996,7 @@ class WebhookComprehensiveTest(TransactionTestCase):
             )
 
             # Give servers time to receive requests
-            time.sleep(0.5)
+            time.sleep(0.5)  # noqa: sleep-needed  # INTENTIONAL: e2e/integration test polling real services
 
             # Verify filtering works
             odps_created_deliveries = WebhookDelivery.objects.filter(
@@ -2108,9 +2107,11 @@ class WebhookComprehensiveTest(TransactionTestCase):
                 created_by=self.user,
             )
 
-            # Verify webhook has secret
+            # Verify webhook has secret (encrypted at rest; access via decrypted_secret)
             self.assertEqual(
-                webhook.secret, "test-secret-123", "Webhook should store secret correctly"
+                webhook.decrypted_secret,
+                "test-secret-123",
+                "Webhook should store secret correctly",
             )
 
             # Create ODPS contract
@@ -2135,9 +2136,9 @@ class WebhookComprehensiveTest(TransactionTestCase):
             delivery = WebhookDelivery.objects.filter(webhook=webhook).first()
             self.assertIsNotNone(delivery, "Webhook delivery should be created")
 
-            # Verify secret is accessible from webhook
+            # Verify secret is accessible from webhook (encrypted at rest; access via decrypted_secret)
             self.assertEqual(
-                delivery.webhook.secret,
+                delivery.webhook.decrypted_secret,
                 "test-secret-123",
                 "Webhook delivery should have access to webhook secret for authentication",
             )
@@ -2145,7 +2146,9 @@ class WebhookComprehensiveTest(TransactionTestCase):
             # Verify authentication headers were sent (check received request)
             import time
 
-            time.sleep(0.5)  # Give server time to receive request
+            time.sleep(  # noqa: sleep-needed — test timing requirement
+                0.5
+            )  # Give server time to receive request  # INTENTIONAL: test-specific timing
             received_request = server.get_received_request()
             if received_request:
                 headers = received_request.get("headers", {})
@@ -2183,7 +2186,6 @@ class CrossInterfaceConsistencyTest(TransactionTestCase):
         which provides isolation without flushing.
         """
         # Don't flush - transactions are rolled back which provides isolation
-        pass
 
     def setUp(self):
         """Set up test fixtures."""
@@ -2220,6 +2222,7 @@ class CrossInterfaceConsistencyTest(TransactionTestCase):
         # Set up API client
         self.api_client = APIClient()
         self.api_client.force_authenticate(user=self.user)
+        ensure_user_has_data_provider_role(self.user)
 
         # Sample contracts
         self.odcs_raw = json.dumps(

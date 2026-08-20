@@ -10,6 +10,8 @@ import type {
   FileCompleteRequest,
   FileInitRequest,
   FileInitResponse,
+  FileScanStatus,
+  FileStorageQuota,
 } from '../../../shared/types/files';
 
 const FILES_BASE_PATH = 'files';
@@ -75,21 +77,41 @@ export const fileService = {
         }
       });
 
+      // Capture object-storage error bodies (S3/MinIO return XML with <Code>
+      // and <Message>) so failures surface a real diagnostic instead of a
+      // generic "Upload failed" string.
+      const summarizeBody = (): string => {
+        const body = (xhr.responseText || '').trim();
+        if (!body) return '';
+        const code = body.match(/<Code>([^<]+)<\/Code>/i)?.[1];
+        const msg = body.match(/<Message>([^<]+)<\/Message>/i)?.[1];
+        if (code || msg) return ` (${[code, msg].filter(Boolean).join(': ')})`;
+        return ` (${body.slice(0, 200)})`;
+      };
+
       xhr.addEventListener('load', () => {
         const duration = Date.now() - startTime;
         if (xhr.status >= 200 && xhr.status < 300) {
           console.log(`File upload completed in ${duration}ms`);
           resolve();
         } else {
-          console.error(`Upload failed with status ${xhr.status}`);
-          reject(new Error(`Upload failed with status ${xhr.status}`));
+          const detail = summarizeBody();
+          console.error(`Upload failed with status ${xhr.status}${detail}`);
+          reject(new Error(`Upload failed with status ${xhr.status}${detail}`));
         }
       });
 
       xhr.addEventListener('error', (e) => {
         const duration = Date.now() - startTime;
-        console.error(`Upload error after ${duration}ms:`, e);
-        reject(new Error('Upload failed'));
+        // Network-layer failure: no HTTP status, but capture whatever the
+        // browser exposed (CORS preflight rejection, DNS failure, TLS error).
+        const detail = summarizeBody();
+        console.error(`Upload network error after ${duration}ms:`, e);
+        reject(
+          new Error(
+            `Upload failed: network error (no HTTP response from object store)${detail}`
+          )
+        );
       });
 
       xhr.addEventListener('abort', () => {
@@ -250,5 +272,48 @@ export const fileService = {
    */
   async delete(id: string): Promise<void> {
     await apiClient.getClient().delete(`${FILES_BASE_PATH}/${id}/`);
+  },
+
+  /**
+   * Get download payload (presigned URL, filename, optional content SHA-256)
+   * TODO(backend): endpoint not yet implemented — GET /files/{id}/download-payload/
+   */
+  async getDownloadPayload(id: string): Promise<{ download_url: string; filename: string; content_sha256?: string | null }> {
+    const response = await apiClient.getClient().get<{ download_url: string; filename: string; content_sha256?: string | null }>(`${FILES_BASE_PATH}/${id}/download-payload/`);
+    return response.data;
+  },
+
+  /**
+   * Get scan status for a file
+   * TODO(backend): endpoint not yet implemented — GET /files/{id}/scan-status/
+   */
+  async getScanStatus(id: string): Promise<{ scan_status: FileScanStatus; scanned_at: string | null }> {
+    const response = await apiClient.getClient().get<{ scan_status: FileScanStatus; scanned_at: string | null }>(`${FILES_BASE_PATH}/${id}/scan-status/`);
+    return response.data;
+  },
+
+  /**
+   * Rename a file
+   */
+  async rename(id: string, name: string): Promise<File> {
+    const response = await apiClient.getClient().patch<File>(`${FILES_BASE_PATH}/${id}/`, { name });
+    return response.data;
+  },
+
+  /**
+   * Get storage quota for the current tenant
+   * TODO(backend): endpoint not yet implemented — GET /files/storage-quota/
+   */
+  async getStorageQuota(): Promise<FileStorageQuota> {
+    const response = await apiClient.getClient().get<FileStorageQuota>(`${FILES_BASE_PATH}/storage-quota/`);
+    return response.data;
+  },
+
+  /**
+   * Report a checksum mismatch (client-computed vs server-expected SHA-256)
+   * TODO(backend): endpoint not yet implemented — POST /files/{id}/report-checksum-mismatch/
+   */
+  async reportChecksumMismatch(id: string, actualSha256: string): Promise<void> {
+    await apiClient.getClient().post(`${FILES_BASE_PATH}/${id}/report-checksum-mismatch/`, { actual_sha256: actualSha256 });
   },
 };

@@ -6,6 +6,7 @@ Uses real DB; calls migration function directly (no mocks/stubs).
 """
 
 import importlib.util
+import uuid
 
 import pytest
 from django.apps import apps
@@ -48,7 +49,7 @@ class MigrationPopulateUserTenantMembershipsTest(TestCase):
             slug="migration-populate-tenant",
         )
         user = User.objects.create_user(
-            email="migration-populate@example.com",
+            email=f"migration-populate-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=tenant,
             status=UserStatus.ACTIVE,
@@ -56,9 +57,7 @@ class MigrationPopulateUserTenantMembershipsTest(TestCase):
         self.assertIsNotNone(user.tenant_id)
 
         # No membership before migration
-        self.assertFalse(
-            UserTenantMembership.objects.filter(user=user, tenant=tenant).exists()
-        )
+        self.assertFalse(UserTenantMembership.objects.filter(user=user, tenant=tenant).exists())
 
         create_memberships(apps, None)
 
@@ -79,7 +78,7 @@ class MigrationPopulateUserTenantMembershipsTest(TestCase):
             slug="idempotent-tenant",
         )
         user = User.objects.create_user(
-            email="idempotent@example.com",
+            email=f"idempotent-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=tenant,
             status=UserStatus.ACTIVE,

@@ -12,13 +12,10 @@ These tests verify:
 All tests run against real Docker Compose services - no mocks or stubs.
 """
 
-import ast
 import inspect
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Set
 
-import django
 from django.conf import settings
 from django.test import TestCase
 
@@ -397,7 +394,6 @@ class AuditScriptValidationTest(TestCase):
     def test_audit_script_can_be_imported(self):
         """Test that audit script can be imported"""
         import importlib.util
-        import sys
 
         script_path = self.project_root / "scripts" / "audit_service_integrations.py"
         spec = importlib.util.spec_from_file_location("audit_service_integrations", script_path)
@@ -418,7 +414,7 @@ class AuditScriptValidationTest(TestCase):
 
         report_path = self.project_root / "docs" / "api-audit" / "service-integration-audit.json"
         if report_path.exists():
-            with open(report_path, "r") as f:
+            with open(report_path) as f:
                 try:
                     data = json.load(f)
                     self.assertIsInstance(data, dict)
@@ -460,32 +456,25 @@ class ServiceIntegrationRealServiceTest(TestCase):
     def test_service_clients_can_connect_to_services(self):
         """Test that service clients can connect to Docker Compose services"""
         # Test DQ service health check
-        try:
-            is_healthy, service_name = self.dq_client.health_check()
-            self.assertIsInstance(is_healthy, bool)
-            self.assertIsInstance(service_name, str)
-            logger.info(f"DQ service health: {is_healthy}, name: {service_name}")
-        except Exception as e:
-            logger.warning(f"DQ service health check failed: {e}")
-            # Don't fail test if service is not available
+        is_healthy, service_name = self.dq_client.health_check()
+        self.assertIsInstance(is_healthy, bool)
+        self.assertIsInstance(service_name, str)
+        self.assertTrue(is_healthy, f"DQ service should be healthy, got: is_healthy={is_healthy}, name={service_name}")
+        logger.info(f"DQ service health: {is_healthy}, name: {service_name}")
 
         # Test Compliance service health check
-        try:
-            is_healthy, service_name = self.compliance_client.health_check()
-            self.assertIsInstance(is_healthy, bool)
-            self.assertIsInstance(service_name, str)
-            logger.info(f"Compliance service health: {is_healthy}, name: {service_name}")
-        except Exception as e:
-            logger.warning(f"Compliance service health check failed: {e}")
+        is_healthy, service_name = self.compliance_client.health_check()
+        self.assertIsInstance(is_healthy, bool)
+        self.assertIsInstance(service_name, str)
+        self.assertTrue(is_healthy, f"Compliance service should be healthy, got: is_healthy={is_healthy}, name={service_name}")
+        logger.info(f"Compliance service health: {is_healthy}, name: {service_name}")
 
         # Test Semantic service health check
-        try:
-            is_healthy, service_name = self.semantic_client.health_check()
-            self.assertIsInstance(is_healthy, bool)
-            self.assertIsInstance(service_name, str)
-            logger.info(f"Semantic service health: {is_healthy}, name: {service_name}")
-        except Exception as e:
-            logger.warning(f"Semantic service health check failed: {e}")
+        is_healthy, service_name = self.semantic_client.health_check()
+        self.assertIsInstance(is_healthy, bool)
+        self.assertIsInstance(service_name, str)
+        self.assertTrue(is_healthy, f"Semantic service should be healthy, got: is_healthy={is_healthy}, name={service_name}")
+        logger.info(f"Semantic service health: {is_healthy}, name: {service_name}")
 
     def test_circuit_breaker_protection_works(self):
         """Test that circuit breaker protection works with real services"""

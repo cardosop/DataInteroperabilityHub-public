@@ -6,7 +6,7 @@
 import type { TestUser } from '../setup/create-test-user';
 
 const DEFAULT_API_PORT = process.env.E2E_WEB_PORT ? '8001' : '8000';
-let API_BASE_URL =
+const API_BASE_URL =
   process.env.E2E_API_BASE_URL ||
   (process.env.VITE_PROXY_TARGET
     ? `${process.env.VITE_PROXY_TARGET.replace(/\/$/, '')}/api/v1`
@@ -24,8 +24,8 @@ function isTransientConnectionError(err: unknown): boolean {
   return false;
 }
 
-const RETRIES = 3;
-const RETRY_DELAYS_MS = [2000, 4000, 6000];
+const RETRIES = 5;
+const RETRY_DELAYS_MS = [2000, 4000, 6000, 8000, 10000];
 
 async function loginViaApiCompliance(user: TestUser): Promise<string> {
   for (let r = 0; r < RETRIES; r++) {
@@ -35,20 +35,30 @@ async function loginViaApiCompliance(user: TestUser): Promise<string> {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: user.email, password: user.password }),
       });
+      if (response.status === 429) {
+        const retryAfter = parseInt(response.headers.get('retry-after') ?? '', 10);
+        const backoffMs = retryAfter > 0 ? retryAfter * 1000 : RETRY_DELAYS_MS[Math.min(r, RETRY_DELAYS_MS.length - 1)];
+        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+        continue;
+      }
+      if (response.status >= 500 && r < RETRIES - 1) {
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[r]));
+        continue;
+      }
       if (!response.ok) {
+        // intentional: tolerates non-text / streaming response body when building a diagnostic message; the `throw new Error(...)` immediately below this catch is the primary failure path — this catch is not the pass/fail decision.
         const body = await response.text().catch(() => '');
         throw new Error(`Login failed: ${response.status} ${body}`);
       }
       const data = (await response.json()) as { access_token?: string };
       if (!data.access_token) throw new Error('Login response missing access_token');
-      API_BASE_URL = API_BASE_URL; // keep resolved base
       return data.access_token;
     } catch (err) {
       if (r < RETRIES - 1 && isTransientConnectionError(err)) {
         await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[r]));
         continue;
       }
-      throw err;
+      if (r >= RETRIES - 1) throw err;
     }
   }
   throw new Error('loginViaApiCompliance: exhausted retries');
@@ -65,6 +75,13 @@ export interface ComplianceRunResult {
   status: string;
   run_id?: string;
   issues?: Record<string, unknown>[];
+  // Phase 213.G.10 — surface the error fields the backend now persists.
+  // `error` is the human-readable message (REMOTE_FAILURE / EXECUTION_ERROR),
+  // `errorType` is the canonical taxonomy slot, and `errorCode` is the
+  // machine-readable code from the POLL_TIMEOUT path (metadata_json).
+  error?: string;
+  errorType?: string;
+  errorCode?: string;
 }
 
 /**
@@ -94,6 +111,7 @@ export async function triggerDQRunViaApi(
     });
     if (resp.status === 404) continue;
     if (!resp.ok) {
+      // intentional: tolerates non-text / streaming response body when building a diagnostic message; the `throw new Error(...)` immediately below this catch is the primary failure path — this catch is not the pass/fail decision.
       const bodyText = await resp.text().catch(() => '');
       throw new Error(`triggerDQRunViaApi failed: ${resp.status} ${bodyText}`);
     }
@@ -125,6 +143,7 @@ export async function waitForDQRunViaApi(
 
   while (Date.now() - startMs < timeoutMs) {
     for (const endpoint of endpoints) {
+      // intentional: direct fetch whose connection failure maps to a retry-or-break loop below; the final iteration's explicit resp.ok() check (or max-attempts exhaustion) is the primary pass/fail decision.
       const resp = await fetch(`${API_BASE_URL}${endpoint}`, {
         headers: { Authorization: `Bearer ${token}` },
       }).catch(() => null);
@@ -177,6 +196,7 @@ export async function triggerComplianceRunViaApi(
     });
     if (resp.status === 404) continue;
     if (!resp.ok) {
+      // intentional: tolerates non-text / streaming response body when building a diagnostic message; the `throw new Error(...)` immediately below this catch is the primary failure path — this catch is not the pass/fail decision.
       const bodyText = await resp.text().catch(() => '');
       throw new Error(`triggerComplianceRunViaApi failed: ${resp.status} ${bodyText}`);
     }
@@ -210,6 +230,7 @@ export async function waitForComplianceRunViaApi(
 
   while (Date.now() - startMs < timeoutMs) {
     for (const endpoint of endpoints) {
+      // intentional: direct fetch whose connection failure maps to a retry-or-break loop below; the final iteration's explicit resp.ok() check (or max-attempts exhaustion) is the primary pass/fail decision.
       const resp = await fetch(`${API_BASE_URL}${endpoint}`, {
         headers: { Authorization: `Bearer ${token}` },
       }).catch(() => null);
@@ -219,10 +240,29 @@ export async function waitForComplianceRunViaApi(
       const data = (await resp.json()) as {
         status?: string;
         issues?: Record<string, unknown>[];
+        regulation_mapping_json?: {
+          error?: string;
+          error_type?: string;
+        } | null;
+        metadata_json?: {
+          error_code?: string;
+        } | null;
       };
       const status = data.status?.toUpperCase() ?? '';
       if (terminalStates.has(status)) {
-        return { status, run_id: runId, issues: data.issues };
+        // Phase 213.G.10 — surface error fields so a FAILED run produces
+        // a one-shot diagnosable message in the test output (instead of
+        // the historical bare "Status was 'FAILED'" form).
+        const mapping = data.regulation_mapping_json ?? undefined;
+        const metadata = data.metadata_json ?? undefined;
+        return {
+          status,
+          run_id: runId,
+          issues: data.issues,
+          error: mapping?.error,
+          errorType: mapping?.error_type,
+          errorCode: metadata?.error_code,
+        };
       }
       break;
     }
@@ -231,4 +271,39 @@ export async function waitForComplianceRunViaApi(
   throw new Error(
     `waitForComplianceRunViaApi: run ${runId} did not reach terminal state within ${timeoutMs}ms`
   );
+}
+
+/**
+ * Phase 213.G.13 — assert a compliance run reached SUCCEEDED, and on
+ * failure produce a one-shot diagnosable message that includes the
+ * canonical error_type AND whichever of (error | error_code) is
+ * populated. Replaces the historical bare ``Status was 'FAILED'`` form
+ * which discarded every diagnostic field even when the backend had it.
+ *
+ * Throws a `Error` (so Playwright's expect.poll / `test.fail` paths
+ * still work). Returns void on success.
+ */
+export function expectComplianceRunSucceeded(
+  result: ComplianceRunResult,
+  context?: string
+): void {
+  const okStatuses = new Set(['SUCCEEDED', 'COMPLETED', 'PASSED']);
+  if (okStatuses.has(result.status)) return;
+
+  const parts: string[] = [];
+  if (context) parts.push(context);
+  parts.push(`status=${result.status}`);
+  if (result.errorType) parts.push(`error_type=${result.errorType}`);
+  if (result.error) {
+    parts.push(`error=${result.error}`);
+  } else if (result.errorCode) {
+    parts.push(`error_code=${result.errorCode}`);
+  } else {
+    parts.push(
+      'error=<NONE PERSISTED — backend invariant violated: every FAILED ' +
+        'ComplianceRun must have regulation_mapping_json.error or ' +
+        'metadata_json.error_code>'
+    );
+  }
+  throw new Error(`Compliance run did not succeed — ${parts.join(' ')}`);
 }

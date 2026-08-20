@@ -1,35 +1,36 @@
 /**
  * E2E Test: Phase 7 — Social + AI + Developer/BaaS + ML (capability-gated) — DEPRECATED (journey-aligned)
  *
+ * EXCLUDED FROM CI: removed from batch 7 (2026-03-14). Run manually via: bash scripts/e2e-batches.sh 9
  * Content maps to: JOURNEY-DC-008, JOURNEY-DPO-009, JOURNEY-DC-006, JOURNEY-DPO-007, JOURNEY-DEV-001/009,
  * BaaS, JOURNEY-DS-003. Prefer journey specs under journeys/dc/, journeys/dpo/, journeys/dev/, etc.
- * Backend-not-implemented (e.g. UC-SOCIAL-005): assert /unavailable or skip per USE_CASES.md.
+ * Deletion target: after sign-off. Backend-not-implemented (e.g. UC-SOCIAL-005): assert /unavailable.
  */
 
 import { expect, test } from '@playwright/test';
 import { getTestUser } from './fixtures/auth';
 import { loginAndNavigateToRoute } from './fixtures/helpers';
 
-test.describe('Phase 7 — Social + AI + Developer/BaaS + ML', () => {
+test.describe('Phase 7 — Social + AI + Developer/BaaS + ML @deprecated', () => {
   test.beforeEach(() => {
-    test.setTimeout(180000); // 3 min: 429 retries (25s × 3) + getTestUser + login
+    test.setTimeout(90000);
   });
 
   test('Communities page loads or shows clear gated message', async ({ page }) => {
     const testUser = await getTestUser();
     await loginAndNavigateToRoute(page, testUser, '/communities', {
       timeout: 60000,
-      contentSelector: '.communities-page, .communities-tab, .unavailable-page',
+      contentSelector: '.communities-page, .communities-tab, .unavailable-page, [data-testid="unavailable-page"]',
       acceptRedirectToLogin: true,
     });
     if (page.url().includes('/login')) return;
 
     const communitiesPage = page.locator('.communities-page, .communities-tab');
-    const unavailablePage = page.locator('.unavailable-page');
+    const unavailablePage = page.locator('.unavailable-page, [data-testid="unavailable-page"]').first();
     const hasCommunitiesContent = (await communitiesPage.count()) > 0;
     const hasUnavailable = (await unavailablePage.count()) > 0;
 
-    expect(hasCommunitiesContent || hasUnavailable).toBe(true);
+    expect(hasCommunitiesContent || hasUnavailable).toBe(true) /* acceptable states */;
     if (hasUnavailable) {
       await expect(unavailablePage).toContainText(/unavailable|not available|contact/i);
     }
@@ -42,17 +43,17 @@ test.describe('Phase 7 — Social + AI + Developer/BaaS + ML', () => {
     const testUser = await getTestUser();
     await loginAndNavigateToRoute(page, testUser, '/ai/search', {
       timeout: 60000,
-      contentSelector: '.ai-search-page, .unavailable-page',
+      contentSelector: '.ai-search-page, .unavailable-page, [data-testid="unavailable-page"]',
       acceptRedirectToLogin: true,
     });
     if (page.url().includes('/login')) return;
 
     const aiPage = page.locator('.ai-search-page');
-    const unavailablePage = page.locator('.unavailable-page');
+    const unavailablePage = page.locator('.unavailable-page, [data-testid="unavailable-page"]').first();
     const hasAIContent = (await aiPage.count()) > 0;
     const hasUnavailable = (await unavailablePage.count()) > 0;
 
-    expect(hasAIContent || hasUnavailable).toBe(true);
+    expect(hasAIContent || hasUnavailable).toBe(true) /* acceptable states */;
     if (hasUnavailable) {
       await expect(unavailablePage).toContainText(/unavailable|not available|contact/i);
     }
@@ -65,17 +66,17 @@ test.describe('Phase 7 — Social + AI + Developer/BaaS + ML', () => {
     const testUser = await getTestUser();
     await loginAndNavigateToRoute(page, testUser, '/developer', {
       timeout: 60000,
-      contentSelector: '.developer-portal-page, .unavailable-page',
+      contentSelector: '.developer-portal-page, .unavailable-page, [data-testid="unavailable-page"]',
       acceptRedirectToLogin: true,
     });
     if (page.url().includes('/login')) return;
 
     const devPage = page.locator('.developer-portal-page');
-    const unavailablePage = page.locator('.unavailable-page');
+    const unavailablePage = page.locator('.unavailable-page, [data-testid="unavailable-page"]').first();
     const hasDevContent = (await devPage.count()) > 0;
     const hasUnavailable = (await unavailablePage.count()) > 0;
 
-    expect(hasDevContent || hasUnavailable).toBe(true);
+    expect(hasDevContent || hasUnavailable).toBe(true) /* acceptable states */;
     if (hasUnavailable) {
       await expect(unavailablePage).toContainText(/unavailable|not available|contact/i);
     }
@@ -88,17 +89,17 @@ test.describe('Phase 7 — Social + AI + Developer/BaaS + ML', () => {
     const testUser = await getTestUser();
     await loginAndNavigateToRoute(page, testUser, '/baas', {
       timeout: 60000,
-      contentSelector: '.baas-page, .unavailable-page',
+      contentSelector: '.baas-page, .unavailable-page, [data-testid="unavailable-page"]',
       acceptRedirectToLogin: true,
     });
     if (page.url().includes('/login')) return;
 
     const baasPage = page.locator('.baas-page');
-    const unavailablePage = page.locator('.unavailable-page');
+    const unavailablePage = page.locator('.unavailable-page, [data-testid="unavailable-page"]').first();
     const hasBaaSContent = (await baasPage.count()) > 0;
     const hasUnavailable = (await unavailablePage.count()) > 0;
 
-    expect(hasBaaSContent || hasUnavailable).toBe(true);
+    expect(hasBaaSContent || hasUnavailable).toBe(true) /* acceptable states */;
     if (hasUnavailable) {
       await expect(unavailablePage).toContainText(/unavailable|not available|contact/i);
     }
@@ -111,17 +112,17 @@ test.describe('Phase 7 — Social + AI + Developer/BaaS + ML', () => {
     const testUser = await getTestUser();
     await loginAndNavigateToRoute(page, testUser, '/ml', {
       timeout: 60000,
-      contentSelector: '.ml-page, .unavailable-page',
+      contentSelector: '.ml-page, .unavailable-page, [data-testid="unavailable-page"]',
       acceptRedirectToLogin: true,
     });
     if (page.url().includes('/login')) return;
 
     const mlPage = page.locator('.ml-page');
-    const unavailablePage = page.locator('.unavailable-page');
+    const unavailablePage = page.locator('.unavailable-page, [data-testid="unavailable-page"]').first();
     const hasMLContent = (await mlPage.count()) > 0;
     const hasUnavailable = (await unavailablePage.count()) > 0;
 
-    expect(hasMLContent || hasUnavailable).toBe(true);
+    expect(hasMLContent || hasUnavailable).toBe(true) /* acceptable states */;
     if (hasUnavailable) {
       await expect(unavailablePage).toContainText(/unavailable|not available|contact/i);
     }
@@ -134,7 +135,7 @@ test.describe('Phase 7 — Social + AI + Developer/BaaS + ML', () => {
     const testUser = await getTestUser();
     await loginAndNavigateToRoute(page, testUser, '/assets', {
       timeout: 60000,
-      contentSelector: '.asset-list-page, .empty-state, .error-display, h1',
+      contentSelector: '.asset-list-page, [data-testid="asset-list-page"], .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"], h1',
     });
     const sidebar = page.locator('.app-sidebar');
     await expect(sidebar).toBeVisible({ timeout: 10000 });
@@ -153,9 +154,37 @@ test.describe('Phase 7 — Social + AI + Developer/BaaS + ML', () => {
       (await baasLink.count()) > 0 ||
       (await mlLink.count()) > 0;
 
-    // Sidebar should have multiple nav items; Phase 7 items are optional (gated)
+    // Sidebar must have meaningful navigation (not just 1 link)
     const allNavLinks = sidebar.locator('.nav-link');
     const navCount = await allNavLinks.count();
-    expect(navCount).toBeGreaterThan(0);
+    expect(navCount, 'Sidebar must have more than 3 nav links after login').toBeGreaterThan(3);
+
+    if (hasAnyPhase7Link) {
+      // At least one Phase 7 link is present — verify it navigates without crashing
+      const firstPhase7Link =
+        (await communitiesLink.count()) > 0
+          ? communitiesLink.first()
+          : (await aiLink.count()) > 0
+            ? aiLink.first()
+            : (await devLink.count()) > 0
+              ? devLink.first()
+              : (await baasLink.count()) > 0
+                ? baasLink.first()
+                : mlLink.first();
+
+      await firstPhase7Link.click();
+      await page.waitForLoadState('domcontentloaded');
+
+      // Must navigate away from /assets — Phase 7 route must be reachable
+      const newUrl = page.url();
+      expect(newUrl).not.toMatch(/\/assets$/);
+
+      // Page must render some handled state (not a blank screen)
+      const hasHandledState =
+        (await page
+          .locator('.communities-page, .ai-search-page, .developer-portal-page, .baas-page, .ml-page, .unavailable-page, [data-testid="unavailable-page"], .error-display, [data-testid="error-display"], h1')
+          .count()) > 0;
+      expect(hasHandledState, 'Phase 7 route must render a handled UI state').toBe(true) /* acceptable states */;
+    }
   });
 });

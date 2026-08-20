@@ -7,9 +7,9 @@
  */
 
 import { expect, test } from '@playwright/test';
-import { clearAuthStorage, getTestUser, loginUser } from '../../fixtures/auth';
+import { clearAuthStorage, getTestUser, loginUser, loginViaApi } from '../../fixtures/auth';
+import { e2eTestHeaders } from '../../fixtures/e2e-token';
 import { loginAndNavigateToRoute, switchTenantViaUI } from '../../fixtures/helpers';
-import { createAssetViaApi } from '../../fixtures/api-assets';
 
 // Align with fixtures/auth.ts API resolution
 const DEFAULT_API_PORT = process.env.E2E_WEB_PORT ? '8001' : '8000';
@@ -20,29 +20,43 @@ const API_BASE =
   `http://localhost:${DEFAULT_API_PORT}/api/v1`;
 
 test.describe('Tenant Switch (login → switch → verify context)', () => {
-  test.setTimeout(180000);
+  // loginUser (60-120s) + clearAuthStorage (10s) + multiple API calls (setup, tenants, switch, assets: 60s)
+  test.setTimeout(300000);
 
   test('login, switch tenant via API, verify /auth/me and assets scoped to new tenant', async ({
     page,
   }) => {
-    await clearAuthStorage(page);
+    // This test is purely API-based (page.request calls). It doesn't need the app shell.
+    // Using loginViaApi directly avoids the 90s app-shell wait in loginUser/loginViaApiAndInject
+    // which fails under heavy parallel load when the capabilities API is slow.
     const user = await getTestUser();
-    await loginUser(page, user);
+    const apiAuth = await loginViaApi(user.email, user.password);
+    const accessToken = apiAuth.access_token;
 
-    const accessToken = await page.evaluate(() => localStorage.getItem('access_token'));
-    if (!accessToken) {
-      test.skip(true, 'No access token after login');
-      return;
-    }
+    // Inject token into page context so page.request picks up the auth headers
+    await page.goto('/login', { waitUntil: 'commit', timeout: 10000 }).catch(() => {});
+    await page.evaluate(
+      ({ token }) => { localStorage.setItem('access_token', token); },
+      { token: accessToken }
+    );
 
     const headers = { Authorization: `Bearer ${accessToken}` };
 
-    // Ensure user has 2 tenants (E2E setup)
-    const setupRes = await page.request.post(`${API_BASE}/test/ensure-e2e-tenant-switch-setup/`, {
-      headers,
-    });
-    if (!setupRes.ok()) {
-      test.skip(true, 'ensure-e2e-tenant-switch-setup not available (ENVIRONMENT=test required)');
+    // Ensure user has 2 tenants (E2E setup). Retry once — under parallel load the first
+    // request can fail with a connection error even though the endpoint is healthy.
+    // intentional: tolerates transient/optional HTTP probe failure — the outer flow has its own primary assertion on the final resource state; this fetch is preparatory.
+    let setupRes = await page.request.post(`${API_BASE}/test/ensure-e2e-tenant-switch-setup/`, {
+      headers: { ...headers, ...e2eTestHeaders() },
+    }).catch(() => null);
+    if (!setupRes?.ok()) {
+      await new Promise((r) => setTimeout(r, 3000));
+      // intentional: tolerates transient/optional HTTP probe failure — the outer flow has its own primary assertion on the final resource state; this fetch is preparatory.
+      setupRes = await page.request.post(`${API_BASE}/test/ensure-e2e-tenant-switch-setup/`, {
+        headers: { ...headers, ...e2eTestHeaders() },
+      }).catch(() => null);
+    }
+    if (!setupRes?.ok()) {
+      test.skip(true, `ensure-e2e-tenant-switch-setup returned ${setupRes?.status() ?? 'network error'} (need ENVIRONMENT=test + valid token)`);
       return;
     }
     const setup = (await setupRes.json()) as { secondary_tenant_id: string; tenant_ids: string[] };
@@ -50,7 +64,7 @@ test.describe('Tenant Switch (login → switch → verify context)', () => {
 
     // GET /auth/me/tenants/
     const tenantsRes = await page.request.get(`${API_BASE}/auth/me/tenants/`, { headers });
-    expect(tenantsRes.ok()).toBeTruthy();
+    expect(tenantsRes.ok()).toBe(true);
     const tenants = (await tenantsRes.json()) as { id: string; name: string; slug: string }[];
     expect(tenants.length).toBeGreaterThanOrEqual(2);
 
@@ -59,7 +73,7 @@ test.describe('Tenant Switch (login → switch → verify context)', () => {
       data: { tenant_id: secondaryTenantId },
       headers: { ...headers, 'Content-Type': 'application/json' },
     });
-    expect(switchRes.ok()).toBeTruthy();
+    expect(switchRes.ok()).toBe(true);
     const switchData = (await switchRes.json()) as { tenant_id: string };
     expect(switchData.tenant_id).toBe(secondaryTenantId);
 
@@ -67,9 +81,10 @@ test.describe('Tenant Switch (login → switch → verify context)', () => {
     const assetsRes = await page.request.get(`${API_BASE}/assets/`, {
       headers: { ...headers, 'X-Tenant-Id': secondaryTenantId },
     });
-    expect(assetsRes.ok()).toBeTruthy();
+    expect(assetsRes.ok()).toBe(true);
     const assetsData = (await assetsRes.json()) as { results?: unknown[] };
-    expect(Array.isArray(assetsData.results) || Array.isArray(assetsData)).toBeTruthy();
+    // API contract: paginated response has .results array
+    expect(Array.isArray(assetsData.results)).toBe(true);
   });
 
   test('UI: tenant switcher dropdown — click → select → header updates → assets scoped to new tenant', async ({
@@ -79,10 +94,10 @@ test.describe('Tenant Switch (login → switch → verify context)', () => {
     const user = await getTestUser();
 
     // Login and navigate to home so the app shell (including header) is visible.
-    // contentSelector must reference an element INSIDE .app-main (the helper evaluates
-    // main.querySelector(sel)).  .app-sidebar and .app-header are siblings of .app-main,
+    // contentSelector must reference an element INSIDE .app-main, [data-testid="app-main"] (the helper evaluates
+    // main.querySelector(sel)).  .app-sidebar and .app-header, [data-testid="app-header"] are siblings of .app-main, [data-testid="app-main"],
     // not children, so they can never be found there.  Use [data-testid="home-page"] which
-    // is rendered by HomePage.tsx directly inside .app-main.
+    // is rendered by HomePage.tsx directly inside .app-main, [data-testid="app-main"].
     await loginAndNavigateToRoute(page, user, '/', {
       timeout: 60000,
       contentSelector: '[data-testid="home-page"]',
@@ -96,12 +111,20 @@ test.describe('Tenant Switch (login → switch → verify context)', () => {
 
     const headers = { Authorization: `Bearer ${accessToken}` };
 
-    // Ensure user has a secondary tenant
-    const setupRes = await page.request.post(`${API_BASE}/test/ensure-e2e-tenant-switch-setup/`, {
-      headers,
-    });
-    if (!setupRes.ok()) {
-      test.skip(true, 'ensure-e2e-tenant-switch-setup not available (ENVIRONMENT=test required)');
+    // Ensure user has a secondary tenant. Retry once for transient connection errors.
+    // intentional: tolerates transient/optional HTTP probe failure — the outer flow has its own primary assertion on the final resource state; this fetch is preparatory.
+    let setupRes = await page.request.post(`${API_BASE}/test/ensure-e2e-tenant-switch-setup/`, {
+      headers: { ...headers, ...e2eTestHeaders() },
+    }).catch(() => null);
+    if (!setupRes?.ok()) {
+      await new Promise((r) => setTimeout(r, 3000));
+      // intentional: tolerates transient/optional HTTP probe failure — the outer flow has its own primary assertion on the final resource state; this fetch is preparatory.
+      setupRes = await page.request.post(`${API_BASE}/test/ensure-e2e-tenant-switch-setup/`, {
+        headers: { ...headers, ...e2eTestHeaders() },
+      }).catch(() => null);
+    }
+    if (!setupRes?.ok()) {
+      test.skip(true, `ensure-e2e-tenant-switch-setup returned ${setupRes?.status() ?? 'network error'} (need ENVIRONMENT=test + valid token)`);
       return;
     }
     const setup = (await setupRes.json()) as {
@@ -136,17 +159,17 @@ test.describe('Tenant Switch (login → switch → verify context)', () => {
       await page.waitForLoadState('domcontentloaded');
     } else {
       // Sidebar not found — fall back to goto (active_tenant_id may be lost after reload).
-      await page.goto('/assets');
-      await page.waitForLoadState('domcontentloaded');
+      await page.goto('/assets', { waitUntil: 'domcontentloaded' });
     }
-    await page.waitForSelector('.asset-list-page, .empty-state, .error-display', {
+    await page.waitForSelector('.asset-list-page, [data-testid="asset-list-page"], .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]', {
       timeout: 30000,
     });
 
     // Assets must load without error (validates tenant context switch worked)
-    const hasError = (await page.locator('.error-display').count()) > 0;
+    const hasError = (await page.locator('.error-display, [data-testid="error-display"]').first().count()) > 0;
     if (hasError) {
-      const errText = await page.locator('.error-display').first().textContent().catch(() => '');
+      // intentional: tolerates a detached/removed element while extracting text for a diagnostic message; the surrounding throw/expect below this catch is the primary failure path.
+      const errText = await page.locator('.error-display, [data-testid="error-display"]').first().first().textContent().catch(() => '');
       if (!/403|forbidden/i.test(errText ?? '')) {
         throw new Error(`Assets page shows error after tenant switch: ${errText}`);
       }

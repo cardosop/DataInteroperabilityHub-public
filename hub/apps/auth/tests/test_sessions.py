@@ -3,15 +3,13 @@ Tests for auth sessions API: list_active_sessions, revoke_session.
 Phase 7.5.B backend verification; no mocks.
 """
 
-from datetime import timedelta
+import uuid
 
 import pytest
 from django.test import TestCase
-from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from hub.apps.auth.models import RefreshToken
 from hub.apps.tenants.models import Tenant
 from hub.apps.users.models import UserStatus
 
@@ -20,302 +18,308 @@ User = __import__("django.contrib.auth", fromlist=["get_user_model"]).get_user_m
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
-class SessionsAPITest(TestCase):
-    """Test GET /api/v1/auth/sessions/ and POST /api/v1/auth/sessions/{id}/revoke/."""
+def _make_test_data():
+    """Create unique tenant + two users for each test invocation."""
+    tag = uuid.uuid4().hex[:8]
+    client = APIClient()
+    tenant = Tenant.objects.create(
+        name=f"Sessions Tenant {tag}",
+        slug=f"sess-{tag}",
+        status="ACTIVE",
+        kyc_status="UNVERIFIED",
+    )
+    user = User.objects.create_user(
+        email=f"sess-{tag}@example.com",
+        password="testpass123",
+        tenant=tenant,
+        status=UserStatus.ACTIVE,
+    )
+    other = User.objects.create_user(
+        email=f"other-{tag}@example.com",
+        password="otherpass123",
+        tenant=tenant,
+        status=UserStatus.ACTIVE,
+    )
+    return client, tenant, user, other
 
-    def setUp(self):
-        self.client = APIClient()
-        self.tenant = Tenant.objects.create(
-            name="Sessions Test Tenant",
-            slug="sessions-tenant",
-            status="ACTIVE",
-            kyc_status="UNVERIFIED",
-        )
-        self.user = User.objects.create_user(
-            email="sessions@example.com",
-            password="testpass123",
-            tenant=self.tenant,
-            status=UserStatus.ACTIVE,
-        )
-        self.other_user = User.objects.create_user(
-            email="other@example.com",
-            password="otherpass123",
-            tenant=self.tenant,
-            status=UserStatus.ACTIVE,
-        )
 
-    def test_list_active_sessions_unauthenticated_returns_401(self):
-        response = self.client.get("/api/v1/auth/sessions/")
-        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+def _login(client, email, password="testpass123"):
+    """Login via API and return (access_token, response)."""
+    resp = client.post(
+        "/api/v1/auth/login/",
+        {"email": email, "password": password},
+        format="json",
+    )
+    return resp
 
-    def test_list_active_sessions_authenticated_returns_200(self):
-        """Test listing active sessions when authenticated returns 200."""
-        self.client.force_authenticate(user=self.user)
-        response = self.client.get("/api/v1/auth/sessions/")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
 
-    def test_list_active_sessions_authenticated_returns_list(self):
-        """Test listing active sessions when authenticated returns list."""
-        self.client.force_authenticate(user=self.user)
-        response = self.client.get("/api/v1/auth/sessions/")
-        self.assertIsInstance(response.data, list)
+# ========== LIST SESSIONS ==========
 
-    def test_list_active_sessions_returns_non_empty_list_after_login(self):
-        """Test listing active sessions returns non-empty list after login."""
-        login_resp = self.client.post(
-            "/api/v1/auth/login/",
-            {"email": "sessions@example.com", "password": "testpass123"},
-            format="json",
-        )
-        access = login_resp.data["access_token"]
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
-        response = self.client.get("/api/v1/auth/sessions/")
-        self.assertGreaterEqual(len(response.data), 1)
 
-    def test_list_active_sessions_returns_session_with_id(self):
-        """Test listing active sessions returns session with id."""
-        login_resp = self.client.post(
-            "/api/v1/auth/login/",
-            {"email": "sessions@example.com", "password": "testpass123"},
-            format="json",
-        )
-        access = login_resp.data["access_token"]
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
-        response = self.client.get("/api/v1/auth/sessions/")
-        item = response.data[0]
-        self.assertIn("id", item)
+class TestListSessions(TestCase):
+    def test_unauthenticated_returns_401(self):
+        client, *_ = _make_test_data()
+        resp = client.get("/api/v1/auth/sessions/")
+        self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
 
-    def test_list_active_sessions_returns_session_with_created_at(self):
-        """Test listing active sessions returns session with created_at."""
-        login_resp = self.client.post(
-            "/api/v1/auth/login/",
-            {"email": "sessions@example.com", "password": "testpass123"},
-            format="json",
-        )
-        access = login_resp.data["access_token"]
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
-        response = self.client.get("/api/v1/auth/sessions/")
-        item = response.data[0]
-        self.assertIn("created_at", item)
+    def test_authenticated_returns_200(self):
+        client, _, user, _ = _make_test_data()
+        client.force_authenticate(user=user)
+        resp = client.get("/api/v1/auth/sessions/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
 
-    def test_list_active_sessions_returns_session_with_expires_at(self):
-        """Test listing active sessions returns session with expires_at."""
-        login_resp = self.client.post(
-            "/api/v1/auth/login/",
-            {"email": "sessions@example.com", "password": "testpass123"},
-            format="json",
-        )
-        access = login_resp.data["access_token"]
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
-        response = self.client.get("/api/v1/auth/sessions/")
-        item = response.data[0]
-        self.assertIn("expires_at", item)
+    def test_authenticated_returns_list(self):
+        client, _, user, _ = _make_test_data()
+        client.force_authenticate(user=user)
+        resp = client.get("/api/v1/auth/sessions/")
+        self.assertIsInstance(resp.data, list)
 
-    def test_list_active_sessions_returns_session_with_revoked_at(self):
-        """Test listing active sessions returns session with revoked_at."""
-        login_resp = self.client.post(
-            "/api/v1/auth/login/",
-            {"email": "sessions@example.com", "password": "testpass123"},
-            format="json",
-        )
-        access = login_resp.data["access_token"]
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
-        response = self.client.get("/api/v1/auth/sessions/")
-        item = response.data[0]
-        self.assertIn("revoked_at", item)
+    def test_non_empty_list_after_login(self):
+        client, _, user, _ = _make_test_data()
+        login_resp = _login(client, user.email)
+        self.assertEqual(login_resp.status_code, status.HTTP_200_OK)
+        token = login_resp.data["access_token"]
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        resp = client.get("/api/v1/auth/sessions/")
+        self.assertGreaterEqual(len(resp.data), 1)
 
-    def test_list_active_sessions_returns_session_with_is_current(self):
-        """Test listing active sessions returns session with is_current."""
-        login_resp = self.client.post(
-            "/api/v1/auth/login/",
-            {"email": "sessions@example.com", "password": "testpass123"},
-            format="json",
-        )
-        access = login_resp.data["access_token"]
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
-        response = self.client.get("/api/v1/auth/sessions/")
-        item = response.data[0]
-        self.assertIn("is_current", item)
+    def test_session_has_id(self):
+        client, _, user, _ = _make_test_data()
+        login_resp = _login(client, user.email)
+        token = login_resp.data["access_token"]
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        resp = client.get("/api/v1/auth/sessions/")
+        self.assertIn("id", resp.data[0])
 
-    def test_list_active_sessions_returns_session_with_non_null_id(self):
-        """Test listing active sessions returns session with non-null id."""
-        login_resp = self.client.post(
-            "/api/v1/auth/login/",
-            {"email": "sessions@example.com", "password": "testpass123"},
-            format="json",
-        )
-        access = login_resp.data["access_token"]
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
-        response = self.client.get("/api/v1/auth/sessions/")
-        item = response.data[0]
-        self.assertIsNotNone(item["id"])
+    def test_session_has_created_at(self):
+        client, _, user, _ = _make_test_data()
+        login_resp = _login(client, user.email)
+        token = login_resp.data["access_token"]
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        resp = client.get("/api/v1/auth/sessions/")
+        self.assertIn("created_at", resp.data[0])
 
-    def test_revoke_session_unauthenticated_returns_401(self):
-        session_id = "00000000-0000-0000-0000-000000000001"
-        response = self.client.post(f"/api/v1/auth/sessions/{session_id}/revoke/")
-        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+    def test_session_has_expires_at(self):
+        client, _, user, _ = _make_test_data()
+        login_resp = _login(client, user.email)
+        token = login_resp.data["access_token"]
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        resp = client.get("/api/v1/auth/sessions/")
+        self.assertIn("expires_at", resp.data[0])
 
-    def test_revoke_session_authenticated_own_session_returns_200(self):
-        """Test revoking own session when authenticated returns 200."""
-        login_resp = self.client.post(
-            "/api/v1/auth/login/",
-            {"email": "sessions@example.com", "password": "testpass123"},
-            format="json",
-        )
-        access = login_resp.data["access_token"]
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
-        list_resp = self.client.get("/api/v1/auth/sessions/")
-        session_id = list_resp.data[0]["id"]
-        revoke_resp = self.client.post(f"/api/v1/auth/sessions/{session_id}/revoke/")
-        self.assertEqual(revoke_resp.status_code, status.HTTP_200_OK)
+    def test_session_has_revoked_at(self):
+        client, _, user, _ = _make_test_data()
+        login_resp = _login(client, user.email)
+        token = login_resp.data["access_token"]
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        resp = client.get("/api/v1/auth/sessions/")
+        self.assertIn("revoked_at", resp.data[0])
 
-    def test_revoke_session_authenticated_returns_message(self):
-        """Test revoking own session returns message."""
-        login_resp = self.client.post(
-            "/api/v1/auth/login/",
-            {"email": "sessions@example.com", "password": "testpass123"},
-            format="json",
-        )
-        access = login_resp.data["access_token"]
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
-        list_resp = self.client.get("/api/v1/auth/sessions/")
-        session_id = list_resp.data[0]["id"]
-        revoke_resp = self.client.post(f"/api/v1/auth/sessions/{session_id}/revoke/")
-        self.assertIn("message", revoke_resp.data)
+    def test_session_has_is_current(self):
+        client, _, user, _ = _make_test_data()
+        login_resp = _login(client, user.email)
+        token = login_resp.data["access_token"]
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        resp = client.get("/api/v1/auth/sessions/")
+        self.assertIn("is_current", resp.data[0])
 
-    def test_revoke_session_sets_revoked_at(self):
-        """Test revoking own session sets revoked_at."""
-        login_resp = self.client.post(
-            "/api/v1/auth/login/",
-            {"email": "sessions@example.com", "password": "testpass123"},
-            format="json",
-        )
-        access = login_resp.data["access_token"]
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
-        list_resp = self.client.get("/api/v1/auth/sessions/")
-        session_id = list_resp.data[0]["id"]
-        self.client.post(f"/api/v1/auth/sessions/{session_id}/revoke/")
-        list_after = self.client.get("/api/v1/auth/sessions/")
-        revoked = next((s for s in list_after.data if s["id"] == session_id), None)
+    def test_session_has_non_null_id(self):
+        client, _, user, _ = _make_test_data()
+        login_resp = _login(client, user.email)
+        token = login_resp.data["access_token"]
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        resp = client.get("/api/v1/auth/sessions/")
+        self.assertIsNotNone(resp.data[0]["id"])
+
+    def test_empty_list_when_no_sessions(self):
+        client, _, user, _ = _make_test_data()
+        client.force_authenticate(user=user)
+        resp = client.get("/api/v1/auth/sessions/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIsInstance(resp.data, list)
+
+    def test_after_logout_returns_200(self):
+        client, _, user, _ = _make_test_data()
+        login_resp = _login(client, user.email)
+        token = login_resp.data["access_token"]
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        client.post("/api/v1/auth/logout/", {}, format="json")
+        resp = client.get("/api/v1/auth/sessions/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+
+    def test_after_logout_includes_revoked_sessions(self):
+        client, _, user, _ = _make_test_data()
+        login_resp = _login(client, user.email)
+        token = login_resp.data["access_token"]
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        client.post("/api/v1/auth/logout/", {}, format="json")
+        resp = client.get("/api/v1/auth/sessions/")
+        revoked = [s for s in resp.data if s.get("revoked_at")]
+        self.assertGreaterEqual(len(revoked), 1)
+
+    def test_list_sessions_returns_valid_response(self):
+        """Authenticated session list returns 200 with list data."""
+        client, _, user, _ = _make_test_data()
+        client.force_authenticate(user=user)
+        resp = client.get("/api/v1/auth/sessions/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIsInstance(resp.data, list)
+
+
+# ========== REVOKE SESSION ==========
+
+
+class TestRevokeSession(TestCase):
+    def test_unauthenticated_returns_401(self):
+        client, *_ = _make_test_data()
+        sid = "00000000-0000-0000-0000-000000000001"
+        resp = client.post(f"/api/v1/auth/sessions/{sid}/revoke/")
+        self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_own_session_returns_200(self):
+        client, _, user, _ = _make_test_data()
+        login_resp = _login(client, user.email)
+        token = login_resp.data["access_token"]
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        sessions = client.get("/api/v1/auth/sessions/")
+        sid = sessions.data[0]["id"]
+        resp = client.post(f"/api/v1/auth/sessions/{sid}/revoke/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+
+    def test_returns_message(self):
+        client, _, user, _ = _make_test_data()
+        login_resp = _login(client, user.email)
+        token = login_resp.data["access_token"]
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        sessions = client.get("/api/v1/auth/sessions/")
+        sid = sessions.data[0]["id"]
+        resp = client.post(f"/api/v1/auth/sessions/{sid}/revoke/")
+        self.assertIn("message", resp.data)
+
+    def test_sets_revoked_at(self):
+        client, _, user, _ = _make_test_data()
+        login_resp = _login(client, user.email)
+        token = login_resp.data["access_token"]
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        sessions = client.get("/api/v1/auth/sessions/")
+        sid = sessions.data[0]["id"]
+        client.post(f"/api/v1/auth/sessions/{sid}/revoke/")
+        after = client.get("/api/v1/auth/sessions/")
+        revoked = next((s for s in after.data if s["id"] == sid), None)
         self.assertIsNotNone(revoked)
         self.assertIsNotNone(revoked["revoked_at"])
 
-    def test_revoke_session_other_user_session_returns_404(self):
-        """Revoking another user's session must return 404 (not 403)."""
-        other_login = self.client.post(
-            "/api/v1/auth/login/",
-            {"email": "other@example.com", "password": "otherpass123"},
-            format="json",
-        )
+    def test_other_user_session_returns_404(self):
+        client, _, user, other = _make_test_data()
+        other_login = _login(client, other.email, "otherpass123")
         self.assertEqual(other_login.status_code, status.HTTP_200_OK)
-        other_list = self.client.get(
+        other_token = other_login.data["access_token"]
+        other_sessions = client.get(
             "/api/v1/auth/sessions/",
-            HTTP_AUTHORIZATION=f"Bearer {other_login.data['access_token']}",
+            HTTP_AUTHORIZATION=f"Bearer {other_token}",
         )
-        self.assertEqual(other_list.status_code, status.HTTP_200_OK)
-        self.assertGreaterEqual(len(other_list.data), 1)
-        other_session_id = other_list.data[0]["id"]
-        self.client.force_authenticate(user=self.user)
-        revoke_resp = self.client.post(f"/api/v1/auth/sessions/{other_session_id}/revoke/")
-        self.assertEqual(revoke_resp.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(other_sessions.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(len(other_sessions.data), 1)
+        other_sid = other_sessions.data[0]["id"]
+        client.force_authenticate(user=user)
+        resp = client.post(f"/api/v1/auth/sessions/{other_sid}/revoke/")
+        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
 
-    # ========== EDGE CASES ==========
+    def test_invalid_uuid_format(self):
+        """Invalid UUID format in URL returns 404 (Django URL resolver rejects it)."""
+        client, _, user, _ = _make_test_data()
+        client.force_authenticate(user=user)
+        resp = client.post("/api/v1/auth/sessions/invalid-uuid/revoke/")
+        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
 
-    def test_list_sessions_empty_list_when_no_sessions(self):
-        """Test listing sessions when user has no active sessions (edge case)"""
-        self.client.force_authenticate(user=self.user)
-        response = self.client.get("/api/v1/auth/sessions/")
+    def test_nonexistent_session_id(self):
+        client, _, user, _ = _make_test_data()
+        client.force_authenticate(user=user)
+        sid = str(uuid.uuid4())
+        resp = client.post(f"/api/v1/auth/sessions/{sid}/revoke/")
+        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertIsInstance(response.data, list)
-        # May be empty if no sessions exist
 
-    def test_revoke_session_invalid_uuid_format(self):
-        """Test revoking session with invalid UUID format (edge case)"""
-        self.client.force_authenticate(user=self.user)
-        response = self.client.post("/api/v1/auth/sessions/invalid-uuid/revoke/")
+# ========== END ALL OTHER SESSIONS (Phase 277.B.068) ==========
 
-        # Should return 404 (not found) or 400 (bad request) depending on URL routing
-        self.assertIn(
-            response.status_code, [status.HTTP_404_NOT_FOUND, status.HTTP_400_BAD_REQUEST]
-        )
 
-    def test_revoke_session_nonexistent_session_id(self):
-        """Test revoking session with non-existent session ID (edge case)"""
-        import uuid
+class TestEndAllOtherSessions(TestCase):
+    def test_unauthenticated_returns_401(self):
+        client, *_ = _make_test_data()
+        resp = client.post("/api/v1/auth/sessions/end-all-others/")
+        self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
 
-        self.client.force_authenticate(user=self.user)
-        nonexistent_id = str(uuid.uuid4())
-        response = self.client.post(f"/api/v1/auth/sessions/{nonexistent_id}/revoke/")
+    def test_authenticated_returns_200(self):
+        client, _, user, _ = _make_test_data()
+        client.force_authenticate(user=user)
+        resp = client.post("/api/v1/auth/sessions/end-all-others/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
 
-        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+    def test_has_no_other_sessions_returns_zero_count(self):
+        client, _, user, _ = _make_test_data()
+        client.force_authenticate(user=user)
+        resp = client.post("/api/v1/auth/sessions/end-all-others/")
+        self.assertIn("revoked_count", resp.data)
+        self.assertEqual(resp.data["revoked_count"], 0)
 
-    def test_list_sessions_after_logout_returns_200(self):
-        """Test listing sessions after logout returns 200."""
-        # Login and get sessions
-        login_resp = self.client.post(
-            "/api/v1/auth/login/",
-            {"email": "sessions@example.com", "password": "testpass123"},
-            format="json",
-        )
-        access = login_resp.data["access_token"]
-        refresh = login_resp.data["refresh_token"]
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
+    def test_revokes_other_active_sessions(self):
+        client, _, user, _ = _make_test_data()
+        # Create 3 sessions by logging in 3 times
+        tokens = []
+        for _ in range(3):
+            login_resp = _login(client, user.email)
+            tokens.append(login_resp.data["access_token"])
 
-        # Logout
-        self.client.post("/api/v1/auth/logout/", {"refresh_token": refresh}, format="json")
+        # Use the last token as the current session
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens[-1]}")
 
-        # List sessions after logout
-        list_after = self.client.get("/api/v1/auth/sessions/")
-        self.assertEqual(list_after.status_code, status.HTTP_200_OK)
+        # End all other sessions
+        resp = client.post("/api/v1/auth/sessions/end-all-others/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(resp.data["revoked_count"], 1)
 
-    def test_list_sessions_after_logout_includes_revoked_sessions(self):
-        """Test listing sessions after logout includes revoked sessions."""
-        # Login and get sessions
-        login_resp = self.client.post(
-            "/api/v1/auth/login/",
-            {"email": "sessions@example.com", "password": "testpass123"},
-            format="json",
-        )
-        access = login_resp.data["access_token"]
-        refresh = login_resp.data["refresh_token"]
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
+        # Verify: only the current session should remain valid
+        sessions = client.get("/api/v1/auth/sessions/")
+        valid_sessions = [s for s in sessions.data if s.get("revoked_at") is None]
+        self.assertGreaterEqual(len(valid_sessions), 1)
 
-        # Logout
-        self.client.post("/api/v1/auth/logout/", {"refresh_token": refresh}, format="json")
+    def test_current_session_not_revoked(self):
+        client, _, user, _ = _make_test_data()
+        # Create 2 sessions
+        _login(client, user.email)
+        login2 = _login(client, user.email)
 
-        # List sessions after logout
-        list_after = self.client.get("/api/v1/auth/sessions/")
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {login2.data['access_token']}")
 
-        # At least one session should be revoked
-        revoked_sessions = [s for s in list_after.data if s.get("revoked_at")]
-        self.assertGreaterEqual(len(revoked_sessions), 1)
+        # Get the current session ID before revoking others
+        sessions_before = client.get("/api/v1/auth/sessions/")
+        current_before = next(s for s in sessions_before.data if s.get("is_current") is True)
 
-    # ========== ERROR HANDLING ==========
+        # End all other sessions
+        client.post("/api/v1/auth/sessions/end-all-others/")
 
-    def test_list_sessions_database_error_handling(self):
-        """Test error handling when database query fails"""
-        # This test verifies that errors are properly handled
-        # In a real scenario, we might simulate a database error
-        # For now, we test that the endpoint handles errors gracefully
-        self.client.force_authenticate(user=self.user)
-        response = self.client.get("/api/v1/auth/sessions/")
+        # Current session should still be valid
+        sessions_after = client.get("/api/v1/auth/sessions/")
+        current_after = next(s for s in sessions_after.data if s["id"] == current_before["id"])
+        self.assertIsNone(current_after["revoked_at"])
 
-        # Should return 200 even if there are issues (graceful degradation)
-        # Or should return appropriate error code
-        self.assertIn(
-            response.status_code, [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
-        )
+    def test_returns_message_and_count(self):
+        client, _, user, _ = _make_test_data()
+        client.force_authenticate(user=user)
+        resp = client.post("/api/v1/auth/sessions/end-all-others/")
+        self.assertIn("message", resp.data)
+        self.assertIsInstance(resp.data["revoked_count"], int)
 
-    def test_revoke_session_database_error_handling(self):
-        """Test error handling when revoking session fails"""
-        import uuid
+    def test_is_idempotent(self):
+        """Calling end-all-others twice should not double-count or error."""
+        client, _, user, _ = _make_test_data()
+        # Create 2 sessions
+        _login(client, user.email)
+        login2 = _login(client, user.email)
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {login2.data['access_token']}")
 
-        self.client.force_authenticate(user=self.user)
-        session_id = str(uuid.uuid4())
+        client.post("/api/v1/auth/sessions/end-all-others/")
+        resp2 = client.post("/api/v1/auth/sessions/end-all-others/")
 
-        # Try to revoke non-existent session
-        response = self.client.post(f"/api/v1/auth/sessions/{session_id}/revoke/")
-
-        # Should return 404, not 500
-        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        # Second call should report 0 revoked (already revoked)
+        self.assertEqual(resp2.data["revoked_count"], 0)

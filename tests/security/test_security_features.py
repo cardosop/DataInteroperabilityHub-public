@@ -6,11 +6,11 @@ authentication, authorization, and input validation.
 """
 
 import json
+import uuid
 
 import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import check_password
-from django.http import HttpResponse
 from django.middleware.csrf import get_token
 from django.test import Client, TestCase
 
@@ -26,16 +26,20 @@ class SecurityFeaturesTest(TestCase):
     def setUp(self):
         """Set up test fixtures"""
         self.client = Client(enforce_csrf_checks=True)
-        self.tenant = Tenant.objects.create(name="Test Tenant", slug="test-tenant")
+        self.tenant = Tenant.objects.create(
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}", slug=f"test-tenant-{uuid.uuid4().hex[:8]}"
+        )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=self.tenant,
         )
 
     def test_csrf_protection(self):
         """Test that CSRF protection works correctly"""
         # Get CSRF token
         response = self.client.get("/api/v1/health/")
-        csrf_token = get_token(response.wsgi_request)
+        get_token(response.wsgi_request)
 
         # Try POST without CSRF token (should fail)
         response = self.client.post(
@@ -54,7 +58,9 @@ class SecurityFeaturesTest(TestCase):
         # Create user with password
         password = "testpass123"
         user = User.objects.create_user(
-            email="hashtest@example.com", password=password, tenant=self.tenant
+            email=f"hashtest-{uuid.uuid4().hex[:8]}@example.com",
+            password=password,
+            tenant=self.tenant,
         )
 
         # Verify password is hashed (not plain text)
@@ -122,9 +128,13 @@ class SecurityFeaturesTest(TestCase):
         self.assertEqual(self.user.tenant, self.tenant)
 
         # Test tenant isolation
-        tenant2 = Tenant.objects.create(name="Test Tenant 2", slug="test-tenant-2")
+        tenant2 = Tenant.objects.create(
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}", slug=f"test-tenant-{uuid.uuid4().hex[:8]}"
+        )
         user2 = User.objects.create_user(
-            email="test2@example.com", password="testpass123", tenant=tenant2
+            email=f"test2-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=tenant2,
         )
 
         # Users should be isolated by tenant
@@ -138,7 +148,7 @@ class SecurityFeaturesTest(TestCase):
 
         # This should be escaped by Django ORM
         try:
-            user = User.objects.get(email=malicious_input)
+            User.objects.get(email=malicious_input)
             # If user doesn't exist, that's fine - the important thing is no SQL injection
         except User.DoesNotExist:
             pass

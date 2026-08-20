@@ -9,26 +9,25 @@ Requirements:
 - Snowflake: SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_TOKEN environment variables
 """
 
+import contextlib
 import os
 import time
+import unittest
+import uuid
 
 import pytest
-from django.db import transaction
 from django.test import TestCase
-from django.utils import timezone
 
 from hub.apps.assets.models import (
     Asset,
-    AssetSourceType,
     AssetStatus,
-    AssetVisibility,
-    DataStrategy,
     ExternalResourceReference,
 )
-from hub.apps.contracts.models import Contract, ContractStatus, OriginalSpecType
+from hub.apps.contracts.models import Contract, OriginalSpecType
+from hub.apps.core.resilience.circuit_breaker import reset_circuit_breaker_by_name
+from hub.apps.core.services.base import NotFoundError as HubNotFoundError
 from hub.apps.integrations.base import (
     MarketplaceType,
-    SyncDirection,
     SyncResult,
     SyncStatus,
 )
@@ -54,7 +53,7 @@ def get_dados_gov_br_credentials() -> dict:
     """Get dados.gov.br credentials from environment variables."""
     jwt_token = os.getenv("DADOS_GOV_BR_API_KEY") or os.getenv("CKAN_DADOS_GOV_BR_API_KEY")
     if not jwt_token:
-        pytest.skip("DADOS_GOV_BR_API_KEY not set - skipping E2E tests")
+        raise unittest.SkipTest("DADOS_GOV_BR_API_KEY not set - skipping E2E tests")
     return {"jwt_token": jwt_token}
 
 
@@ -68,7 +67,7 @@ def get_snowflake_credentials() -> dict:
     database = os.getenv("SNOWFLAKE_DATABASE")
 
     if not account or not user or not token:
-        pytest.skip(
+        raise unittest.SkipTest(
             "SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, and SNOWFLAKE_TOKEN environment variables are required"
         )
 
@@ -104,23 +103,47 @@ def _dados_gov_br_connection_config(instance_config, credentials: dict) -> dict:
 
 def handle_auth_failure(e: Exception) -> None:
     """
-    Handle authentication failures by skipping tests with clear message.
+    Handle authentication and connectivity failures by skipping tests.
+
+    Only skips on clear external-service-unavailability indicators.
+    Never skips on AssertionError or business-logic errors.
 
     Args:
-        e: Exception that may indicate authentication failure
+        e: Exception that may indicate authentication or connectivity failure
 
     Raises:
-        pytest.skip: If exception indicates authentication failure
+        pytest.skip: If exception indicates auth/connectivity failure
     """
+    # Never skip on assertion failures — those are real test bugs.
+    if isinstance(e, (AssertionError, unittest.SkipTest)):
+        raise
+
     error_str = str(e).lower()
+
+    # Auth failure patterns — specific enough to avoid false matches.
     if (
         "authentication failed" in error_str
-        or "signin" in error_str
-        or "login" in error_str
         or "jwt token" in error_str
         or "redirected to signin" in error_str
+        or "unauthorized" in error_str
+        or "invalid api key" in error_str
+        or "invalid token" in error_str
+        or "401" in error_str
     ):
-        pytest.skip(f"Authentication failed (credentials may be expired or invalid): {e}")
+        raise unittest.SkipTest(f"E2E test skipped (authentication failure): {e}")
+
+    # Network failure patterns — transport-level only.
+    if (
+        "name or service not known" in error_str  # DNS resolution
+        or "connection reset" in error_str  # TCP reset
+        or "connection timed out" in error_str  # TCP timeout
+        or "connect timeout" in error_str  # Connection timeout
+        or "read timeout" in error_str  # Read timeout
+        or "timed out" in error_str  # Generic timeout
+        or "errno 111" in error_str  # Connection refused (Linux)
+        or "errno 113" in error_str  # No route to host
+    ):
+        raise unittest.SkipTest(f"E2E test skipped (external service unavailable): {e}")
 
 
 @pytest.mark.django_db(transaction=True)
@@ -134,19 +157,61 @@ class TestDadosGovBrConnectorE2E(TestCase):
 
     @classmethod
     def setUpClass(cls):
-        """Set up test class with real credentials"""
+        """Set up test class with real credentials and validated connection."""
+        # Check skip conditions BEFORE super().setUpClass() so that if we
+        # raise SkipTest, no class-level atomics are opened and the PG
+        # connection is not left in a stale transaction for the next class.
+        cls.credentials = get_dados_gov_br_credentials()  # raises SkipTest if unset
+
+        instance_config = get_marketplace_instance_config("dados.gov.br")
+        if not instance_config:
+            raise unittest.SkipTest("dados.gov.br instance configuration not found")
+
         super().setUpClass()
-        cls.credentials = get_dados_gov_br_credentials()
-        if not cls.credentials:
-            pytest.skip("dados.gov.br credentials not available")
+
+        # Validate token by testing actual connection — fail fast with skip
+        # instead of running all tests with an expired/invalid token.
+        # Wrap in outer try/except with explicit atomics rollback following
+        # Django's setUpTestData() pattern, so a stale PG transaction
+        # does not leak to subsequent test classes.
+        try:
+            try:
+                connector = DadosGovBrConnector(
+                    base_url=instance_config.base_url,
+                    jwt_token=cls.credentials["jwt_token"],
+                    swagger_spec_url=getattr(instance_config, "swagger_spec_url", None),
+                )
+                if not connector.test_connection():
+                    raise unittest.SkipTest(
+                        "dados.gov.br connection test failed — JWT token may be expired"
+                    )
+            except unittest.SkipTest:
+                raise
+            except Exception as e:
+                raise unittest.SkipTest(f"dados.gov.br connection validation failed: {e}") from None
+        except Exception:
+            cls._rollback_atomics(cls.cls_atomics)
+            raise
 
     def setUp(self):
         """Set up test fixtures"""
+        # Reset circuit breakers so a single connection failure in a
+        # prior test class doesn't cascade across the entire run.
+        # Django's manage.py test doesn't load pytest autouse fixtures.
+        reset_circuit_breaker_by_name("snowflake-connector")
+        reset_circuit_breaker_by_name("aws-data-exchange-connector")
+        reset_circuit_breaker_by_name("dados-gov-br-connector")
+
+        _unique = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant E2E", slug="test-tenant-e2e", status="ACTIVE", kyc_status="VERIFIED"
+            name=f"Test Tenant E2E {_unique}",
+            slug=f"test-tenant-e2e-{_unique}",
+            status="ACTIVE",
+            kyc_status="VERIFIED",
+            federated_import_enabled=True,  # D250.3: opt-in required for federated asset import
         )
         self.user = User.objects.create_user(
-            email="test-e2e@example.com",
+            email=f"test-e2e-{_unique}@example.com",
             password="testpass",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -162,10 +227,8 @@ class TestDadosGovBrConnectorE2E(TestCase):
         """Clean up test data"""
         # Cleanup sync jobs
         for sync_job in self.created_sync_jobs:
-            try:
+            with contextlib.suppress(Exception):
                 sync_job.delete()
-            except Exception:
-                pass
 
     def _create_connection(
         self, marketplace_type: MarketplaceType, config: dict, name: str
@@ -188,7 +251,7 @@ class TestDadosGovBrConnectorE2E(TestCase):
             workflow_instance = WorkflowInstance.objects.get(id=workflow_instance_id)
             if workflow_instance.status in [WorkflowStatus.COMPLETED, WorkflowStatus.FAILED]:
                 return workflow_instance
-            time.sleep(1)
+            time.sleep(1)  # noqa: sleep-needed — polling loop
         raise TimeoutError(
             f"Workflow {workflow_instance_id} did not complete within {timeout} seconds"
         )
@@ -208,7 +271,18 @@ class TestDadosGovBrConnectorE2E(TestCase):
             connection=sync_job.connection,
             created_at__gte=sync_job.created_at,
         )
+        # Separate mappings that have associated assets from those
+        # that don't, so partial failures are visible in the output.
         assets = [m.hub_asset for m in mappings if m.hub_asset_id]
+        mappings_without_assets = [m for m in mappings if not m.hub_asset_id]
+        if mappings_without_assets:
+            import logging
+
+            logging.warning(
+                "%d MarketplaceMapping(s) have no hub_asset — "
+                "this may indicate a partial failure in the federated import workflow.",
+                len(mappings_without_assets),
+            )
         if expected_count is not None:
             self.assertEqual(len(assets), expected_count)
         else:
@@ -227,10 +301,24 @@ class TestDadosGovBrConnectorE2E(TestCase):
         self.assertIsNotNone(odcs_contract, "ODCS contract should be created")
         return odps_contract, odcs_contract
 
-    def _verify_external_resource_references(self, asset: Asset) -> list:
-        """Verify external resource references were created"""
+    def _verify_external_resource_references(self, asset: Asset, min_expected: int = 1) -> list:
+        """Verify external resource references were created for the asset.
+
+        Args:
+            asset: Asset to check external references for.
+            min_expected: Minimum number of external refs expected (default 1).
+
+        Returns:
+            List of ExternalResourceReference objects
+        """
         external_refs = ExternalResourceReference.objects.filter(asset=asset)
-        return list(external_refs)
+        result = list(external_refs)
+        self.assertGreaterEqual(
+            len(result),
+            min_expected,
+            f"Expected at least {min_expected} external resource references, got {len(result)}",
+        )
+        return result
 
     def test_connection_and_discovery(self):
         """Test connection and discovery of listings"""
@@ -283,24 +371,28 @@ class TestDadosGovBrConnectorE2E(TestCase):
                 name="dados.gov.br E2E Test",
             )
 
-            # Call sync_from_marketplace
+            # Call sync_from_marketplace — sync 1 listing to keep the
+            # total test time well within pytest --timeout=300.
             sync_job = self.service.sync_from_marketplace(
                 connection_id=str(connection.id),
                 tenant_id=str(self.tenant.id),
                 user_id=str(self.user.id),
                 options={
-                    "limit": 3,
+                    "limit": 1,
                     "include_resources": True,
                     "data_strategy": "METADATA_ONLY",
                 },
             )
             self.created_sync_jobs.append(sync_job)
 
-            # Wait for workflow completion
+            # Wait for workflow completion — 240 s leaves 60 s margin
+            # for the sync_from_marketplace API calls within the
+            # 300 s pytest timeout.
             workflow_instance_id = sync_job.metadata.get("workflow_instance_id")
             if workflow_instance_id:
                 workflow_instance = self._wait_for_workflow_completion(
-                    workflow_instance_id, timeout=600  # 10 minutes for real sync
+                    workflow_instance_id,
+                    timeout=240,
                 )
                 self.assertIn(
                     workflow_instance.status,
@@ -316,8 +408,8 @@ class TestDadosGovBrConnectorE2E(TestCase):
 
             # Verify contracts and external references for each asset
             for asset in assets:
-                odps_contract, odcs_contract = self._verify_contracts_created(asset)
-                external_refs = self._verify_external_resource_references(asset)
+                _odps_contract, _odcs_contract = self._verify_contracts_created(asset)
+                self._verify_external_resource_references(asset)
                 # CKAN instances may not always have external refs if no resources discovered
                 # This is OK for E2E test
 
@@ -355,46 +447,84 @@ class TestDadosGovBrConnectorE2E(TestCase):
             # Wait for workflow completion
             workflow_instance_id = sync_job.metadata.get("workflow_instance_id")
             if workflow_instance_id:
-                self._wait_for_workflow_completion(workflow_instance_id, timeout=600)
+                self._wait_for_workflow_completion(workflow_instance_id, timeout=240)
 
             # Get created asset
             assets = self._verify_asset_creation(sync_job, min_count=1)
             asset = assets[0]
 
-            # Get external resource references
+            # Get external resource references — try to find one with a
+            # downloadable URL.  Some dados.gov.br resources are API-type
+            # and have no direct file URL; skip those.
             external_refs = ExternalResourceReference.objects.filter(asset=asset)
-            if external_refs:
-                # Test downloading a specific resource
-                resource_ref = external_refs[0]
+            download_attempted = False
+            last_error = None
+            for resource_ref in external_refs:
+                if not resource_ref.url and not resource_ref.resource_id:
+                    continue
+                download_attempted = True
                 connector = MarketplaceConnectorFactory.create_connector(
                     marketplace_type=MarketplaceType.CKAN_INSTANCE, config=connection.get_config()
                 )
 
-                # Download resource
+                # Download resource to a temp destination
                 try:
+                    import tempfile
+
+                    dest_path = tempfile.mktemp(suffix=".csv")
+                    listing_id = (
+                        asset.source_metadata.get("listing_id") if asset.source_metadata else None
+                    )
                     download_result = connector.download_resource(
                         resource_id=resource_ref.resource_id,
-                        listing_id=asset.source_metadata.get("listing_id"),
-                        asset_id=str(asset.id),
+                        destination_path=dest_path,
+                        listing_id=listing_id,
                     )
-                    # If download succeeds, verify result
-                    if download_result:
-                        self.assertIsNotNone(download_result)
-                except Exception as e:
-                    # Resource download may fail for various reasons
-                    # This is acceptable for E2E test
-                    print(f"Note: Resource download failed (this may be expected): {e}")
+                    # Verify the download produced a real file with content.
+                    self.assertIsNotNone(download_result)
+                    self.assertTrue(
+                        os.path.exists(download_result),
+                        f"Downloaded file not found at {download_result}",
+                    )
+                    self.assertGreater(
+                        os.path.getsize(download_result),
+                        0,
+                        f"Downloaded file is empty: {download_result}",
+                    )
+                    last_error = None  # success — clear error
+                    break  # one successful download is enough
+                except (
+                    ConnectionError,
+                    TimeoutError,
+                    PermissionError,
+                    ValueError,
+                    HubNotFoundError,
+                ) as e:
+                    last_error = e
+                    continue  # try the next resource
                 finally:
-                    # Close connector
                     if hasattr(connector, "close"):
                         connector.close()
+
+            if last_error is not None:
+                # All resources failed — this is a real failure, not a skip.
+                self.fail(
+                    f"Resource download failed after trying "
+                    f"{len([r for r in external_refs if r.url or r.resource_id])} "
+                    f"resource(s): [{type(last_error).__name__}] {last_error}"
+                )
+            elif not download_attempted:
+                self.skipTest(
+                    "No downloadable external resource references found — "
+                    "all resources are API-type with no file URL"
+                )
 
         except Exception as e:
             handle_auth_failure(e)
             raise
 
-    def test_asset_activation_workflow(self):
-        """Test asset activation workflow"""
+    def test_federated_asset_created_with_contracts_and_refs(self):
+        """Test federated asset creation with dual contracts and external refs"""
         try:
             # Create connection
             instance_config = get_marketplace_instance_config("dados.gov.br")
@@ -423,47 +553,29 @@ class TestDadosGovBrConnectorE2E(TestCase):
             # Wait for workflow completion
             workflow_instance_id = sync_job.metadata.get("workflow_instance_id")
             if workflow_instance_id:
-                self._wait_for_workflow_completion(workflow_instance_id, timeout=600)
+                self._wait_for_workflow_completion(workflow_instance_id, timeout=240)
 
             # Get created asset
             assets = self._verify_asset_creation(sync_job, min_count=1)
             asset = assets[0]
 
-            # Verify asset is in DRAFT status (or ACTIVE if auto-activated)
-            asset.refresh_from_db()
-            self.assertIn(asset.status, [AssetStatus.DRAFT, AssetStatus.ACTIVE])
+            # Verify contracts were created with the federated asset.
+            # The federated-import workflow (Phase 250.5.A) creates
+            # ODPS + ODCS contracts during asset creation.
+            _odps_contract, _odcs_contract = self._verify_contracts_created(asset)
 
-            # Trigger asset activation workflow
-            # Note: Activation requires contracts to be validated and all checks to pass
-            from hub.apps.orchestration.registry import WorkflowRegistry
-            from hub.apps.orchestration.workflow_engine import WorkflowEngine
-            from hub.apps.orchestration.workflows.asset_creation import AssetCreationWorkflow
+            # Verify external resource references are present for
+            # CKAN-harvested assets (resources in the listing metadata).
+            self._verify_external_resource_references(asset)
 
-            engine = WorkflowEngine()
-            registry = WorkflowRegistry()
-            AssetCreationWorkflow.register_workflow(registry)
-            AssetCreationWorkflow.register_tasks(engine)
-
-            try:
-                # Try to activate asset
-                activation_result = AssetCreationWorkflow.execute(
-                    asset_id=str(asset.id),
-                    tenant_id=str(self.tenant.id),
-                    user_id=str(self.user.id),
-                    auto_activate=True,
-                    engine=engine,
-                    registry=registry,
-                )
-
-                if activation_result.get("success"):
-                    # Verify asset was activated
-                    asset.refresh_from_db()
-                    # Asset may still be DRAFT if validation fails, which is OK
-                    self.assertIn(asset.status, [AssetStatus.DRAFT, AssetStatus.ACTIVE])
-            except Exception as e:
-                # Activation may fail if contracts are not validated or checks fail
-                # This is acceptable for E2E test
-                print(f"Note: Asset activation failed (this may be expected): {e}")
+            # Asset created via federated import with METADATA_ONLY
+            # strategy lands in DRAFT; activation requires a separate
+            # explicit call through the Asset endpoint (tested elsewhere).
+            self.assertIn(
+                asset.status,
+                [AssetStatus.DRAFT, AssetStatus.ACTIVE, AssetStatus.PUBLIC],
+                f"Asset should be DRAFT, ACTIVE, or PUBLIC after federated import, got {asset.status}",
+            )
 
         except Exception as e:
             handle_auth_failure(e)
@@ -492,10 +604,12 @@ class TestDadosGovBrConnectorE2E(TestCase):
             )
             # Should handle gracefully
             self.assertIsInstance(result, SyncResult)
-            if result.status == SyncStatus.FAILED:
+            if result.status in (SyncStatus.FAILED, SyncStatus.PARTIAL):
                 self.assertGreater(len(result.errors), 0)
             elif result.status == SyncStatus.COMPLETED:
                 self.assertEqual(result.successful_items, 0)
+            else:
+                self.fail(f"Unexpected sync status for invalid listing IDs: {result.status}")
         except Exception as e:
             handle_auth_failure(e)
             raise
@@ -530,7 +644,7 @@ class TestDadosGovBrConnectorE2E(TestCase):
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.integration
-@pytest.mark.snowflake_e2e
+@pytest.mark.requires_snowflake
 class TestSnowflakeConnectorE2E(TestCase):
     """
     E2E tests for Snowflake connector.
@@ -543,20 +657,35 @@ class TestSnowflakeConnectorE2E(TestCase):
     @classmethod
     def setUpClass(cls):
         """Set up test class with real credentials"""
-        super().setUpClass()
+        # Check skip conditions BEFORE super().setUpClass() so that if we
+        # raise SkipTest, no class-level atomics are opened and the PG
+        # connection is not left in a stale transaction for the next class.
         try:
             cls.credentials = get_snowflake_credentials()
         except Exception:
-            # Skip entire test class if credentials not available
-            raise
+            raise  # get_snowflake_credentials() raises SkipTest if unset
+
+        super().setUpClass()
 
     def setUp(self):
         """Set up test fixtures"""
+        # Reset circuit breakers so a single connection failure in a
+        # prior test class doesn't cascade across the entire run.
+        # Django's manage.py test doesn't load pytest autouse fixtures.
+        reset_circuit_breaker_by_name("snowflake-connector")
+        reset_circuit_breaker_by_name("aws-data-exchange-connector")
+        reset_circuit_breaker_by_name("dados-gov-br-connector")
+
+        _unique = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant E2E", slug="test-tenant-e2e", status="ACTIVE", kyc_status="VERIFIED"
+            name=f"Test Tenant E2E {_unique}",
+            slug=f"test-tenant-e2e-{_unique}",
+            status="ACTIVE",
+            kyc_status="VERIFIED",
+            federated_import_enabled=True,  # D250.3: opt-in required for federated asset import
         )
         self.user = User.objects.create_user(
-            email="test-e2e@example.com",
+            email=f"test-e2e-{_unique}@example.com",
             password="testpass",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -572,10 +701,8 @@ class TestSnowflakeConnectorE2E(TestCase):
         """Clean up test data"""
         # Cleanup sync jobs
         for sync_job in self.created_sync_jobs:
-            try:
+            with contextlib.suppress(Exception):
                 sync_job.delete()
-            except Exception:
-                pass
 
     def _create_connection(
         self, marketplace_type: MarketplaceType, config: dict, name: str
@@ -598,7 +725,7 @@ class TestSnowflakeConnectorE2E(TestCase):
             workflow_instance = WorkflowInstance.objects.get(id=workflow_instance_id)
             if workflow_instance.status in [WorkflowStatus.COMPLETED, WorkflowStatus.FAILED]:
                 return workflow_instance
-            time.sleep(1)
+            time.sleep(1)  # noqa: sleep-needed — polling loop
         raise TimeoutError(
             f"Workflow {workflow_instance_id} did not complete within {timeout} seconds"
         )
@@ -618,7 +745,18 @@ class TestSnowflakeConnectorE2E(TestCase):
             connection=sync_job.connection,
             created_at__gte=sync_job.created_at,
         )
+        # Separate mappings that have associated assets from those
+        # that don't, so partial failures are visible in the output.
         assets = [m.hub_asset for m in mappings if m.hub_asset_id]
+        mappings_without_assets = [m for m in mappings if not m.hub_asset_id]
+        if mappings_without_assets:
+            import logging
+
+            logging.warning(
+                "%d MarketplaceMapping(s) have no hub_asset — "
+                "this may indicate a partial failure in the federated import workflow.",
+                len(mappings_without_assets),
+            )
         if expected_count is not None:
             self.assertEqual(len(assets), expected_count)
         else:
@@ -637,13 +775,28 @@ class TestSnowflakeConnectorE2E(TestCase):
         self.assertIsNotNone(odcs_contract, "ODCS contract should be created")
         return odps_contract, odcs_contract
 
-    def _verify_external_resource_references(self, asset: Asset) -> list:
-        """Verify external resource references were created"""
+    def _verify_external_resource_references(self, asset: Asset, min_expected: int = 1) -> list:
+        """Verify external resource references were created for the asset.
+
+        Args:
+            asset: Asset to check external references for.
+            min_expected: Minimum number of external refs expected (default 1).
+
+        Returns:
+            List of ExternalResourceReference objects
+        """
         external_refs = ExternalResourceReference.objects.filter(asset=asset)
-        return list(external_refs)
+        result = list(external_refs)
+        self.assertGreaterEqual(
+            len(result),
+            min_expected,
+            f"Expected at least {min_expected} external resource references, got {len(result)}",
+        )
+        return result
 
     def test_connection_and_discovery(self):
         """Test connection and discovery of listings"""
+        connector = None
         try:
             # Create connector
             connector = SnowflakeConnector(
@@ -683,18 +836,43 @@ class TestSnowflakeConnectorE2E(TestCase):
             assets_before = Asset.objects.filter(tenant=self.tenant).count()
             self.assertEqual(assets_before, 0, "Discovery should not create assets")
 
-            # Close connector
-            connector.close()
-
         except Exception as e:
             # Handle connection errors gracefully
-            if "authentication" in str(e).lower() or "connection" in str(e).lower():
-                pytest.skip(f"Snowflake connection failed: {e}")
+            if "authentication" in str(e).lower() or "connection error" in str(e).lower():
+                raise unittest.SkipTest(f"Snowflake connection failed: {e}")
             raise
+        finally:
+            if connector is not None:
+                connector.close()
+
+    def _ensure_snowflake_listings_available(self):
+        """Skip the test when the Snowflake account has no marketplace listings."""
+        from hub.apps.integrations.connectors.snowflake_connector import (
+            SnowflakeConnector,
+        )
+
+        connector = SnowflakeConnector(
+            account=self.credentials["account"],
+            user=self.credentials["user"],
+            token=self.credentials["token"],
+            warehouse=self.credentials.get("warehouse"),
+            database=self.credentials.get("database"),
+        )
+        try:
+            listings = connector.list_listings(limit=1)
+        finally:
+            connector.close()
+        if not listings:
+            raise unittest.SkipTest(
+                "No Snowflake Data Marketplace listings available — "
+                "subscribe to a listing on the Snowflake Marketplace"
+            )
 
     def test_asset_creation_via_workflow(self):
         """Test asset creation via complete workflow"""
         try:
+            self._ensure_snowflake_listings_available()
+
             # Create connection
             connection = self._create_connection(
                 marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE,
@@ -709,24 +887,28 @@ class TestSnowflakeConnectorE2E(TestCase):
                 name="Snowflake E2E Test",
             )
 
-            # Call sync_from_marketplace
+            # Call sync_from_marketplace — sync 1 listing to keep total
+            # test time well within pytest --timeout=300.
             sync_job = self.service.sync_from_marketplace(
                 connection_id=str(connection.id),
                 tenant_id=str(self.tenant.id),
                 user_id=str(self.user.id),
                 options={
-                    "limit": 3,
+                    "limit": 1,
                     "include_resources": True,
                     "data_strategy": "METADATA_ONLY",
                 },
             )
             self.created_sync_jobs.append(sync_job)
 
-            # Wait for workflow completion
+            # Wait for workflow completion — 240 s leaves 60 s margin
+            # for the sync_from_marketplace API calls within the
+            # 300 s pytest timeout.
             workflow_instance_id = sync_job.metadata.get("workflow_instance_id")
             if workflow_instance_id:
                 workflow_instance = self._wait_for_workflow_completion(
-                    workflow_instance_id, timeout=600  # 10 minutes for real sync
+                    workflow_instance_id,
+                    timeout=240,
                 )
                 self.assertIn(
                     workflow_instance.status,
@@ -742,20 +924,22 @@ class TestSnowflakeConnectorE2E(TestCase):
 
             # Verify contracts and external references for each asset
             for asset in assets:
-                odps_contract, odcs_contract = self._verify_contracts_created(asset)
-                external_refs = self._verify_external_resource_references(asset)
+                _odps_contract, _odcs_contract = self._verify_contracts_created(asset)
+                self._verify_external_resource_references(asset)
                 # Snowflake may not always have external refs if no resources discovered
                 # This is OK for E2E test
 
         except Exception as e:
             # Handle connection errors gracefully
-            if "authentication" in str(e).lower() or "connection" in str(e).lower():
-                pytest.skip(f"Snowflake connection failed: {e}")
+            if "authentication" in str(e).lower() or "connection error" in str(e).lower():
+                raise unittest.SkipTest(f"Snowflake connection failed: {e}")
             raise
 
     def test_selective_resource_download(self):
         """Test selective resource download"""
         try:
+            self._ensure_snowflake_listings_available()
+
             # Create connection
             connection = self._create_connection(
                 marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE,
@@ -786,51 +970,99 @@ class TestSnowflakeConnectorE2E(TestCase):
             # Wait for workflow completion
             workflow_instance_id = sync_job.metadata.get("workflow_instance_id")
             if workflow_instance_id:
-                self._wait_for_workflow_completion(workflow_instance_id, timeout=600)
+                self._wait_for_workflow_completion(workflow_instance_id, timeout=240)
 
             # Get created asset
             assets = self._verify_asset_creation(sync_job, min_count=1)
             asset = assets[0]
 
-            # Get external resource references
+            # Get external resource references — iterate to find one
+            # that can actually be downloaded.  When the account has no
+            # active marketplace listings, ``list_listings()`` falls back
+            # to ``SHOW DATABASES`` (imported databases).  The
+            # ``download_resource()`` method now checks whether the
+            # database already exists and skips the listing-request step
+            # when it does, going straight to schema extraction and table
+            # download.
             external_refs = ExternalResourceReference.objects.filter(asset=asset)
-            if external_refs:
-                # Test downloading a specific resource
-                resource_ref = external_refs[0]
+            download_attempted = False
+            last_error = None
+            for resource_ref in external_refs:
+                if not resource_ref.resource_id:
+                    continue
+                download_attempted = True
                 connector = MarketplaceConnectorFactory.create_connector(
                     marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE,
                     config=connection.get_config(),
                 )
 
-                # Download resource (may require database creation, schema extraction)
-                # Note: This may fail if listing is not available or permissions insufficient
+                # Download resource (may require database creation,
+                # schema extraction).  ``download_resource()`` now checks
+                # whether the database already exists (SHOW DATABASES)
+                # and skips the listing-request step when it does.
                 try:
+                    import tempfile
+
+                    dest_path = tempfile.mktemp(suffix=".data")
+                    listing_id = (
+                        asset.source_metadata.get("listing_id")
+                        if asset.source_metadata
+                        else None
+                    )
                     download_result = connector.download_resource(
                         resource_id=resource_ref.resource_id,
-                        listing_id=asset.source_metadata.get("listing_id"),
-                        asset_id=str(asset.id),
+                        destination_path=dest_path,
+                        listing_id=listing_id,
                     )
-                    # If download succeeds, verify result
-                    if download_result:
-                        self.assertIsNotNone(download_result)
-                except Exception as e:
-                    # Resource download may fail for various reasons
-                    # This is acceptable for E2E test
-                    print(f"Note: Resource download failed (this may be expected): {e}")
+                    self.assertIsNotNone(download_result)
+                    self.assertTrue(
+                        os.path.exists(download_result),
+                        f"Downloaded file not found at {download_result}",
+                    )
+                    self.assertGreater(
+                        os.path.getsize(download_result),
+                        0,
+                        f"Downloaded file is empty: {download_result}",
+                    )
+                    last_error = None  # success
+                    break
+                except (
+                    ConnectionError,
+                    TimeoutError,
+                    PermissionError,
+                    ValueError,
+                    HubNotFoundError,
+                ) as e:
+                    last_error = e
+                    continue
                 finally:
-                    # Close connector
                     if hasattr(connector, "close"):
                         connector.close()
 
+            if last_error is not None:
+                # All resources failed — this is a real failure, not a skip.
+                self.fail(
+                    f"Resource download failed after trying "
+                    f"{len([r for r in external_refs if r.resource_id])} "
+                    f"resource(s): [{type(last_error).__name__}] {last_error}"
+                )
+            elif not download_attempted:
+                self.skipTest(
+                    "No external resource references with valid IDs found — "
+                    "the listing may not have been fully provisioned"
+                )
+
         except Exception as e:
             # Handle connection errors gracefully
-            if "authentication" in str(e).lower() or "connection" in str(e).lower():
-                pytest.skip(f"Snowflake connection failed: {e}")
+            if "authentication" in str(e).lower() or "connection error" in str(e).lower():
+                raise unittest.SkipTest(f"Snowflake connection failed: {e}")
             raise
 
-    def test_asset_activation_workflow(self):
-        """Test asset activation workflow"""
+    def test_federated_asset_created_with_contracts_and_refs(self):
+        """Test federated asset creation with dual contracts and external refs"""
         try:
+            self._ensure_snowflake_listings_available()
+
             # Create connection
             connection = self._create_connection(
                 marketplace_type=MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE,
@@ -861,52 +1093,34 @@ class TestSnowflakeConnectorE2E(TestCase):
             # Wait for workflow completion
             workflow_instance_id = sync_job.metadata.get("workflow_instance_id")
             if workflow_instance_id:
-                self._wait_for_workflow_completion(workflow_instance_id, timeout=600)
+                self._wait_for_workflow_completion(workflow_instance_id, timeout=240)
 
             # Get created asset
             assets = self._verify_asset_creation(sync_job, min_count=1)
             asset = assets[0]
 
-            # Verify asset is in DRAFT status (or ACTIVE if auto-activated)
-            asset.refresh_from_db()
-            self.assertIn(asset.status, [AssetStatus.DRAFT, AssetStatus.ACTIVE])
+            # Verify contracts were created with the federated asset.
+            # The federated-import workflow (Phase 250.5.A) creates
+            # ODPS + ODCS contracts during asset creation.
+            _odps_contract, _odcs_contract = self._verify_contracts_created(asset)
 
-            # Trigger asset activation workflow
-            # Note: Activation requires contracts to be validated and all checks to pass
-            from hub.apps.orchestration.registry import WorkflowRegistry
-            from hub.apps.orchestration.workflow_engine import WorkflowEngine
-            from hub.apps.orchestration.workflows.asset_creation import AssetCreationWorkflow
+            # Verify external resource references are present for
+            # Snowflake-harvested assets (tables/schemas in listing metadata).
+            self._verify_external_resource_references(asset)
 
-            engine = WorkflowEngine()
-            registry = WorkflowRegistry()
-            AssetCreationWorkflow.register_workflow(registry)
-            AssetCreationWorkflow.register_tasks(engine)
-
-            try:
-                # Try to activate asset
-                activation_result = AssetCreationWorkflow.execute(
-                    asset_id=str(asset.id),
-                    tenant_id=str(self.tenant.id),
-                    user_id=str(self.user.id),
-                    auto_activate=True,
-                    engine=engine,
-                    registry=registry,
-                )
-
-                if activation_result.get("success"):
-                    # Verify asset was activated
-                    asset.refresh_from_db()
-                    # Asset may still be DRAFT if validation fails, which is OK
-                    self.assertIn(asset.status, [AssetStatus.DRAFT, AssetStatus.ACTIVE])
-            except Exception as e:
-                # Activation may fail if contracts are not validated or checks fail
-                # This is acceptable for E2E test
-                print(f"Note: Asset activation failed (this may be expected): {e}")
+            # Asset created via federated import with METADATA_ONLY
+            # strategy lands in DRAFT; activation requires a separate
+            # explicit call through the Asset endpoint (tested elsewhere).
+            self.assertIn(
+                asset.status,
+                [AssetStatus.DRAFT, AssetStatus.ACTIVE, AssetStatus.PUBLIC],
+                f"Asset should be DRAFT, ACTIVE, or PUBLIC after federated import, got {asset.status}",
+            )
 
         except Exception as e:
             # Handle connection errors gracefully
-            if "authentication" in str(e).lower() or "connection" in str(e).lower():
-                pytest.skip(f"Snowflake connection failed: {e}")
+            if "authentication" in str(e).lower() or "connection error" in str(e).lower():
+                raise unittest.SkipTest(f"Snowflake connection failed: {e}")
             raise
 
     def test_snowflake_e2e_with_invalid_listing_ids(self):
@@ -920,7 +1134,7 @@ class TestSnowflakeConnectorE2E(TestCase):
 
         try:
             connector = SnowflakeConnector(**credentials)
-            connector.authenticate(credentials)
+            self.assertTrue(connector.authenticate(credentials), "Snowflake authentication failed")
 
             # Try sync with invalid listing IDs
             result = connector.sync_pull(
@@ -928,14 +1142,16 @@ class TestSnowflakeConnectorE2E(TestCase):
             )
             # Should handle gracefully
             self.assertIsInstance(result, SyncResult)
-            if result.status == SyncStatus.FAILED:
+            if result.status in (SyncStatus.FAILED, SyncStatus.PARTIAL):
                 self.assertGreater(len(result.errors), 0)
             elif result.status == SyncStatus.COMPLETED:
                 self.assertEqual(result.successful_items, 0)
+            else:
+                self.fail(f"Unexpected sync status for invalid listing IDs: {result.status}")
         except Exception as e:
             # Handle connection errors gracefully
-            if "authentication" in str(e).lower() or "connection" in str(e).lower():
-                pytest.skip(f"Snowflake connection failed: {e}")
+            if "authentication" in str(e).lower() or "connection error" in str(e).lower():
+                raise unittest.SkipTest(f"Snowflake connection failed: {e}")
             raise
 
     def test_snowflake_e2e_with_empty_listing_ids(self):
@@ -949,7 +1165,7 @@ class TestSnowflakeConnectorE2E(TestCase):
 
         try:
             connector = SnowflakeConnector(**credentials)
-            connector.authenticate(credentials)
+            self.assertTrue(connector.authenticate(credentials), "Snowflake authentication failed")
 
             # Try sync with empty listing IDs
             result = connector.sync_pull(listing_ids=[])
@@ -959,6 +1175,6 @@ class TestSnowflakeConnectorE2E(TestCase):
             self.assertEqual(result.successful_items, 0)
         except Exception as e:
             # Handle connection errors gracefully
-            if "authentication" in str(e).lower() or "connection" in str(e).lower():
-                pytest.skip(f"Snowflake connection failed: {e}")
+            if "authentication" in str(e).lower() or "connection error" in str(e).lower():
+                raise unittest.SkipTest(f"Snowflake connection failed: {e}")
             raise

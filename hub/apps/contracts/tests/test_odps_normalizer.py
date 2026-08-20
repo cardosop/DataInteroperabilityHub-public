@@ -16,10 +16,10 @@ from django.test import SimpleTestCase, TestCase
 
 from hub.apps.contracts.models import NormalizationStatus, OriginalSpecType
 
-# Import from normalization package (which re-exports from normalization.py)
-from hub.apps.contracts.normalization import NormalizationResult, SpecNormalizer
+# Import from normalization package (which re-exports from normalization_engine.py)
+from hub.apps.contracts.normalization import SpecNormalizer
 from hub.apps.contracts.normalization.odps_normalizer import ODPSNormalizer
-from hub.apps.contracts.odps_errors import ODPSNormalizationError
+from hub.apps.contracts.tests.normalizer_edge_case_mixin import ODPSEdgeCaseMixin
 
 
 class ODPSNormalizerSupportsTest(TestCase):
@@ -96,14 +96,13 @@ class ODPSNormalizerNormalizeTest(TestCase):
         self.assertEqual(result.spec_version, "4.1")
 
     def test_normalize_auto_detects_version(self):
-        """Test that normalize() auto-detects version if not provided using real detect_odps_version"""
+        """Test that normalize() auto-detects version from schema URL when version field is absent."""
         contract_data = {
             "schema": "https://opendataproducts.org/schema/v4.1",
-            "version": "4.1",
-            "product": {"details": {"en": {"productID": "test"}}},
+            "product": {"details": {"en": {"productID": "test", "name": "Test Product"}}},
         }
 
-        # Use real detect_odps_version implementation
+        # Version is auto-detected from the schema URL, not from an explicit field
         result = self.normalizer.normalize(contract_data)
         self.assertEqual(result.spec_version, "4.1")
 
@@ -118,11 +117,12 @@ class ODPSNormalizerNormalizeTest(TestCase):
         # Use real detect_odps_version implementation - it will return "unknown" or None
         # The normalizer should handle this gracefully
         result = self.normalizer.normalize(contract_data)
-        # detect_odps_version returns "unknown" (not None) when version cannot be detected
-        # The normalizer uses "unknown" or "4.1" as fallback
-        # Accept either "unknown" or "4.1" depending on implementation
-        self.assertIn(result.spec_version, ["4.1", "unknown"])
-        # May have warnings about version detection
+        # Version detection failure must return "unknown" — NOT fallback to "4.1"
+        self.assertEqual(
+            result.spec_version,
+            "unknown",
+            "Version detection failure must return 'unknown', not fallback '4.1'",
+        )
         self.assertIsNotNone(result.spec_version)
 
     def test_normalize_initializes_hub_contract(self):
@@ -325,13 +325,14 @@ class ODPSNormalizerGracefulDegradationTest(TestCase):
 
     def test_normalize_handles_invalid_optional_field_types_gracefully(self):
         """Test that normalize() handles invalid optional field types gracefully"""
-        # Contract with invalid type for optional field (if such exists)
-        # Note: This tests behavior - if optional fields have invalid types, they should be handled gracefully
+        # Contract with genuinely invalid type for optional field: SLA should be a dict
         contract_data = {
             "schema": "https://opendataproducts.org/schema/v4.1",
             "version": "4.1",
             "product": {
-                "details": {"en": {"name": "Test Product"}},
+                "details": {"en": {"name": "Test Product", "productID": "test-1"}},
+                "dataSchema": {"fields": [{"name": "id", "type": "string"}]},
+                "SLA": "invalid",  # Invalid type: should be a dict, not a string
             },
         }
 
@@ -343,6 +344,10 @@ class ODPSNormalizerGracefulDegradationTest(TestCase):
             result.status,
             [NormalizationStatus.NORMALIZED_OK, NormalizationStatus.NORMALIZED_WITH_WARNINGS],
         )
+        # Verify a warning was generated about the invalid SLA type
+        sla_warnings = [w for w in result.warnings if "SLA" in w and "invalid type" in w]
+        self.assertGreater(len(sla_warnings), 0,
+            "Should warn about invalid SLA type")
 
     def test_normalize_with_valid_optional_fields_succeeds(self):
         """Test that normalize() succeeds when optional fields are provided correctly"""
@@ -445,25 +450,23 @@ class ODPSNormalizerStatusDeterminationTest(TestCase):
 
     def test_normalize_status_with_warnings(self):
         """Test that normalize() returns NORMALIZED_WITH_WARNINGS when warnings occur"""
-        # Valid contract but with optional fields that might generate warnings
+        # Contract with an invalid type for an optional field that generates a warning
         contract_data = {
             "schema": "https://opendataproducts.org/schema/v4.1",
             "version": "4.1",
             "product": {
-                "details": {"en": {"name": "Test Product"}},
-                # Include optional fields that might generate warnings if incomplete
+                "details": {"en": {"name": "Test Product", "productID": "test-1"}},
+                "dataSchema": {"fields": [{"name": "id", "type": "string"}]},
+                "SLA": "invalid",  # Invalid type: should be a dict, produces a warning
             },
         }
 
         result = self.normalizer.normalize(contract_data)
 
-        # Should succeed, may have warnings
         self.assertIsNotNone(result.hub_contract)
-        # Status should be OK or WITH_WARNINGS
-        self.assertIn(
-            result.status,
-            [NormalizationStatus.NORMALIZED_OK, NormalizationStatus.NORMALIZED_WITH_WARNINGS],
-        )
+        self.assertEqual(result.status, NormalizationStatus.NORMALIZED_WITH_WARNINGS)
+        self.assertGreater(len(result.warnings), 0,
+            "Should have warnings when optional fields have invalid types")
 
     def test_normalize_status_ok(self):
         """Test that normalize() returns NORMALIZED_OK for successful normalization"""
@@ -1312,9 +1315,11 @@ class ODPSNormalizerLifecycleMappingTest(TestCase):
         self.assertIsNotNone(result.hub_contract)
         self.assertIn("lifecycle", result.hub_contract)
         self.assertIn("x_odps", result.hub_contract["lifecycle"])
-        if "status" in result.hub_contract["lifecycle"]["x_odps"]:
-            # If status was set despite invalid type, that's also acceptable behavior
-            pass
+        self.assertNotIn(
+            "status",
+            result.hub_contract["lifecycle"]["x_odps"],
+            "Invalid status type must NOT set status on the output",
+        )
         self.assertTrue(len(result.warnings) > 0)
         warning_msg = " ".join(result.warnings)
         self.assertIn("status", warning_msg)
@@ -1342,9 +1347,11 @@ class ODPSNormalizerLifecycleMappingTest(TestCase):
         self.assertIsNotNone(result.hub_contract)
         self.assertIn("lifecycle", result.hub_contract)
         self.assertIn("x_odps", result.hub_contract["lifecycle"])
-        if "visibility" in result.hub_contract["lifecycle"]["x_odps"]:
-            # If visibility was set despite invalid type, that's also acceptable behavior
-            pass
+        self.assertNotIn(
+            "visibility",
+            result.hub_contract["lifecycle"]["x_odps"],
+            "Invalid visibility type must NOT set visibility on the output",
+        )
         self.assertTrue(len(result.warnings) > 0)
         warning_msg = " ".join(result.warnings)
         self.assertIn("visibility", warning_msg)
@@ -1366,9 +1373,11 @@ class ODPSNormalizerLifecycleMappingTest(TestCase):
         # Should not process SLA, but should log warning
         self.assertIsNotNone(result.hub_contract)
         self.assertIn("lifecycle", result.hub_contract)
-        if "slas" in result.hub_contract["lifecycle"]:
-            # If slas was set despite invalid type, that's also acceptable behavior
-            pass
+        self.assertNotIn(
+            "slas",
+            result.hub_contract["lifecycle"],
+            "Invalid SLA type must NOT set slas on the output",
+        )
         self.assertTrue(len(result.warnings) > 0)
         warning_msg = " ".join(result.warnings)
         self.assertIn("SLA", warning_msg)
@@ -1394,9 +1403,11 @@ class ODPSNormalizerLifecycleMappingTest(TestCase):
         # Should not create dimensions, but should log warning
         self.assertIsNotNone(result.hub_contract)
         self.assertIn("lifecycle", result.hub_contract)
-        if "slas" in result.hub_contract["lifecycle"]:
-            # If slas was set despite invalid type, that's also acceptable behavior
-            pass
+        self.assertNotIn(
+            "slas",
+            result.hub_contract["lifecycle"],
+            "Invalid SLA type must NOT set slas on the output",
+        )
         self.assertTrue(len(result.warnings) > 0)
         warning_msg = " ".join(result.warnings)
         self.assertIn("availability", warning_msg)
@@ -1843,10 +1854,9 @@ class ODPSNormalizerInfoMappingTest(TestCase):
         # Verify that normalization succeeded and used English (preferred language)
         self.assertIsNotNone(result.hub_contract)
         self.assertIn("info", result.hub_contract)
-        # The info.name should be from English details (preferred language)
-        if "name" in result.hub_contract["info"]:
-            # Verify English was used (could be "English" or the actual name)
-            self.assertIsNotNone(result.hub_contract["info"]["name"])
+        self.assertIn("name", result.hub_contract["info"])
+        # Should use the English name (preferred language), not French or German
+        self.assertEqual(result.hub_contract["info"]["name"], "English")
 
     def test_get_preferred_language(self):
         """Test preferred language selection through public API - normalize() uses _get_preferred_language internally"""
@@ -2198,7 +2208,8 @@ class ODPSNormalizerContractExtractionTest(SimpleTestCase):
         )
         # When only contractURL is present (no inline spec), schema extraction may add one warning
         self.assertLessEqual(
-            len(result.warnings), 1,
+            len(result.warnings),
+            1,
             "At most one warning (e.g. failed to extract schema when no inline spec)",
         )
 
@@ -2288,7 +2299,8 @@ class ODPSNormalizerContractExtractionTest(SimpleTestCase):
         self.assertNotIn("contract", x_odps)
         # When contract section is missing, schema extraction may add one warning
         self.assertLessEqual(
-            len(result.warnings), 1,
+            len(result.warnings),
+            1,
             "At most one warning (e.g. failed to extract schema when no contract)",
         )
 
@@ -2310,9 +2322,11 @@ class ODPSNormalizerContractExtractionTest(SimpleTestCase):
         self.assertIsNotNone(result.hub_contract)
         extensions = result.hub_contract.get("extensions", {})
         x_odps = extensions.get("x_odps", {})
-        if "contract_url" in x_odps:
-            # If contract_url was set despite invalid type, that's also acceptable behavior
-            pass
+        self.assertNotIn(
+            "contract_url",
+            x_odps,
+            "Invalid contract_url type must NOT set contract_url on the output",
+        )
         self.assertTrue(len(result.warnings) > 0)
         warning_msg = " ".join(result.warnings)
         self.assertIn("contractURL", warning_msg)
@@ -2336,9 +2350,7 @@ class ODPSNormalizerContractExtractionTest(SimpleTestCase):
         self.assertIsNotNone(result.hub_contract)
         extensions = result.hub_contract.get("extensions", {})
         x_odps = extensions.get("x_odps", {})
-        if "contract" in x_odps:
-            # If contract was set despite invalid type, that's also acceptable behavior
-            pass
+        self.assertNotIn("contract", x_odps, "Invalid type must NOT set contract on the output")
         self.assertTrue(len(result.warnings) > 0)
         warning_msg = " ".join(result.warnings)
         self.assertIn("$ref", warning_msg)
@@ -2362,9 +2374,7 @@ class ODPSNormalizerContractExtractionTest(SimpleTestCase):
         self.assertIsNotNone(result.hub_contract)
         extensions = result.hub_contract.get("extensions", {})
         x_odps = extensions.get("x_odps", {})
-        if "contract" in x_odps:
-            # If contract was set despite invalid type, that's also acceptable behavior
-            pass
+        self.assertNotIn("contract", x_odps, "Invalid type must NOT set contract on the output")
         self.assertTrue(len(result.warnings) > 0)
         warning_msg = " ".join(result.warnings)
         self.assertIn("spec", warning_msg)
@@ -2857,121 +2867,17 @@ class ODPSNormalizerMarketplaceTest(TestCase):
             f"Expected NORMALIZED_WITH_WARNINGS but got {result.status}. Errors: {result.errors}, Warnings: {result.warnings}",
         )
 
-    def test_normalization_handles_unicode_characters(self):
-        """Test that normalization handles unicode characters correctly."""
-        contract_data = {
-            "schema": "https://opendataproducts.org/schema/v4.1",
-            "version": "4.1",
-            "product": {
-                "details": {
-                    "en": {
-                        "productID": "test-unicode",
-                        "name": "测试产品",
-                        "description": "测试描述",
-                    }
-                },
-                "dataSchema": {"fields": [{"name": "字段名称", "type": "string"}]},
-            },
-        }
 
-        result = self.normalizer.normalize(contract_data)
+class ODPSNormalizerEdgeCaseTest(ODPSEdgeCaseMixin, TestCase):
+    """Standard edge-case tests for ODPS normalizer (via shared mixin).
 
-        # Should handle unicode characters
-        self.assertIsNotNone(result.hub_contract)
-        if result.hub_contract and "info" in result.hub_contract:
-            self.assertIsNotNone(result.hub_contract["info"])
+    These tests validate normalization behavior for unicode, special characters,
+    large documents, None values, and nested structures — verifying general
+    normalization robustness independent of marketplace-specific mapping.
+    """
 
-    def test_normalization_handles_special_characters(self):
-        """Test that normalization handles special characters correctly."""
-        contract_data = {
-            "schema": "https://opendataproducts.org/schema/v4.1",
-            "version": "4.1",
-            "product": {
-                "details": {
-                    "en": {
-                        "productID": "test-special",
-                        "name": "Test & Co. (Special)",
-                        "description": "Test <description> & more",
-                    }
-                },
-                "dataSchema": {"fields": [{"name": "field-name", "type": "string"}]},
-            },
-        }
+    normalizer_class = ODPSNormalizer
+    spec_version = "4.1"
 
-        result = self.normalizer.normalize(contract_data)
-
-        # Should handle special characters
-        self.assertIsNotNone(result.hub_contract)
-        if result.hub_contract and "info" in result.hub_contract:
-            self.assertIsNotNone(result.hub_contract["info"])
-
-    def test_normalization_handles_very_large_documents(self):
-        """Test that normalization handles very large documents correctly."""
-        large_description = "A" * 100000  # 100KB string
-        contract_data = {
-            "schema": "https://opendataproducts.org/schema/v4.1",
-            "version": "4.1",
-            "product": {
-                "details": {
-                    "en": {
-                        "productID": "test-large",
-                        "name": "Test Product",
-                        "description": large_description,
-                    }
-                },
-                "dataSchema": {"fields": [{"name": "id", "type": "string"}]},
-            },
-        }
-
-        result = self.normalizer.normalize(contract_data)
-
-        # Should handle very large documents
-        self.assertIsNotNone(result.hub_contract)
-
-    def test_normalization_handles_none_values(self):
-        """Test that normalization handles None values correctly."""
-        contract_data = {
-            "schema": "https://opendataproducts.org/schema/v4.1",
-            "version": "4.1",
-            "product": {
-                "details": {
-                    "en": {
-                        "productID": "test-none",
-                        "name": "Test Product",
-                        "description": None,  # None value
-                    }
-                },
-                "dataSchema": {"fields": [{"name": "id", "type": "string"}]},
-            },
-        }
-
-        result = self.normalizer.normalize(contract_data)
-
-        # Should handle None values gracefully
-        self.assertIsNotNone(result.hub_contract)
-
-    def test_normalization_handles_nested_structures(self):
-        """Test that normalization handles nested structures correctly."""
-        contract_data = {
-            "schema": "https://opendataproducts.org/schema/v4.1",
-            "version": "4.1",
-            "product": {
-                "details": {"en": {"productID": "test-nested", "name": "Test Product"}},
-                "dataSchema": {
-                    "fields": [
-                        {
-                            "name": "id",
-                            "type": "string",
-                            "nested": {"level1": {"level2": {"level3": {"value": "deep"}}}},
-                        }
-                    ]
-                },
-            },
-        }
-
-        result = self.normalizer.normalize(contract_data)
-
-        # Should handle nested structures
-        self.assertIsNotNone(result.hub_contract)
-        if result.hub_contract and "schema" in result.hub_contract:
-            self.assertIsNotNone(result.hub_contract["schema"])
+    def setUp(self):
+        self.normalizer = self.normalizer_class()

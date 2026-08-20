@@ -5,18 +5,17 @@ Orchestrates the scheduled ingestion process with proper error handling,
 retry logic, parallel file processing, and compensation.
 """
 
+import contextlib
 import hashlib
 import os
 import sys
 import tempfile
-from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import structlog
 from django.core.files.base import ContentFile
 from django.db import transaction
-from django.utils import timezone
 
 from hub.apps.assets.models import Asset, AssetStatus
 from hub.apps.audit.utils import create_audit_event
@@ -27,15 +26,15 @@ from hub.apps.notifications.models import EmailType
 from hub.apps.notifications.tasks import send_email_async
 from hub.apps.orchestration.models import WorkflowInstance, WorkflowStatus
 from hub.apps.orchestration.registry import WorkflowRegistry
-from hub.apps.orchestration.workflow_engine import WorkflowEngine
+from hub.apps.orchestration.workflow_engine import (
+    WorkflowEngine,
+    WorkflowStepValueError,
+)
 from hub.apps.scheduled_ingestion.business_rules import ScheduledIngestionBusinessRules
 from hub.apps.scheduled_ingestion.dead_letter_queue import DeadLetterQueueManager
 from hub.apps.scheduled_ingestion.incremental_state import IncrementalStateManager
 from hub.apps.scheduled_ingestion.models import (
-    DeadLetterQueueItem,
     ScheduledIngestion,
-    ScheduledIngestionRun,
-    ScheduledIngestionRunStatus,
 )
 from hub.apps.search.indexing import SearchIndexer
 
@@ -275,8 +274,8 @@ class ScheduledIngestionWorkflow:
 
     @staticmethod
     def _validate_ingestion_config_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """
         Validate ingestion configuration.
 
@@ -298,7 +297,7 @@ class ScheduledIngestionWorkflow:
             raise ValueError(f"Scheduled ingestion {scheduled_ingestion_id} not found")
 
         # Validate source configuration
-        source_config = scheduled_ingestion.source_config
+        source_config = scheduled_ingestion.get_source_config()
         if not source_config:
             raise ValueError("source_config is required")
 
@@ -313,7 +312,7 @@ class ScheduledIngestionWorkflow:
         try:
             re.compile(file_pattern)
         except re.error as e:
-            raise ValueError(f"Invalid file pattern regex: {str(e)}")
+            raise ValueError(f"Invalid file pattern regex: {e!s}")
 
         # Validate ingestion configuration using ScheduledIngestionBusinessRules
         ingestion_rules = ScheduledIngestionBusinessRules(
@@ -369,8 +368,8 @@ class ScheduledIngestionWorkflow:
 
     @staticmethod
     def _connect_to_source_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """
         Connect to source and validate connection.
 
@@ -396,18 +395,20 @@ class ScheduledIngestionWorkflow:
             if isinstance(test_result, bool):
                 # test_connection returned bool (True/False)
                 if not test_result:
-                    raise ConnectionError("Connection test failed: Unable to connect to source")
+                    raise WorkflowStepValueError(
+                        "Connection test failed: Unable to connect to source"
+                    )
                 connection_details = {}
             elif isinstance(test_result, dict):
                 # test_connection returned dict (legacy or extended format)
                 if not test_result.get("success", False):
-                    raise ConnectionError(
+                    raise WorkflowStepValueError(
                         f"Connection test failed: {test_result.get('error', 'Unknown error')}"
                     )
                 connection_details = test_result.get("details", {})
             else:
                 # Unexpected return type
-                raise ConnectionError(
+                raise WorkflowStepValueError(
                     f"Unexpected test_connection return type: {type(test_result)}"
                 )
 
@@ -423,19 +424,19 @@ class ScheduledIngestionWorkflow:
                 "connection_details": connection_details,
             }
         except Exception as e:
-            logger.error(
+            logger.warning(
                 "Failed to connect to source",
                 workflow_instance_id=str(instance.id),
                 source_type=source_type,
                 error=str(e),
                 exc_info=True,
             )
-            raise ConnectionError(f"Failed to connect to source: {str(e)}") from e
+            raise WorkflowStepValueError(f"Failed to connect to source: {e!s}") from e
 
     @staticmethod
     def _discover_files_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """
         Discover files from source.
 
@@ -468,7 +469,7 @@ class ScheduledIngestionWorkflow:
 
             return {"files_found": len(files), "discovered_files": files}
         except Exception as e:
-            logger.error(
+            logger.warning(
                 "Failed to discover files",
                 workflow_instance_id=str(instance.id),
                 scheduled_ingestion_id=scheduled_ingestion_id,
@@ -476,12 +477,12 @@ class ScheduledIngestionWorkflow:
                 error=str(e),
                 exc_info=True,
             )
-            raise ConnectionError(f"Failed to discover files: {str(e)}") from e
+            raise WorkflowStepValueError(f"Failed to discover files: {e!s}") from e
 
     @staticmethod
     def _filter_files_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """
         Filter files based on incremental state and configuration.
 
@@ -559,11 +560,16 @@ class ScheduledIngestionWorkflow:
             "state": {"filtered_files": filtered_files},
         }
 
+    # NOTE: no @transaction.atomic here.  This method performs zero DB
+    # writes — it only fetches the ScheduledIngestion row and downloads
+    # a file from the connector.  Wrapping it in atomic would cause the
+    # SCHEDULED_INGESTION_SOURCE_UNREACHABLE audit row (written in the
+    # except block) to be rolled back when the exception propagates,
+    # defeating the audit contract (260.7.F).
     @staticmethod
-    @transaction.atomic
     def _download_file_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """
         Download file from source to temporary location.
 
@@ -596,7 +602,7 @@ class ScheduledIngestionWorkflow:
             file_path = file_info.get("file_path") if isinstance(file_info, dict) else None
 
         if not file_path:
-            raise ValueError("file_path is required")
+            raise WorkflowStepValueError("file_path is required")
 
         scheduled_ingestion = ScheduledIngestion.objects.get(id=scheduled_ingestion_id)
         tenant = scheduled_ingestion.tenant
@@ -615,7 +621,7 @@ class ScheduledIngestionWorkflow:
             result = connector.download_file(source_config, file_path, temp_path)
 
             if result.status.value != "SUCCESS":
-                raise Exception(f"Failed to download file: {result.message}")
+                raise WorkflowStepValueError(f"Failed to download file: {result.message}")
 
             # Read file content
             with open(temp_path, "rb") as f:
@@ -666,10 +672,8 @@ class ScheduledIngestionWorkflow:
         except Exception as e:
             # Clean up temp file on error
             if temp_path and os.path.exists(temp_path):
-                try:
+                with contextlib.suppress(Exception):
                     os.unlink(temp_path)
-                except Exception:
-                    pass
 
             # Record failure in state_data so _update_ingestion_state_task can persist it.
             # Loop compensation (rollback_file_download) also persists, but in TestCase the
@@ -681,7 +685,7 @@ class ScheduledIngestionWorkflow:
             failed_list.append({"file_path": file_path, "error_message": str(e)})
             instance.state_data["failed_files_during_loop"] = failed_list
 
-            logger.error(
+            logger.warning(
                 "Failed to download file",
                 workflow_instance_id=str(instance.id),
                 scheduled_ingestion_id=scheduled_ingestion_id,
@@ -689,12 +693,30 @@ class ScheduledIngestionWorkflow:
                 error=str(e),
                 exc_info=True,
             )
-            raise
+            # 260.7.F — emit source-unreachable audit BEFORE re-raising.
+            create_audit_event(
+                resource_type="scheduled_ingestion",
+                action="SCHEDULED_INGESTION_SOURCE_UNREACHABLE",
+                actor_user=(scheduled_ingestion.created_by if scheduled_ingestion else None),
+                tenant=tenant,
+                resource_id=str(scheduled_ingestion_id),
+                result="FAILURE",
+                details={
+                    "file_path": file_path,
+                    "error_message": str(e),
+                    "audience": "TENANT_ADMIN",
+                },
+            )
+            # Re-raise as WorkflowStepValueError so the workflow engine
+            # routes this controlled business-outcome failure to WARNING
+            # instead of ERROR.  The original exception is chained via
+            # ``from e`` for debugging.
+            raise WorkflowStepValueError(str(e)) from e
 
     @staticmethod
     def _validate_file_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """
         Validate file format and content.
 
@@ -772,8 +794,8 @@ class ScheduledIngestionWorkflow:
 
     @staticmethod
     def _run_dq_check_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """
         Run data quality check on file content.
 
@@ -891,14 +913,14 @@ class ScheduledIngestionWorkflow:
                 exc_info=True,
             )
             if dq_strict_mode:
-                raise ValueError(f"DQ check failed: {str(e)}") from e
+                raise ValueError(f"DQ check failed: {e!s}") from e
             return {"dq_check_failed": True, "error": str(e)}
 
     @staticmethod
     @transaction.atomic
     def _create_dataset_version_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """
         Create dataset version from file.
 
@@ -1088,8 +1110,8 @@ class ScheduledIngestionWorkflow:
     @staticmethod
     @transaction.atomic
     def _index_dataset_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """
         Index dataset for search.
 
@@ -1129,8 +1151,8 @@ class ScheduledIngestionWorkflow:
     @staticmethod
     @transaction.atomic
     def _mark_file_processed_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """
         Mark file as processed in ingestion state.
 
@@ -1185,8 +1207,8 @@ class ScheduledIngestionWorkflow:
     @staticmethod
     @transaction.atomic
     def _update_ingestion_state_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """
         Update ingestion state summary.
 
@@ -1241,8 +1263,8 @@ class ScheduledIngestionWorkflow:
     @staticmethod
     @transaction.atomic
     def _handle_failures_dlq_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """
         Handle failures and sync to Dead Letter Queue.
 
@@ -1281,8 +1303,8 @@ class ScheduledIngestionWorkflow:
 
     @staticmethod
     def _send_completion_notification_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """
         Send completion notification.
 
@@ -1300,7 +1322,7 @@ class ScheduledIngestionWorkflow:
         scheduled_ingestion = ScheduledIngestion.objects.get(id=scheduled_ingestion_id)
 
         # Only send notification if configured
-        source_config = scheduled_ingestion.source_config or {}
+        source_config = scheduled_ingestion.get_source_config() or {}
         if not source_config.get("send_notifications", True):
             return {"notification_sent": False, "reason": "Notifications disabled"}
 
@@ -1319,10 +1341,10 @@ class ScheduledIngestionWorkflow:
 Scheduled ingestion '{scheduled_ingestion.name}' has completed.
 
 Summary:
-- Files processed: {state_summary.get('total_processed', 0)}
-- Files failed: {state_summary.get('total_failed', 0)}
-- Permanent failures: {state_summary.get('permanent_failures', 0)}
-- Retryable failures: {state_summary.get('retryable_failures', 0)}
+- Files processed: {state_summary.get("total_processed", 0)}
+- Files failed: {state_summary.get("total_failed", 0)}
+- Permanent failures: {state_summary.get("permanent_failures", 0)}
+- Retryable failures: {state_summary.get("retryable_failures", 0)}
 
 Workflow Instance: {instance.id}
             """
@@ -1366,8 +1388,8 @@ Workflow Instance: {instance.id}
     @staticmethod
     @transaction.atomic
     def _audit_logging_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """
         Create audit log entry for ingestion completion.
 
@@ -1423,23 +1445,21 @@ Workflow Instance: {instance.id}
     # Compensation tasks
     @staticmethod
     def _rollback_connection_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """Rollback connection (no-op, connection is stateless)"""
         return {"rolled_back": True}
 
     @staticmethod
     @transaction.atomic
     def _rollback_file_download_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """Rollback file download: clean up temp file and mark file as failed for counting."""
         temp_path = input_data.get("temp_path")
         if temp_path and os.path.exists(temp_path):
-            try:
+            with contextlib.suppress(Exception):
                 os.unlink(temp_path)
-            except Exception:
-                pass
         # Mark current file as failed so state_summary total_failed is correct
         file_path = input_data.get("file_path")
         if not file_path:
@@ -1477,8 +1497,8 @@ Workflow Instance: {instance.id}
     @staticmethod
     @transaction.atomic
     def _rollback_dataset_creation_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """Rollback dataset creation by deleting dataset and file"""
         dataset_id = input_data.get("dataset_id")
         file_id = input_data.get("file_id")
@@ -1495,10 +1515,8 @@ Workflow Instance: {instance.id}
                 file_obj = File.objects.get(id=file_id)
                 # Delete from storage
                 storage = S3StorageClient()
-                try:
+                with contextlib.suppress(Exception):
                     storage.delete_file(file_obj.storage_path)
-                except Exception:
-                    pass
                 file_obj.delete()
             except File.DoesNotExist:
                 pass
@@ -1508,20 +1526,18 @@ Workflow Instance: {instance.id}
     @staticmethod
     @transaction.atomic
     def _rollback_indexing_task(
-        input_data: Dict[str, Any], instance: WorkflowInstance, step
-    ) -> Dict[str, Any]:
+        input_data: dict[str, Any], instance: WorkflowInstance, step
+    ) -> dict[str, Any]:
         """Rollback indexing by deleting search index"""
         dataset_id = input_data.get("dataset_id")
 
         if dataset_id:
-            try:
+            with contextlib.suppress(Exception):
                 SearchIndexer.delete_index(
                     tenant_id=input_data.get("tenant_id"),
                     resource_type="dataset",
                     resource_id=dataset_id,
                 )
-            except Exception:
-                pass
 
         return {"rolled_back": True}
 
@@ -1530,9 +1546,9 @@ Workflow Instance: {instance.id}
     def execute(
         cls,
         scheduled_ingestion_id: str,
-        engine: Optional[WorkflowEngine] = None,
-        registry: Optional[WorkflowRegistry] = None,
-    ) -> Dict[str, Any]:
+        engine: WorkflowEngine | None = None,
+        registry: WorkflowRegistry | None = None,
+    ) -> dict[str, Any]:
         """
         Execute scheduled ingestion workflow.
 
@@ -1599,7 +1615,7 @@ Workflow Instance: {instance.id}
             }
         else:
             error_message = workflow_instance.error_message or "Workflow execution failed"
-            logger.error(
+            logger.warning(
                 "Scheduled ingestion workflow failed",
                 scheduled_ingestion_id=scheduled_ingestion_id,
                 workflow_instance_id=str(workflow_instance.id),

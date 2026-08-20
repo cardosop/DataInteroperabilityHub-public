@@ -4,34 +4,57 @@ Compliance Views
 REST API views for compliance run management.
 """
 
-from datetime import datetime
-
+import json
 import structlog
 from django.db import transaction
+from django.http import StreamingHttpResponse
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiResponse, extend_schema, inline_serializer
 from rest_framework import permissions, serializers, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.filters import OrderingFilter
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle, SimpleRateThrottle
 
 from hub.apps.assets.models import Asset
-from hub.apps.assets.models import ComplianceStatus as AssetComplianceStatus
 from hub.apps.audit.utils import create_audit_event
 from hub.apps.core.responses import api_error_response, handle_service_exception
 from hub.apps.core.services.base import ValidationError as ServiceValidationError
-from hub.apps.jobs.models import Job, JobStatus, JobType
-from hub.apps.jobs.utils import create_job, get_job_timeout
+from hub.apps.jobs.models import JobStatus
 from hub.apps.tenants.request_tenant import get_request_tenant, get_request_tenant_id
 from hub.apps.tenants.services import get_tenant_compliance_regimes, get_tenant_config
 from hub.apps.tenants.validators import VALID_COMPLIANCE_REGIMES
 
-from .models import ComplianceRun, ComplianceRunStatus, RiskLevel
+from .models import ComplianceRun, ComplianceRunStatus
+from .results_payload import build_compliance_run_results_payload
 from .serializers import ComplianceRunCreateSerializer, ComplianceRunSerializer
-from .service_client import ComplianceServiceClient
 from .services import ComplianceService
+from .violations_csv import iter_violation_csv_bytes
 
 logger = structlog.get_logger(__name__)
+
+
+class ComplianceExportThrottle(ScopedRateThrottle):
+    """Throttle scope shared by export.csv and export.json (Phase 231.8).
+
+    The project DRF version calls ``getattr(view, 'throttle_scope', None)``
+    in-line inside ``allow_request`` — there is no ``get_scope`` method to
+    override.  Calling ``super().allow_request()`` would re-read the view
+    attribute (getting ``None``) and short-circuit.  We replicate the
+    scope→rate→parse sequence and then delegate directly to
+    ``SimpleRateThrottle.allow_request`` for the cache check.
+    """
+    scope = "compliance_export"
+
+    def allow_request(self, request, view):
+        self.scope = getattr(view, self.scope_attr, None) or self.scope
+        if not self.scope:
+            return True
+        self.rate = self.get_rate()
+        self.num_requests, self.duration = self.parse_rate(self.rate)
+        return SimpleRateThrottle.allow_request(self, request, view)
 
 
 class ComplianceRunViewSet(viewsets.ModelViewSet):
@@ -48,6 +71,15 @@ class ComplianceRunViewSet(viewsets.ModelViewSet):
     filter_backends = [OrderingFilter]
     ordering_fields = ["created_at", "updated_at", "status", "completed_at"]
     ordering = ["-created_at"]  # Default ordering
+
+    def _resolve_tenant(self):
+        """Return the tenant ORM row for the current request, or None."""
+        from hub.apps.tenants.models import Tenant
+
+        tenant_id = get_request_tenant_id(self.request)
+        if not tenant_id:
+            return None
+        return Tenant.objects.filter(id=tenant_id).first()
 
     def check_auditor_permissions(self, request, view_action):
         """Check if AUDITOR role can perform the action (read-only)"""
@@ -74,13 +106,17 @@ class ComplianceRunViewSet(viewsets.ModelViewSet):
 
         # Platform admins can see all compliance runs
         if hasattr(user, "is_platform_admin") and user.is_platform_admin:
-            queryset = ComplianceRun.objects.all()
+            queryset = ComplianceRun.objects.select_related(
+                "tenant", "asset", "dataset", "file", "job"
+            ).all()
         else:
             # Regular users can only see compliance runs in their tenant
             # Use central helper for tenant resolution (Phase 10.1.2)
             tenant_id = get_request_tenant_id(self.request)
             if tenant_id:
-                queryset = ComplianceRun.objects.filter(tenant_id=tenant_id)
+                queryset = ComplianceRun.objects.select_related(
+                    "tenant", "asset", "dataset", "file", "job"
+                ).filter(tenant_id=tenant_id)
             else:
                 return ComplianceRun.objects.none()
 
@@ -128,7 +164,7 @@ class ComplianceRunViewSet(viewsets.ModelViewSet):
 
         # Get tenant from user
         # Get tenant using central helper (Phase 10.1.2)
-        tenant_id, tenant = get_request_tenant(request)
+        _tenant_id, tenant = get_request_tenant(request)
         if not tenant:
             return Response(
                 {"error": "User must belong to a tenant to create compliance runs"},
@@ -141,6 +177,8 @@ class ComplianceRunViewSet(viewsets.ModelViewSet):
         file_id = serializer.validated_data.get("file_id")
         scan_mode = serializer.validated_data.get("scan_mode", "internal")
         applicable_regulations = serializer.validated_data.get("applicable_regulations")
+        legal_basis = serializer.validated_data.get("legal_basis")
+        destination_jurisdiction = serializer.validated_data.get("destination_jurisdiction")
 
         # Determine applicable regulations (explicit request > tenant default > platform default)
         regimes_source = None
@@ -235,16 +273,19 @@ class ComplianceRunViewSet(viewsets.ModelViewSet):
 
         # Validate contract compliance schema when run will use contract terms (5.4.2)
         if asset or dataset:
-            from hub.apps.contracts.models import Contract, ContractStatus
             from hub.apps.compliance.contract_integration import (
-                validate_contract_compliance_payload,
                 ContractComplianceSchemaError,
+                validate_contract_compliance_payload,
             )
+            from hub.apps.contracts.models import ContractStatus
+
             contract_to_validate = None
             if asset:
                 contract_to_validate = asset.contracts.filter(status=ContractStatus.ACTIVE).first()
             if not contract_to_validate and dataset and getattr(dataset, "asset", None):
-                contract_to_validate = dataset.asset.contracts.filter(status=ContractStatus.ACTIVE).first()
+                contract_to_validate = dataset.asset.contracts.filter(
+                    status=ContractStatus.ACTIVE
+                ).first()
             if contract_to_validate and contract_to_validate.hub_contract_json:
                 try:
                     validate_contract_compliance_payload(contract_to_validate.hub_contract_json)
@@ -270,6 +311,8 @@ class ComplianceRunViewSet(viewsets.ModelViewSet):
                 file_id=file_id,
                 scan_mode=scan_mode,
                 applicable_regulations=applicable_regulations,
+                legal_basis=legal_basis,
+                destination_jurisdiction=destination_jurisdiction,
                 tenant=tenant,
                 user=request.user,
                 asset=asset,
@@ -323,6 +366,135 @@ class ComplianceRunViewSet(viewsets.ModelViewSet):
         self.check_auditor_permissions(request, "destroy")
         return super().destroy(request, *args, **kwargs)
 
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="warehouse-scan",
+        throttle_classes=[ScopedRateThrottle],
+    )
+    def warehouse_scan(self, request):
+        """Run compliance PII/retention checks in the customer's warehouse.
+
+        POST /api/v1/compliance/warehouse-scan/
+        """
+        from hub.apps.compliance.services import ComplianceService
+        from hub.apps.datasets.models import Dataset
+
+        tenant = self._resolve_tenant()
+        warehouse_config = request.data.get("warehouse_config", {})
+        dataset_id = request.data.get("dataset_id")
+        regulations = request.data.get("regulations")
+
+        if not dataset_id:
+            raise DRFValidationError({"dataset_id": "This field is required."})
+        if not warehouse_config:
+            raise DRFValidationError({"warehouse_config": "This field is required."})
+
+        try:
+            dataset = Dataset.objects.get(id=dataset_id, tenant_id=str(tenant.id))
+        except Dataset.DoesNotExist:
+            raise NotFound("Dataset not found or not in your tenant.")
+
+        if not getattr(tenant, "warehouse_compliance_enabled", False):
+            return Response(
+                {
+                    "error": "WAREHOUSE_COMPLIANCE_DISABLED",
+                    "message": "Warehouse-native compliance is not enabled.",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        run = ComplianceService.scan_inmemory_warehouse(
+            dataset=dataset,
+            tenant=tenant,
+            warehouse_config=warehouse_config,
+            regulations=regulations,
+            user=request.user,
+        )
+        return Response(
+            {
+                "id": str(run.id),
+                "status": run.status,
+                "overall_status": run.overall_status,
+                "risk_level": run.risk_level,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="scan-warehouse",
+    )
+    def scan_warehouse(self, request, id=None):
+        """Trigger a warehouse scan for an existing compliance run.
+
+        POST /api/v1/compliance/runs/{id}/scan-warehouse/
+
+        Validates that the run has a warehouse scan_mode and
+        warehouse_config, then triggers the scan.
+        """
+        compliance_run = self.get_object()
+
+        # Validate scan_mode is warehouse-appropriate
+        if compliance_run.scan_mode != "WAREHOUSE_SQL":
+            return Response(
+                {
+                    "error": "SCAN_MODE_NOT_WAREHOUSE",
+                    "message": (
+                        "This endpoint requires a compliance run with "
+                        "scan_mode=WAREHOUSE_SQL."
+                    ),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Validate warehouse_config is present
+        warehouse_config = compliance_run.warehouse_config
+        if not warehouse_config or not isinstance(warehouse_config, dict):
+            return Response(
+                {
+                    "error": "MISSING_WAREHOUSE_CONFIG",
+                    "message": "Compliance run has no warehouse_config.",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        tenant = self._resolve_tenant()
+        if not getattr(tenant, "warehouse_compliance_enabled", False):
+            return Response(
+                {
+                    "error": "WAREHOUSE_COMPLIANCE_DISABLED",
+                    "message": "Warehouse-native compliance is not enabled.",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # Trigger the scan via the service layer
+        from hub.apps.compliance.services import ComplianceService
+
+        asset = compliance_run.asset
+        dataset = compliance_run.dataset
+        if dataset is None and asset is not None:
+            dataset = asset.datasets.order_by("-version").first()
+
+        run = ComplianceService.scan_inmemory_warehouse(
+            dataset=dataset,
+            tenant=tenant,
+            warehouse_config=warehouse_config,
+            regulations=compliance_run.regulations or None,
+            user=request.user,
+        )
+        return Response(
+            {
+                "id": str(run.id),
+                "status": run.status,
+                "overall_status": run.overall_status,
+                "risk_level": run.risk_level,
+            },
+            status=status.HTTP_200_OK,
+        )
+
     @action(detail=True, methods=["post"], url_path="cancel")
     def cancel(self, request, id=None):
         """
@@ -335,7 +507,12 @@ class ComplianceRunViewSet(viewsets.ModelViewSet):
         self.check_auditor_permissions(request, "cancel")
         compliance_run = self.get_object()
 
-        if compliance_run.status not in (ComplianceRunStatus.PENDING, ComplianceRunStatus.RUNNING):
+        cancellable = (
+            ComplianceRunStatus.PENDING,
+            ComplianceRunStatus.QUEUED,  # async job queued at service
+            ComplianceRunStatus.RUNNING,
+        )
+        if compliance_run.status not in cancellable:
             return api_error_response(
                 f"Cannot cancel compliance run (current status: {compliance_run.status})",
                 code="INVALID_STATUS",
@@ -354,6 +531,7 @@ class ComplianceRunViewSet(viewsets.ModelViewSet):
         job.mark_cancelled()
         if previous_job_status == JobStatus.RUNNING and job.tenant:
             from hub.apps.jobs.utils import decrement_tenant_job_counter
+
             decrement_tenant_job_counter(str(job.tenant.id), "running")
 
         compliance_run.status = ComplianceRunStatus.FAILED
@@ -424,8 +602,6 @@ class ComplianceRunViewSet(viewsets.ModelViewSet):
         - Risk assessment
         - Timeline of violations
         """
-        from drf_spectacular.utils import OpenApiResponse, extend_schema, inline_serializer
-        from rest_framework import serializers
 
         compliance_run = self.get_object()
 
@@ -434,15 +610,40 @@ class ComplianceRunViewSet(viewsets.ModelViewSet):
         regulation_mapping = compliance_run.regulation_mapping_json or {}
         detected_categories = compliance_run.detected_categories_json or {}
 
+        # Build a PII-type → [regulation_name, ...] index from regulation_mapping_json.
+        # The raw regulation_mapping_json shape is
+        #   {"GDPR": {"applies": true, "applicable_categories": ["PII_DIRECT_EMAIL", ...], ...},
+        #    "LGPD": {...}, "metadata": {...}}
+        # — regulations are keyed at the top level and list their applicable PII
+        # categories. The earlier implementation read `finding.get("regulations_affected")`
+        # which does not exist on column_findings entries (the CLI emits only
+        # `confidence`, `match_ratio`, `categories`, etc.). That left every
+        # violation with `regulations_affected: []`, which in turn made the
+        # Regulation filter dropdown in the frontend viewer render with
+        # exactly one option ("All Regulations") — the filter looked broken.
+        regulations_by_pii_type: dict[str, list[str]] = {}
+        for reg_name, reg_info in regulation_mapping.items():
+            # Skip the non-regulation metadata key emitted at the same level.
+            if reg_name == "metadata":
+                continue
+            if not isinstance(reg_info, dict):
+                continue
+            # Respect the CLI's own `applies` flag — a regulation listed but
+            # marked applies=False should not surface as affecting the violation.
+            if reg_info.get("applies") is False:
+                continue
+            for pii in reg_info.get("applicable_categories", []) or []:
+                regulations_by_pii_type.setdefault(pii, []).append(reg_name)
+
         # Build violation details from column findings
         violations = []
         violation_details = []
         remediation_suggestions = []
 
         for finding in column_findings:
-            column_name = finding.get("column_name", "Unknown")
-            pii_types = finding.get("pii_types", [])
-            risk_score = finding.get("risk_score", 0.0)
+            column_name = finding.get("column") or finding.get("column_name", "Unknown")
+            pii_types = finding.get("categories") or finding.get("pii_types", [])
+            risk_score = finding.get("match_ratio") or finding.get("risk_score", 0.0)
 
             for pii_type in pii_types:
                 violation = {
@@ -455,20 +656,33 @@ class ComplianceRunViewSet(viewsets.ModelViewSet):
                 }
                 violations.append(violation)
 
-                # Add detailed violation information
+                # Add detailed violation information.
+                #
+                # `detection_confidence` is a qualitative label (HIGH/MEDIUM/LOW)
+                # produced by the DataContract CLI — not a numeric score. The
+                # earlier default `0.0` pretended the field was numeric and
+                # broke the frontend renderer which did `Math.round(x * 100)%`
+                # and produced "Confidence: NaN%" whenever the actual string
+                # value landed. Using `None` when the label is missing keeps
+                # the type honest (string-or-null, never a surprise number).
                 violation_detail = {
                     "column": column_name,
                     "pii_type": pii_type,
                     "risk_score": risk_score,
                     "severity": violation["severity"],
-                    "regulations_affected": finding.get("regulations_affected", []),
-                    "detection_confidence": finding.get("confidence", 0.0),
+                    "regulations_affected": sorted(regulations_by_pii_type.get(pii_type, [])),
+                    "detection_confidence": finding.get("confidence"),
                     "sample_values": finding.get("sample_values", [])[:3],  # Limit to 3 samples
                 }
                 violation_details.append(violation_detail)
 
                 # Generate remediation suggestions
-                if pii_type in ["EMAIL", "PHONE", "SSN", "CREDIT_CARD"]:
+                if pii_type in [
+                    "PII_DIRECT_EMAIL",
+                    "PII_DIRECT_PHONE",
+                    "PII_DIRECT_SSN",
+                    "PAYMENT_CARD",
+                ]:
                     remediation_suggestions.append(
                         {
                             "column": column_name,
@@ -480,7 +694,9 @@ class ComplianceRunViewSet(viewsets.ModelViewSet):
 
         # Calculate compliance score breakdown
         total_columns = len(column_findings) if column_findings else 1
-        columns_with_pii = len([f for f in column_findings if f.get("pii_types")])
+        columns_with_pii = len(
+            [f for f in column_findings if f.get("categories") or f.get("pii_types")]
+        )
         columns_without_pii = total_columns - columns_with_pii
 
         compliance_score = 100.0
@@ -512,18 +728,26 @@ class ComplianceRunViewSet(viewsets.ModelViewSet):
             "recommendations": [],
         }
 
-        # Add recommendations based on risk level
-        if compliance_run.risk_level == "CRITICAL":
+        # Add recommendations based on risk level and actual findings
+        has_violations = len(violations) > 0
+        if has_violations:
+            if compliance_run.risk_level == "CRITICAL":
+                risk_assessment["recommendations"].append(
+                    "Immediate action required: Data contains high-risk PII"
+                )
+            elif compliance_run.risk_level == "HIGH":
+                risk_assessment["recommendations"].append(
+                    "Review and remediate high-risk PII detections"
+                )
+            elif compliance_run.risk_level == "MEDIUM":
+                risk_assessment["recommendations"].append(
+                    "Consider implementing data masking for detected PII"
+                )
+        elif compliance_run.overall_status == "FAIL":
             risk_assessment["recommendations"].append(
-                "Immediate action required: Data contains high-risk PII"
-            )
-        elif compliance_run.risk_level == "HIGH":
-            risk_assessment["recommendations"].append(
-                "Review and remediate high-risk PII detections"
-            )
-        elif compliance_run.risk_level == "MEDIUM":
-            risk_assessment["recommendations"].append(
-                "Consider implementing data masking for detected PII"
+                "Compliance check failed due to policy "
+                "violations (e.g. missing legal basis). "
+                "Review the issues section for details."
             )
 
         # Build violation timeline (simplified - just use created_at for now)
@@ -575,18 +799,140 @@ class ComplianceRunViewSet(viewsets.ModelViewSet):
             status=status.HTTP_200_OK,
         )
 
+    # ── Export CSV ─────────────────────────────────────────────────────
+    @extend_schema(
+        operation_id="export_compliance_run_csv",
+        responses={
+            200: OpenApiResponse(description="CSV export of violations"),
+            404: OpenApiResponse(description="Compliance run not found"),
+        },
+        tags=["Compliance"],
+    )
+    @action(
+        detail=True,
+        methods=["get"],
+        url_path="export.csv",
+        throttle_classes=[ComplianceExportThrottle],
+    )
+    def export_csv(self, request, id=None):
+        """Export compliance run violations as CSV.
+
+        GET /api/v1/compliance/runs/{id}/export.csv/
+
+        Returns a StreamingHttpResponse with Content-Type text/csv.
+        """
+        compliance_run = self.get_object()
+
+        payload = build_compliance_run_results_payload(compliance_run)
+        violations = payload.get("violations") or []
+        csv_stream = iter_violation_csv_bytes(violations)
+
+        response = StreamingHttpResponse(
+            csv_stream,
+            content_type="text/csv",
+        )
+        response["Content-Disposition"] = (
+            f'attachment; filename="compliance_run_{compliance_run.id}_export.csv"'
+        )
+
+        create_audit_event(
+            resource_type="COMPLIANCE_RUN",
+            action="COMPLIANCE_EXPORT",
+            actor_user=request.user,
+            tenant=compliance_run.tenant,
+            resource_id=str(compliance_run.id),
+            details={
+                "format": "csv",
+                "violation_count": len(violations),
+            },
+            request=request,
+        )
+
+        return response
+
+    # ── Export JSON ─────────────────────────────────────────────────────
+    @extend_schema(
+        operation_id="export_compliance_run_json",
+        responses={
+            200: OpenApiResponse(description="JSON export of compliance run results"),
+            404: OpenApiResponse(description="Compliance run not found"),
+        },
+        tags=["Compliance"],
+    )
+    @action(
+        detail=True,
+        methods=["get"],
+        url_path="export.json",
+        throttle_classes=[ComplianceExportThrottle],
+    )
+    def export_json(self, request, id=None):
+        """Export compliance run results as JSON.
+
+        GET /api/v1/compliance/runs/{id}/export.json/
+
+        Returns a StreamingHttpResponse with Content-Type application/json.
+        """
+        compliance_run = self.get_object()
+
+        payload = build_compliance_run_results_payload(compliance_run)
+        # Build findings list for the inner "run" envelope
+        column_findings = compliance_run.column_findings_json or []
+        findings = []
+        for finding in column_findings:
+            column_name = finding.get("column") or finding.get("column_name", "Unknown")
+            pii_types = finding.get("categories") or finding.get("pii_types", [])
+            risk_score = finding.get("match_ratio") or finding.get("risk_score", 0.0)
+            findings.append({
+                "column": column_name,
+                "pii_types": pii_types,
+                "risk_score": risk_score,
+                "confidence": finding.get("confidence"),
+            })
+
+        envelope = {
+            "run": {
+                **payload,
+                "findings": findings,
+            }
+        }
+        body = json.dumps(envelope, default=str).encode("utf-8")
+        response = StreamingHttpResponse(
+            [body],
+            content_type="application/json",
+        )
+
+        create_audit_event(
+            resource_type="COMPLIANCE_RUN",
+            action="COMPLIANCE_EXPORT",
+            actor_user=request.user,
+            tenant=compliance_run.tenant,
+            resource_id=str(compliance_run.id),
+            details={
+                "format": "json",
+            },
+            request=request,
+        )
+
+        return response
+
 
 def execute_compliance_run(compliance_run_id: str) -> None:
     """
-    Execute a compliance run.
+    Execute a compliance run (called by the job worker).
 
-    This function is called by the job worker to process a compliance run.
+    Resolves file content, then delegates to
+    ComplianceService._call_compliance_service which handles both the
+    async (202 / QUEUED) and synchronous (200) response paths.
 
     Args:
-        compliance_run_id: Compliance run ID
+        compliance_run_id: Compliance run UUID string
     """
-    from hub.apps.files.models import File as FileModel
+    import logging
+
+    from hub.apps.compliance.services import ComplianceService
     from hub.apps.files.storage import S3StorageClient
+
+    _logger = logging.getLogger(__name__)
 
     compliance_run = ComplianceRun.objects.get(id=compliance_run_id)
     compliance_run.status = ComplianceRunStatus.RUNNING
@@ -594,11 +940,13 @@ def execute_compliance_run(compliance_run_id: str) -> None:
     compliance_run.save(update_fields=["status", "started_at"])
 
     try:
-        # Get scan mode and regulations from job details
-        scan_mode = compliance_run.job.details_json.get("scan_mode", "internal")
-        applicable_regulations = compliance_run.job.details_json.get("applicable_regulations", [])
+        details = compliance_run.job.details_json
+        scan_mode = details.get("scan_mode", "internal")
+        applicable_regulations = details.get("applicable_regulations", [])
+        legal_basis = details.get("legal_basis")
+        destination_jurisdiction = details.get("destination_jurisdiction")
 
-        # Get file content
+        # Resolve the file to scan
         file_obj = None
         file_format = None
 
@@ -611,124 +959,95 @@ def execute_compliance_run(compliance_run_id: str) -> None:
                 compliance_run.dataset.format.lower() if compliance_run.dataset.format else "csv"
             )
         elif compliance_run.asset:
-            # Get latest dataset for asset
             dataset = compliance_run.asset.datasets.order_by("-version").first()
             if dataset and dataset.file:
                 file_obj = dataset.file
                 file_format = dataset.format.lower() if dataset.format else "csv"
 
         if not file_obj:
-            raise ValueError("No file found for compliance run")
+            # Phase 213.G — raise FileNotFoundError so the except handler
+            # below maps it to the canonical STORAGE_MISSING error_type.
+            # This is the original "No file found" path called out in the
+            # phase context: the asset/dataset has no attached file row.
+            raise FileNotFoundError(
+                "No file found for compliance run "
+                f"(run_id={compliance_run.id}) — the asset/dataset has no "
+                "attached File row. Typically caused by dataset creation "
+                "failing or being skipped during test setup."
+            )
 
-        # Download file from storage (for internal mode)
-        # For external/scan-only mode, file should already be available
         storage_client = S3StorageClient()
         file_content = storage_client.get_file_content(file_obj.storage_path)
 
-        # Call compliance service (tenant_id for metrics — 5.3.2; correlation_id for tracing — 5.4.1)
-        compliance_client = ComplianceServiceClient()
-        tenant_id = (
-            str(compliance_run.tenant_id) if compliance_run.tenant_id else "unknown"
-        )
-        result = compliance_client.scan_file(
+        # Phase 213.G.3 — empty-bytes guard. Catches both the
+        # NoSuchKey-returns-empty case and the legitimately-empty file
+        # case with one clear, actionable message instead of letting
+        # pandas raise EmptyDataError downstream.
+        if not file_content:
+            raise FileNotFoundError(
+                f"file is empty (storage_path={file_obj.storage_path}) — "
+                f"typically means the File row is orphaned (presigned PUT "
+                f"silently failed)"
+            )
+
+        tenant_id = str(compliance_run.tenant_id) if compliance_run.tenant_id else "unknown"
+
+        # Dispatch through service layer (handles 202 async + 200 sync)
+        ComplianceService._call_compliance_service(
+            compliance_run=compliance_run,
             file_content=file_content,
             file_format=file_format or "csv",
             scan_mode=scan_mode,
-            applicable_regulations=applicable_regulations if applicable_regulations else None,
+            applicable_regulations=(applicable_regulations or None),
+            legal_basis=legal_basis,
+            destination_jurisdiction=destination_jurisdiction,
             tenant_id=tenant_id,
             correlation_id=str(compliance_run.id),
         )
 
-        # Update compliance run with results (fail-closed: UNKNOWN or missing allowed_to_store → not allowed)
-        compliance_run.status = ComplianceRunStatus.SUCCEEDED
-        compliance_run.overall_status = result.get("overall_status")
-        compliance_run.risk_level = result.get("risk_level")
-        allowed_to_store = result.get("allowed_to_store")
-        if result.get("overall_status") == "UNKNOWN" or allowed_to_store is None:
-            allowed_to_store = False
-        compliance_run.allowed_to_store = bool(allowed_to_store)
-        compliance_run.detected_categories_json = result.get("detected_categories", [])
-        compliance_run.column_findings_json = result.get("column_findings", [])
-        # Initialize regulation_mapping_json with result data, metering will be added below
-        compliance_run.regulation_mapping_json = result.get("regulation_mapping", {})
-        compliance_run.regulations = result.get("applicable_regulations", [])
-
-        # Calculate execution time for metering
-        execution_time = (timezone.now() - compliance_run.started_at).total_seconds()
-
-        # Store metering information in regulation_mapping_json
-        metadata = result.get("metadata", {})
-        if not compliance_run.regulation_mapping_json:
-            compliance_run.regulation_mapping_json = {}
-        compliance_run.regulation_mapping_json["metering"] = {
-            "operation_type": "COMPLIANCE_RUN",
-            "rows_scanned": metadata.get("total_rows", 0),
-            "columns_scanned": metadata.get("total_columns", 0),
-            "execution_time_seconds": round(execution_time, 2),
-            "scan_mode": scan_mode,
-            "risk_score": result.get("risk_score", 0.0),
-            "risk_level": result.get("risk_level"),
-            "allowed_to_store": compliance_run.allowed_to_store,
-            "regulations_checked": result.get("applicable_regulations", []),
-        }
-
-        compliance_run.completed_at = timezone.now()
-        compliance_run.save(
-            update_fields=[
-                "status",
-                "overall_status",
-                "risk_level",
-                "allowed_to_store",
-                "detected_categories_json",
-                "column_findings_json",
-                "regulation_mapping_json",
-                "regulations",
-                "completed_at",
-            ]
-        )
-
-        # Update asset compliance status if applicable
-        if compliance_run.asset:
-            # Map overall_status to Asset compliance status
-            if compliance_run.overall_status == "PASS":
-                comp_status = AssetComplianceStatus.PASS
-            elif compliance_run.overall_status == "WARN":
-                comp_status = AssetComplianceStatus.WARN
-            elif compliance_run.overall_status == "FAIL":
-                comp_status = AssetComplianceStatus.FAIL
-            else:
-                comp_status = AssetComplianceStatus.UNKNOWN
-
-            compliance_run.asset.compliance_status = comp_status
-            compliance_run.asset.save(update_fields=["compliance_status"])
-
-        # Fail-closed enforcement: if allowed_to_store is False, block storage
-        if not compliance_run.allowed_to_store:
-            # This will be enforced at the ingestion/asset activation level
-            # Log warning for now
-            import logging
-
-            logger = logging.getLogger(__name__)
-            logger.warning(
-                f"Compliance run {compliance_run_id} determined allowed_to_store=False. "
-                f"Storage should be blocked for asset {compliance_run.asset.id if compliance_run.asset else 'N/A'}"
+        # Fail-closed log when storage is blocked
+        if (
+            compliance_run.allowed_to_store is False
+            and compliance_run.status == ComplianceRunStatus.SUCCEEDED
+        ):
+            asset_id = str(compliance_run.asset.id) if compliance_run.asset else "N/A"
+            _logger.warning(
+                "Compliance run %s: allowed_to_store=False. "
+                "Storage should be blocked for asset %s.",
+                compliance_run_id,
+                asset_id,
             )
 
     except Exception as e:
-        import logging
-
-        logger = logging.getLogger(__name__)
-        logger.error(f"Compliance run {compliance_run_id} failed: {e}", exc_info=True)
-
+        # Compliance-run failures are operational (S3 NoSuchKey, service
+        # timeout, network error) — not application bugs.  Log at WARNING
+        # so real server faults are not buried under routine infra noise.
+        _logger.warning(
+            "Compliance run %s failed: %s",
+            compliance_run_id,
+            e,
+            exc_info=True,
+        )
+        # Phase 213.G — map exception to canonical error_type taxonomy
+        # {REMOTE_FAILURE, POLL_TIMEOUT, STORAGE_MISSING, EXECUTION_ERROR}
+        # so the FAILED-row invariant holds for every code path.
+        if isinstance(e, FileNotFoundError):
+            _error_type = "STORAGE_MISSING"
+        else:
+            _error_type = "EXECUTION_ERROR"
         compliance_run.status = ComplianceRunStatus.FAILED
-        # For fail-closed, if service fails, we should block storage
         compliance_run.allowed_to_store = False
         compliance_run.regulation_mapping_json = {
             "error": str(e),
-            "error_type": type(e).__name__,
+            "error_type": _error_type,
             "fail_closed": True,
         }
         compliance_run.completed_at = timezone.now()
         compliance_run.save(
-            update_fields=["status", "allowed_to_store", "regulation_mapping_json", "completed_at"]
+            update_fields=[
+                "status",
+                "allowed_to_store",
+                "regulation_mapping_json",
+                "completed_at",
+            ]
         )

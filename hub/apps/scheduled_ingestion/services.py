@@ -6,19 +6,18 @@ Extracts ingestion logic from ingestion.py module.
 All create/update paths call ScheduledIngestionBusinessRules before mutation.
 """
 
-from typing import Any, Dict, Optional
+import contextlib
+from typing import Any
 
 from django.db import transaction
 
 from hub.apps.core.events.service_publishers import IngestionEventPublisher
-from hub.apps.core.services.base import BaseService, NotFoundError, ValidationError
+from hub.apps.core.services.base import BaseService, ValidationError
 from hub.apps.orchestration.workflows.scheduled_ingestion import ScheduledIngestionWorkflow
 from hub.apps.scheduled_ingestion.business_rules import ScheduledIngestionBusinessRules
 from hub.apps.scheduled_ingestion.models import (
     ScheduledIngestion,
     ScheduledIngestionStatus,
-    ScheduleType,
-    SourceType,
 )
 
 
@@ -34,7 +33,7 @@ class IngestionService(BaseService, IngestionEventPublisher):
 
     service_name = "ingestion_service"
 
-    def __init__(self, tenant_id: Optional[str] = None, user_id: Optional[str] = None):
+    def __init__(self, tenant_id: str | None = None, user_id: str | None = None):
         """
         Initialize IngestionService.
 
@@ -42,16 +41,11 @@ class IngestionService(BaseService, IngestionEventPublisher):
             tenant_id: Optional tenant ID
             user_id: Optional user ID
         """
-        # Set tenant_id before calling super().__init__ so IngestionEventPublisher can access it
-        self.tenant_id = tenant_id
-        self.user_id = user_id
-        # Call IngestionEventPublisher.__init__ which will call super().__init__
-        # BaseService doesn't have __init__, so this will call object.__init__()
-        super().__init__()
+        super().__init__(tenant_id=tenant_id, user_id=user_id)
 
     def execute_ingestion(
-        self, scheduled_ingestion_id: str, tenant_id: Optional[str] = None
-    ) -> Dict[str, Any]:
+        self, scheduled_ingestion_id: str, tenant_id: str | None = None
+    ) -> dict[str, Any]:
         """
         Execute a scheduled ingestion using workflow orchestration.
 
@@ -75,9 +69,16 @@ class IngestionService(BaseService, IngestionEventPublisher):
             tenant_id=str(scheduled_ingestion.tenant_id),
         )
 
-    def _execute_ingestion_impl(self, scheduled_ingestion: ScheduledIngestion) -> Dict[str, Any]:
+    def _execute_ingestion_impl(self, scheduled_ingestion: ScheduledIngestion) -> dict[str, Any]:
         """Internal implementation of ingestion execution."""
-        # Execute workflow
+        # Phase 285.6 — when the dlt engine feature flag is enabled, use
+        # the unified DataMovementPipeline instead of the legacy connector path.
+        if getattr(scheduled_ingestion.tenant, "data_movement_enabled", False):
+            from hub.data_movement.ingestion_execution import execute_dlt_ingestion
+
+            return execute_dlt_ingestion(str(scheduled_ingestion.id))
+
+        # Execute workflow (legacy connector path)
         workflow_result = ScheduledIngestionWorkflow.execute(
             scheduled_ingestion_id=str(scheduled_ingestion.id)
         )
@@ -108,11 +109,11 @@ class IngestionService(BaseService, IngestionEventPublisher):
         created_by,
         name: str,
         source_type: str,
-        source_config: Dict[str, Any],
+        source_config: dict[str, Any],
         schedule_type: str = "DAILY",
-        schedule_config: Optional[Dict[str, Any]] = None,
+        schedule_config: dict[str, Any] | None = None,
         file_pattern: str = "",
-        description: Optional[str] = None,
+        description: str | None = None,
         asset=None,
         contract=None,
         auto_create_asset: bool = False,
@@ -162,17 +163,16 @@ class IngestionService(BaseService, IngestionEventPublisher):
                 details=result.details,
             )
 
-        # Check plan limit (Phase 25.1.2)
+        # Check plan limit (Phase 25.1.2, hardened Phase 113.B)
         from hub.apps.tenants.services import PlanLimitService
 
-        current_scheduled_ingestion_count = ScheduledIngestion.objects.filter(tenant=tenant).count()
         plan_limit_service = PlanLimitService(
-            tenant_id=str(tenant.id), user_id=str(created_by.id) if created_by else None
+            tenant_id=str(tenant.id),
+            user_id=str(created_by.id) if created_by else None,
         )
         plan_limit_service.check_limit(
             tenant_id=str(tenant.id),
             limit_key="max_scheduled_ingestions",
-            current_usage=current_scheduled_ingestion_count,
             delta=1,
         )
 
@@ -274,9 +274,10 @@ class IngestionService(BaseService, IngestionEventPublisher):
         scheduled_ingestion.save()
 
         # Create audit event (API expects actor_user and tenant instances)
+        from django.contrib.auth import get_user_model
+
         from hub.apps.audit.utils import create_audit_event
         from hub.apps.tenants.models import Tenant
-        from django.contrib.auth import get_user_model
 
         User = get_user_model()
         actor_user = User.objects.filter(id=user_id).first()
@@ -293,7 +294,7 @@ class IngestionService(BaseService, IngestionEventPublisher):
         return scheduled_ingestion
 
     def get_ingestion_status(
-        self, scheduled_ingestion_id: str, tenant_id: Optional[str] = None
+        self, scheduled_ingestion_id: str, tenant_id: str | None = None
     ) -> ScheduledIngestion:
         """
         Get scheduled ingestion status.
@@ -353,17 +354,13 @@ class IngestionService(BaseService, IngestionEventPublisher):
         User = get_user_model()
         actor_user = None
         if user_id:
-            try:
+            with contextlib.suppress(User.DoesNotExist):
                 actor_user = User.objects.get(id=user_id)
-            except User.DoesNotExist:
-                pass
 
         tenant = scheduled_ingestion.tenant
         if not tenant:
-            try:
+            with contextlib.suppress(Tenant.DoesNotExist):
                 tenant = Tenant.objects.get(id=tenant_id)
-            except Tenant.DoesNotExist:
-                pass
 
         create_audit_event(
             resource_type="SCHEDULED_INGESTION",

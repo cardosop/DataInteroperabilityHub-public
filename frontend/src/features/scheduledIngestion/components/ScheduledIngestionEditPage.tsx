@@ -13,6 +13,7 @@ import {
 } from '../hooks/useScheduledIngestion';
 import type { SourceType, ScheduleType } from '../../../shared/types/scheduledIngestion';
 import './ScheduledIngestionEditPage.css';
+import { Button } from '../../../shared/components/Button';
 
 export function ScheduledIngestionEditPage() {
   const { id } = useParams<{ id: string }>();
@@ -23,6 +24,7 @@ export function ScheduledIngestionEditPage() {
   const [description, setDescription] = useState('');
   const [sourceType, setSourceType] = useState<SourceType>('S3');
   const [scheduleType, setScheduleType] = useState<ScheduleType>('DAILY');
+  const [credentialRef, setCredentialRef] = useState('');
 
   useEffect(() => {
     if (schedule) {
@@ -30,6 +32,7 @@ export function ScheduledIngestionEditPage() {
       setDescription(schedule.description || '');
       setSourceType(schedule.source_type);
       setScheduleType(schedule.schedule_type);
+      setCredentialRef(schedule.credential_ref || '');
     }
   }, [schedule]);
 
@@ -44,6 +47,7 @@ export function ScheduledIngestionEditPage() {
           description: description || undefined,
           source_type: sourceType,
           schedule_type: scheduleType,
+          credential_ref: credentialRef || undefined,
         },
       });
       navigate(`/scheduled-ingestions/${id}`);
@@ -69,17 +73,15 @@ export function ScheduledIngestionEditPage() {
   return (
     <div className="scheduled-ingestion-edit-page" data-testid="scheduled-ingestion-edit-page">
       <div className="scheduled-ingestion-edit-header">
-        <button
-          type="button"
-          className="btn-secondary"
-          onClick={() => navigate(`/scheduled-ingestions/${id}`)}
-        >
+        <Button
+ variant="secondary"
+ onClick={() => navigate(`/scheduled-ingestions/${id}`)}>
           ← Back to Detail
-        </button>
+        </Button>
         <h1>Edit Scheduled Ingestion</h1>
       </div>
 
-      {updateMutation.error && (
+      {!!updateMutation.error && (
         <ErrorDisplay
           error={updateMutation.error}
           title="Failed to update scheduled ingestion"
@@ -129,7 +131,25 @@ export function ScheduledIngestionEditPage() {
             <option value="FTP">FTP</option>
             <option value="SFTP">SFTP</option>
             <option value="DATABASE">Database</option>
+            <option value="SNOWFLAKE_SOURCE">Snowflake Source</option>
+            <option value="BIGQUERY_SOURCE">BigQuery Source</option>
+            <option value="DATABRICKS_SOURCE">Databricks Source</option>
+            <option value="ATHENA_SOURCE">Athena Source</option>
           </select>
+        </div>
+
+        <div className="form-group">
+          <label htmlFor="credential_ref">Credential Reference</label>
+          <input
+            id="credential_ref"
+            type="text"
+            value={credentialRef}
+            onChange={(e) => setCredentialRef(e.target.value)}
+            placeholder="arn:aws:secretsmanager:... or prefect://block-name"
+          />
+          <small className="form-help">
+            AWS Secrets Manager ARN or Prefect block reference for dlt credentials.
+          </small>
         </div>
 
         <div className="form-group">
@@ -150,20 +170,17 @@ export function ScheduledIngestionEditPage() {
         </div>
 
         <div className="form-actions">
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => navigate(`/scheduled-ingestions/${id}`)}
-          >
+          <Button
+ variant="secondary"
+ onClick={() => navigate(`/scheduled-ingestions/${id}`)}>
             Cancel
-          </button>
-          <button
-            type="submit"
-            className="btn-primary"
-            disabled={updateMutation.isPending || !name}
-          >
+          </Button>
+          <Button
+ type="submit"
+ variant="primary"
+ disabled={updateMutation.isPending || !name}>
             {updateMutation.isPending ? 'Updating...' : 'Update'}
-          </button>
+          </Button>
         </div>
       </form>
 

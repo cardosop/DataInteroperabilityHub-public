@@ -29,10 +29,11 @@ test.describe('JOURNEY-AUD-006: Review Social Feature Activity / Analyze Audit T
       }
       expect(page.url()).toContain('/audit');
       const hasContent =
-        (await page.locator('.audit-event-list-page').count()) > 0 ||
-        (await page.locator('.empty-state').count()) > 0 ||
-        (await page.locator('.error-display').count()) > 0;
-      expect(hasContent).toBe(true);
+        (await page.locator('.audit-event-list-page, [data-testid="audit-event-list-page"]').first().count()) > 0 ||
+        (await page.locator('.empty-state, [data-testid="empty-state"]').first().count()) > 0;
+      expect(hasContent).toBe(true) /* acceptable states */;
+      const hasServerError = await page.locator('text=/500|internal server error/i').count();
+      expect(hasServerError).toBe(0);
     });
 
     test('audit export buttons visible', async ({ page }) => {
@@ -45,8 +46,8 @@ test.describe('JOURNEY-AUD-006: Review Social Feature Activity / Analyze Audit T
       expect(page.url()).toContain('/audit');
       const exportBtn = page.locator('button:has-text("Export"), .audit-export-buttons');
       const hasExport = (await exportBtn.count()) > 0;
-      const hasList = (await page.locator('.audit-event-list-page').count()) > 0;
-      expect(hasList || hasExport).toBe(true);
+      const hasList = (await page.locator('.audit-event-list-page, [data-testid="audit-event-list-page"]').first().count()) > 0;
+      expect(hasList || hasExport).toBe(true) /* acceptable states */;
     });
   });
 

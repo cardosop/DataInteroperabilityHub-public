@@ -12,14 +12,14 @@ Tests cover:
 - Integration with sync workflow
 """
 
-import json
+import contextlib
 import os
 import tempfile
+import uuid
 
 import pytest
-from django.core.files.base import ContentFile
-from django.db import connection, close_old_connections
-from django.test import TestCase, override_settings
+from django.db import connection
+from django.test import TestCase
 from django.utils import timezone
 
 from hub.apps.assets.models import (
@@ -31,7 +31,7 @@ from hub.apps.assets.models import (
 )
 from hub.apps.contracts.models import Contract, ContractStatus, OriginalSpecType
 from hub.apps.datasets.models import Dataset
-from hub.apps.files.models import File, FileStatus
+from hub.apps.files.models import File
 from hub.apps.integrations.base import (
     AssetSourceType,
     MarketplaceAssetMapping,
@@ -47,7 +47,6 @@ from hub.apps.integrations.models import (
     MarketplaceSyncJob,
 )
 from hub.apps.integrations.services import MarketplaceIntegrationService
-from hub.apps.semantic.models import SemanticResource
 from hub.apps.tenants.models import Tenant
 from hub.apps.users.models import User, UserStatus
 
@@ -74,9 +73,20 @@ class TestFederatedAssetCreation(TestCase):
         except (ImportError, AttributeError):
             pass
 
-        self.tenant = Tenant.objects.create(name="Test Tenant", slug="test-tenant")
+        uid = uuid.uuid4().hex[:8]
+        # Phase 250.5.A.2 — federated import is opt-in per D250.3
+        # (default False on existing tenants). Existing tests that
+        # exercise the federated-import path MUST set the flag True
+        # at fixture time, otherwise the gate at
+        # ``DiscoveryServiceMixin._enforce_federated_import_gates``
+        # rejects with FederatedImportRejected("FEDERATED_IMPORT_DISABLED").
+        self.tenant = Tenant.objects.create(
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
+            federated_import_enabled=True,
+        )
         self.user = User.objects.create_user(
-            email="test@example.com", tenant=self.tenant, status=UserStatus.ACTIVE
+            email=f"test-{uid}@example.com", tenant=self.tenant, status=UserStatus.ACTIVE
         )
         self.service = MarketplaceIntegrationService(
             tenant_id=str(self.tenant.id), user_id=str(self.user.id), request_id="test-request-123"
@@ -138,7 +148,8 @@ class TestFederatedAssetCreation(TestCase):
         self.assertEqual(asset.domain, "finance")
         # When workflow runs it activates the asset; expect ACTIVE (workflow runs and sets status)
         self.assertEqual(asset.status, AssetStatus.ACTIVE)
-        self.assertEqual(asset.visibility, AssetVisibility.PUBLIC)
+        # Visibility derives from status: ACTIVE → INTERNAL, PUBLIC → PUBLIC
+        self.assertEqual(asset.visibility, AssetVisibility.INTERNAL)
         self.assertEqual(asset.source_type, AssetSourceType.FEDERATED)
         self.assertIsNotNone(asset.source_metadata)
         self.assertEqual(asset.source_metadata["connection_id"], str(self.connection.id))
@@ -462,10 +473,8 @@ class TestFederatedAssetCreation(TestCase):
             # Restore original method
             MarketplaceConnectorFactory.create_connector = original_create
             # Cleanup temp file
-            try:
+            with contextlib.suppress(Exception):
                 os.unlink(temp_file.name)
-            except Exception:
-                pass
 
     def test_create_federated_asset_semantic_mapping(self):
         """Test semantic mapping is called for asset and contracts"""
@@ -493,11 +502,9 @@ class TestFederatedAssetCreation(TestCase):
 
         def mock_map_asset(asset, tenant=None, use_cache=True):
             semantic_calls.append(("asset", str(asset.id)))
-            return None
 
         def mock_map_contract(contract, tenant=None, use_cache=True):
             semantic_calls.append(("contract", str(contract.id), contract.original_spec_type))
-            return None
 
         from hub.apps.semantic import utils
 
@@ -552,7 +559,6 @@ class TestFederatedAssetCreation(TestCase):
         )
 
         # Mock a failure during contract creation
-        from hub.apps.contracts.models import Contract
 
         original_create = Contract.objects.create
 
@@ -577,16 +583,16 @@ class TestFederatedAssetCreation(TestCase):
             assets = Asset.objects.filter(name="Error Asset")
             self.assertEqual(assets.count(), 0)
 
-            # Verify no contracts were created
+            # Verify no contracts were created after rollback
             contracts = Contract.objects.filter(tenant=self.tenant)
-            initial_count = contracts.count()
-            # Should be 0 if transaction rolled back properly
+            self.assertEqual(contracts.count(), 0,
+                "No contracts should exist after transaction rollback")
 
         finally:
             Contract.objects.create = original_create
 
     def test_create_federated_asset_missing_name_defaults(self):
-        """Test that missing name defaults to 'Untitled Asset'"""
+        """Test that missing name defaults to a generated name"""
         asset_mapping = MarketplaceAssetMapping(
             asset_data={"description": "Description without name", "key": "no-name-asset-key"},
             source_type=AssetSourceType.FEDERATED,
@@ -1227,7 +1233,8 @@ class TestFederatedAssetCreation(TestCase):
         # Asset is created as DRAFT and workflow is skipped when semantic mapping is skipped
         # So asset should remain DRAFT
         self.assertEqual(asset.status, AssetStatus.DRAFT)
-        self.assertEqual(asset.visibility, AssetVisibility.PUBLIC)
+        # Visibility derives from status: DRAFT → INTERNAL
+        self.assertEqual(asset.visibility, AssetVisibility.INTERNAL)
 
         # STEP 1a: Verify data_strategy is set correctly
         from hub.apps.assets.models import DataStrategy

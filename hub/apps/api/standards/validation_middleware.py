@@ -5,15 +5,14 @@ Validates API requests for consistency and standards compliance.
 """
 
 import json
-from typing import Callable, Optional
+from collections.abc import Callable
 
 import structlog
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.utils.deprecation import MiddlewareMixin
 from rest_framework import status
-from rest_framework.exceptions import ValidationError
 
-from .error_codes import StandardErrorCodes, get_error_code, get_error_message
+from .error_codes import StandardErrorCodes
 from .response_formats import format_error_response
 
 logger = structlog.get_logger(__name__)
@@ -37,7 +36,7 @@ class APIValidationMiddleware(MiddlewareMixin):
         super().__init__(get_response)
         self.get_response = get_response
 
-    def process_request(self, request: HttpRequest) -> Optional[HttpResponse]:
+    def process_request(self, request: HttpRequest) -> HttpResponse | None:
         """
         Process and validate request.
 
@@ -51,11 +50,20 @@ class APIValidationMiddleware(MiddlewareMixin):
         if not request.path.startswith("/api/"):
             return None
 
+        # W3C-spec endpoints accept non-JSON RDF/SPARQL bodies.
+        # Phase 230.12 (REQ-SEM-LDN-001): LDN inbox accepts text/turtle,
+        # application/ld+json, application/rdf+xml, application/n-triples.
+        if "/api/v1/semantic/ldn/inbox/" in request.path or request.path.endswith(
+            "/api/v1/semantic/ldn/inbox"
+        ):
+            return None
+
         # Validate Content-Type for POST/PUT/PATCH
         if request.method in ["POST", "PUT", "PATCH"]:
             content_type = request.META.get("CONTENT_TYPE", "")
             if "application/json" not in content_type and request.body:
                 return self._error_response(
+                    request,
                     StandardErrorCodes.INVALID_FORMAT,
                     "Content-Type must be application/json for POST/PUT/PATCH requests",
                     status.HTTP_400_BAD_REQUEST,
@@ -67,8 +75,9 @@ class APIValidationMiddleware(MiddlewareMixin):
                 json.loads(request.body)
             except json.JSONDecodeError as e:
                 return self._error_response(
+                    request,
                     StandardErrorCodes.INVALID_FORMAT,
-                    f"Invalid JSON in request body: {str(e)}",
+                    f"Invalid JSON in request body: {e!s}",
                     status.HTTP_400_BAD_REQUEST,
                 )
 
@@ -79,7 +88,7 @@ class APIValidationMiddleware(MiddlewareMixin):
 
         return None
 
-    def _validate_query_params(self, request: HttpRequest) -> Optional[HttpResponse]:
+    def _validate_query_params(self, request: HttpRequest) -> HttpResponse | None:
         """
         Validate query parameters.
 
@@ -96,12 +105,14 @@ class APIValidationMiddleware(MiddlewareMixin):
                 page_num = int(page)
                 if page_num < 1:
                     return self._error_response(
+                        request,
                         StandardErrorCodes.VALIDATION_ERROR,
                         "Page number must be >= 1",
                         status.HTTP_400_BAD_REQUEST,
                     )
             except ValueError:
                 return self._error_response(
+                    request,
                     StandardErrorCodes.VALIDATION_ERROR,
                     "Page must be a valid integer",
                     status.HTTP_400_BAD_REQUEST,
@@ -113,18 +124,21 @@ class APIValidationMiddleware(MiddlewareMixin):
                 page_size_num = int(page_size)
                 if page_size_num < 1:
                     return self._error_response(
+                        request,
                         StandardErrorCodes.VALIDATION_ERROR,
                         "Page size must be >= 1",
                         status.HTTP_400_BAD_REQUEST,
                     )
                 if page_size_num > 100:
                     return self._error_response(
+                        request,
                         StandardErrorCodes.VALIDATION_ERROR,
                         "Page size must be <= 100",
                         status.HTTP_400_BAD_REQUEST,
                     )
             except ValueError:
                 return self._error_response(
+                    request,
                     StandardErrorCodes.VALIDATION_ERROR,
                     "Page size must be a valid integer",
                     status.HTTP_400_BAD_REQUEST,
@@ -136,6 +150,7 @@ class APIValidationMiddleware(MiddlewareMixin):
             # Check for invalid characters
             if not all(c.isalnum() or c in ["-", "_", ",", "."] for c in ordering):
                 return self._error_response(
+                    request,
                     StandardErrorCodes.VALIDATION_ERROR,
                     "Invalid characters in ordering parameter",
                     status.HTTP_400_BAD_REQUEST,
@@ -145,6 +160,7 @@ class APIValidationMiddleware(MiddlewareMixin):
 
     def _error_response(
         self,
+        request: HttpRequest,
         error_code: str,
         message: str,
         http_status: int,
@@ -153,6 +169,8 @@ class APIValidationMiddleware(MiddlewareMixin):
         Create standardized error response.
 
         Args:
+            request: The Django HTTP request (used to extract the
+                traceable request_id set by RequestIDMiddleware).
             error_code: Error code
             message: Error message
             http_status: HTTP status code
@@ -160,7 +178,7 @@ class APIValidationMiddleware(MiddlewareMixin):
         Returns:
             JSON error response
         """
-        request_id = getattr(self, "request_id", None)
+        request_id = getattr(request, "request_id", None)
         error_data = format_error_response(
             error_code,
             message,

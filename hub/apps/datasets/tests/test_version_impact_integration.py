@@ -4,8 +4,9 @@ Integration tests for Version Impact Analysis
 Tests for impact analysis in the context of complete workflows.
 """
 
+import uuid
+
 import pytest
-from rest_framework.test import APIClient
 
 from hub.apps.assets.models import Asset, AssetStatus
 from hub.apps.contracts.models import Contract, ContractStatus, OriginalFormat, OriginalSpecType
@@ -35,7 +36,7 @@ class VersionImpactIntegrationTest(DatasetsAPITestBase):
     def test_version_impact_analysis_workflow(self):
         """Test complete version impact analysis workflow"""
         # Create contract
-        contract = Contract.objects.create(
+        Contract.objects.create(
             tenant=self.tenant,
             asset=self.asset,
             version=1,
@@ -97,20 +98,14 @@ class VersionImpactIntegrationTest(DatasetsAPITestBase):
 
     def test_version_impact_integration_failure_nonexistent_dataset(self):
         """Test version impact integration with non-existent dataset (failure scenario)"""
-        import uuid
 
         fake_dataset_id = str(uuid.uuid4())
 
         analyzer = VersionImpactAnalyzer()
 
-        # Should handle non-existent dataset gracefully
-        try:
-            result = analyzer.analyze_impact(fake_dataset_id)
-            # If succeeds, should return result or handle gracefully
-            self.assertIsNone(result) or self.assertIsNotNone(result)
-        except Exception:
-            # If fails, that's acceptable for non-existent dataset
-            pass
+        # Non-existent dataset returns error in result dict
+        result = analyzer.analyze_impact(fake_dataset_id)
+        self.assertIn("error", result)
 
     # ========== EDGE CASES ==========
 
@@ -153,7 +148,7 @@ class VersionImpactIntegrationTest(DatasetsAPITestBase):
 
     # ========== ERROR HANDLING ==========
 
-    def test_version_impact_integration_error_handling(self):
+    def test_version_impact_integration_create_succeeds(self):
         """Test error handling in version impact integration"""
         dataset = Dataset.objects.create(
             tenant=self.tenant,
@@ -167,11 +162,5 @@ class VersionImpactIntegrationTest(DatasetsAPITestBase):
 
         analyzer = VersionImpactAnalyzer()
 
-        # Should handle errors gracefully
-        try:
-            result = analyzer.analyze_impact(str(dataset.id))
-            # Should return result
-            self.assertIsNotNone(result)
-        except Exception:
-            # If raises exception, that's a problem
-            self.fail("analyze_impact should handle errors gracefully")
+        result = analyzer.analyze_impact(str(dataset.id))
+        self.assertIsNotNone(result)

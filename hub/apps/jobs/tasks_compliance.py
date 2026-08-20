@@ -9,6 +9,7 @@ SAVING CHECKPOINT: This module contains Compliance job handlers (< 700 lines per
 from django.utils import timezone
 
 from .models import Job
+from .tasks_base import JobExecutionError
 
 
 def _execute_compliance_run_job(job_obj: Job) -> dict:
@@ -26,8 +27,14 @@ def _execute_compliance_run_job(job_obj: Job) -> dict:
         ConnectionError: If compliance service is unavailable
         Exception: For other errors
     """
-    # Get compliance_run_id from job details or resource_id
-    compliance_run_id = job_obj.details_json.get("compliance_run_id") or job_obj.resource_id
+    # Get compliance_run_id from job details or resource_id.
+    # details_json is a JSONField that defaults to None — guard against
+    # jobs created without populating it (e.g. test fixtures, fast-fail).
+    compliance_run_id = None
+    if isinstance(job_obj.details_json, dict):
+        compliance_run_id = job_obj.details_json.get("compliance_run_id")
+    if not compliance_run_id:
+        compliance_run_id = job_obj.resource_id
 
     # Convert to string if it's a UUID object
     if compliance_run_id:
@@ -84,7 +91,7 @@ def _execute_compliance_run_job(job_obj: Job) -> dict:
                 if compliance_run.regulation_mapping_json
                 else "Compliance run failed"
             )
-            raise Exception(f"Compliance run failed: {error_msg}")
+            raise JobExecutionError(f"Compliance run failed: {error_msg}")
 
         return {
             "status": compliance_run.status.lower(),
@@ -100,4 +107,4 @@ def _execute_compliance_run_job(job_obj: Job) -> dict:
         raise  # Re-raise validation errors
     except Exception as e:
         # Wrap other exceptions
-        raise Exception(f"Compliance run execution failed: {str(e)}") from e
+        raise JobExecutionError(f"Compliance run execution failed: {e!s}") from e

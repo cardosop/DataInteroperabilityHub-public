@@ -1,6 +1,6 @@
 # Consumer Impact Analysis Report
 
-**Generated**: 2025-12-28 11:03:47
+**Generated**: 2026-06-10 19:15:46
 **Task**: 9.6.1.2.6 - Generate consumer impact report
 
 ---
@@ -15,22 +15,22 @@ potential API changes.
 
 | Metric | Count |
 |--------|-------|
-| **Total Endpoints Analyzed** | **1418** |
-| **Total Consumer References** | **10684** |
-| **CRITICAL Priority Endpoints** | **51** |
-| **HIGH Priority Endpoints** | **80** |
-| **MEDIUM Priority Endpoints** | **359** |
-| **LOW Priority Endpoints** | **928** |
+| **Total Endpoints Analyzed** | **1287** |
+| **Total Consumer References** | **7268** |
+| **CRITICAL Priority Endpoints** | **24** |
+| **HIGH Priority Endpoints** | **40** |
+| **MEDIUM Priority Endpoints** | **77** |
+| **LOW Priority Endpoints** | **1146** |
 
 ## Consumer Type Breakdown
 
 | Consumer Type | Count | Description |
 |---------------|-------|-------------|
-| **SDK** | **92** | SDK method calls |
-| **Webhook** | **76** | Webhook endpoint references |
-| **API Client** | **2923** | Direct API client calls |
+| **SDK** | **355** | SDK method calls |
+| **Webhook** | **169** | Webhook endpoint references |
+| **API Client** | **6614** | Direct API client calls |
 | **Reverse Lookup** | **130** | Django reverse() calls |
-| **Hardcoded** | **7463** | Hardcoded endpoint strings |
+| **Hardcoded** | **0** | Hardcoded endpoint strings |
 
 ## CRITICAL Priority Endpoints
 
@@ -38,49 +38,49 @@ potential API changes.
 
 | Endpoint | Impact Score | Consumers | Consumer Types |
 |----------|--------------|-----------|----------------|
-| `/api/v1/assets/assets` | 631.0 | 631 | hardcoded:444, api_client:187 |
-| `/api/v1/contracts/contracts` | 508.0 | 508 | api_client:159, hardcoded:349 |
-| `/api/v1/assets` | 379.0 | 379 | hardcoded:344, api_client:35 |
-| `/api/v1/auth/login` | 312.0 | 312 | hardcoded:237, api_client:75 |
-| `/api/v1/marketplace/listings` | 297.0 | 297 | hardcoded:238, api_client:59 |
-| `/api/v1/tenants/tenants/{self.tenant.id}/config` | 278.0 | 278 | hardcoded:180, api_client:98 |
-| `/api/v1/contracts` | 272.0 | 270 | api_client:51, hardcoded:217, sdk:2 |
-| `/api/v1/search/search` | 207.0 | 208 | api_client:49, hardcoded:154, sdk:1, reverse_lookup:4 |
-| `/api/v1/auth/register` | 201.0 | 201 | hardcoded:159, api_client:42 |
-| `/api/v1/dq/runs` | 199.0 | 199 | hardcoded:158, api_client:41 |
-| `/api/v1/auth/me` | 178.0 | 178 | hardcoded:149, api_client:29 |
-| `/api/v1/assets/{id}/activate` | 168.0 | 168 | hardcoded:168 |
-| `/api/v1/compliance/runs` | 159.0 | 159 | hardcoded:113, api_client:46 |
-| `/api/v1/assets/assets/` | 150.0 | 150 | api_client:56, hardcoded:94 |
-| `/api/v1/datasets` | 134.0 | 134 | hardcoded:129, api_client:5 |
-| `/api/v1/assets/assets/{asset_id}` | 129.0 | 129 | api_client:43, hardcoded:86 |
-| `/api/v1/auth/api-keys` | 129.0 | 129 | hardcoded:112, api_client:17 |
-| `/api/v1/marketplace/orders` | 127.0 | 127 | hardcoded:90, api_client:37 |
-| `/api/v1/auth/refresh` | 120.0 | 120 | hardcoded:94, api_client:26 |
-| `/api/v1/assets/assets/{self.asset.id}` | 119.0 | 119 | hardcoded:80, api_client:39 |
+| `/api/v1/contracts` | 427.0 | 425 | api_client:423, sdk:2 |
+| `/api/v1/assets` | 408.0 | 406 | api_client:404, sdk:2 |
+| `/api/v1/auth/login` | 202.0 | 201 | api_client:200, sdk:1 |
+| `/api/v1/compliance/runs` | 118.0 | 116 | api_client:114, sdk:2 |
+| `/api/v1/marketplace/listings` | 115.0 | 113 | api_client:111, sdk:2 |
+| `/api/v1/contracts/products` | 114.0 | 113 | api_client:112, sdk:1 |
+| `/api/v1/tenants/{self.tenant.id}/config` | 104.0 | 104 | api_client:104 |
+| `/api/v1/dq/runs` | 96.0 | 94 | api_client:92, sdk:2 |
+| `/api/v1/files/init` | 95.0 | 95 | api_client:95 |
+| `/api/v1/auth/register` | 93.0 | 92 | api_client:91, sdk:1 |
+| `/api/v1/datasets` | 90.0 | 88 | api_client:86, sdk:2 |
+| `/api/v1/auth/me` | 75.0 | 73 | api_client:71, sdk:2 |
+| `/api/v1/contracts/{self.contract.id}` | 73.0 | 73 | api_client:73 |
+| `/api/v1/webhooks/webhooks` | 71.0 | 55 | api_client:25, webhook:28, sdk:2 |
+| `/api/v1/contracts/{contract.id}` | 70.0 | 70 | api_client:70 |
+| `/api/v1/search/search` | 62.0 | 63 | api_client:58, reverse_lookup:4, sdk:1 |
+| `/api/v1/jobs` | 60.0 | 59 | api_client:58, sdk:1 |
+| `/api/v1/tenants/{self.tenant1.id}/config` | 59.0 | 59 | api_client:59 |
+| `/api/v1/assets/{asset_id}` | 57.0 | 54 | api_client:51, sdk:3 |
+| `/api/v1/auth/refresh` | 56.0 | 56 | api_client:56 |
 
 ### Breakdown by Consumer Type
 
-#### API_CLIENT (1 endpoints)
+#### API_CLIENT (23 endpoints)
 
 | Endpoint | Impact Score | Consumers |
 |----------|--------------|-----------|
-| `/api/v1/tenants/tenants/{self.tenant1.id}/config` | 103.0 | 103 |
+| `/api/v1/contracts` | 427.0 | 425 |
+| `/api/v1/assets` | 408.0 | 406 |
+| `/api/v1/auth/login` | 202.0 | 201 |
+| `/api/v1/compliance/runs` | 118.0 | 116 |
+| `/api/v1/marketplace/listings` | 115.0 | 113 |
+| `/api/v1/contracts/products` | 114.0 | 113 |
+| `/api/v1/tenants/{self.tenant.id}/config` | 104.0 | 104 |
+| `/api/v1/dq/runs` | 96.0 | 94 |
+| `/api/v1/files/init` | 95.0 | 95 |
+| `/api/v1/auth/register` | 93.0 | 92 |
 
-#### HARDCODED (50 endpoints)
+#### WEBHOOK (1 endpoints)
 
 | Endpoint | Impact Score | Consumers |
 |----------|--------------|-----------|
-| `/api/v1/assets/assets` | 631.0 | 631 |
-| `/api/v1/contracts/contracts` | 508.0 | 508 |
-| `/api/v1/assets` | 379.0 | 379 |
-| `/api/v1/auth/login` | 312.0 | 312 |
-| `/api/v1/marketplace/listings` | 297.0 | 297 |
-| `/api/v1/tenants/tenants/{self.tenant.id}/config` | 278.0 | 278 |
-| `/api/v1/contracts` | 272.0 | 270 |
-| `/api/v1/search/search` | 207.0 | 208 |
-| `/api/v1/auth/register` | 201.0 | 201 |
-| `/api/v1/dq/runs` | 199.0 | 199 |
+| `/api/v1/webhooks/webhooks` | 71.0 | 55 |
 
 ## HIGH Priority Endpoints
 
@@ -88,53 +88,49 @@ potential API changes.
 
 | Endpoint | Impact Score | Consumers | Consumer Types |
 |----------|--------------|-----------|----------------|
-| `/api/v1/tenants/tenants` | 49.0 | 49 | api_client:17, hardcoded:32 |
-| `/api/v1/tenants` | 48.0 | 48 | hardcoded:46, api_client:2 |
-| `/api/v1/assets/assets/{asset_id}/activate` | 47.0 | 47 | api_client:21, hardcoded:26 |
-| `/api/v1/transformation/pipelines/{pipeline_id}` | 47.0 | 44 | api_client:19, hardcoded:22, sdk:3 |
-| `/api/v1/social/communities` | 47.0 | 47 | hardcoded:47 |
-| `/api/v1/assets/assets/{asset.id}` | 46.0 | 46 | api_client:18, hardcoded:28 |
-| `/api/v1/developer/plugins` | 46.0 | 46 | hardcoded:45, api_client:1 |
-| `/api/v1/developer/sdk` | 46.0 | 46 | api_client:2, hardcoded:44 |
-| `/api/v1/datasets/datasets/{self.dataset.id}` | 45.0 | 45 | api_client:15, hardcoded:30 |
-| `/api/v1/audit/audit-events/` | 43.0 | 43 | hardcoded:26, api_client:17 |
-| `/api/v1/tenants/{id}` | 43.0 | 43 | hardcoded:43 |
-| `/api/v1/search` | 42.0 | 42 | hardcoded:42 |
-| `/api/v1/virtualization/datasets` | 42.0 | 40 | hardcoded:14, api_client:24, sdk:2 |
-| `/api/v1/jobs/jobs/{job.id}/cancel` | 41.0 | 41 | hardcoded:22, api_client:19 |
-| `/api/v1/openapi.json` | 41.0 | 41 | hardcoded:36, api_client:5 |
-| `/api/v1/social/comments` | 41.0 | 41 | hardcoded:41 |
-| `/api/v1/contracts/contracts/{self.contract.id}/validate` | 40.0 | 40 | api_client:18, hardcoded:22 |
-| `/api/v1/auth/password-reset` | 40.0 | 40 | hardcoded:35, api_client:5 |
-| `/api/v1/users/roles/{id}` | 40.0 | 40 | hardcoded:40 |
-| `/api/v1/contracts/` | 39.0 | 39 | hardcoded:35, api_client:4 |
+| `/api/v1/assets/{self.asset.id}` | 49.0 | 49 | api_client:49 |
+| `/api/v1/assets/{asset.id}/activate` | 46.0 | 46 | api_client:46 |
+| `/api/v1/contracts/{contract_id}` | 45.0 | 42 | api_client:39, sdk:3 |
+| `/api/v1/audit/audit-events/export/` | 41.0 | 41 | api_client:41 |
+| `/api/v1/assets/{asset.id}` | 39.0 | 39 | api_client:39 |
+| `/api/v1/virtualization/datasets` | 39.0 | 37 | api_client:35, sdk:2 |
+| `/api/v1/audit/audit-events/` | 39.0 | 39 | api_client:39 |
+| `/api/v1/integrations/marketplace/connections` | 38.0 | 36 | api_client:34, sdk:2 |
+| `/api/v1/assets/{asset_id}/activate` | 37.0 | 36 | api_client:35, sdk:1 |
+| `/api/v1/marketplace/listings/{listing_id}` | 36.0 | 34 | api_client:32, sdk:2 |
+| `/api/v1/openapi.json` | 35.0 | 35 | api_client:35 |
+| `/api/v1/auth/api-keys` | 35.0 | 35 | api_client:35 |
+| `/api/v1/integrations/marketplace/sync` | 32.0 | 28 | api_client:24, sdk:4 |
+| `/api/v1/jobs/{job.id}/cancel` | 31.0 | 31 | api_client:31 |
+| `/api/v1/users` | 30.0 | 30 | api_client:30 |
+| `/api/v1/contracts/{self.contract.id}/export` | 30.0 | 30 | api_client:30 |
+| `/api/v1/tenants` | 29.0 | 29 | api_client:29 |
+| `/api/v1/contracts/` | 28.0 | 28 | api_client:28 |
+| `/api/v1/datasets/{self.dataset.id}` | 28.0 | 28 | api_client:28 |
+| `/api/v1/auth/logout` | 27.0 | 26 | api_client:25, sdk:1 |
 
 ### Breakdown by Consumer Type
 
-#### API_CLIENT (5 endpoints)
+#### API_CLIENT (39 endpoints)
 
 | Endpoint | Impact Score | Consumers |
 |----------|--------------|-----------|
-| `/api/v1/virtualization/datasets` | 42.0 | 40 |
-| `/api/v1/marketplace/listings/{self.listing.id}/download` | 26.0 | 26 |
-| `/api/v1/contracts/contracts/{self.contract.id}/export` | 23.0 | 23 |
-| `/api/v1/contracts/contracts/{self.contract_without_original.id}/download` | 20.0 | 20 |
-| `/api/v1/contracts/contracts/{self.contract_without_original.id}/export` | 20.0 | 20 |
+| `/api/v1/assets/{self.asset.id}` | 49.0 | 49 |
+| `/api/v1/assets/{asset.id}/activate` | 46.0 | 46 |
+| `/api/v1/contracts/{contract_id}` | 45.0 | 42 |
+| `/api/v1/audit/audit-events/export/` | 41.0 | 41 |
+| `/api/v1/assets/{asset.id}` | 39.0 | 39 |
+| `/api/v1/virtualization/datasets` | 39.0 | 37 |
+| `/api/v1/audit/audit-events/` | 39.0 | 39 |
+| `/api/v1/integrations/marketplace/connections` | 38.0 | 36 |
+| `/api/v1/assets/{asset_id}/activate` | 37.0 | 36 |
+| `/api/v1/marketplace/listings/{listing_id}` | 36.0 | 34 |
 
-#### HARDCODED (75 endpoints)
+#### WEBHOOK (1 endpoints)
 
 | Endpoint | Impact Score | Consumers |
 |----------|--------------|-----------|
-| `/api/v1/tenants/tenants` | 49.0 | 49 |
-| `/api/v1/tenants` | 48.0 | 48 |
-| `/api/v1/assets/assets/{asset_id}/activate` | 47.0 | 47 |
-| `/api/v1/transformation/pipelines/{pipeline_id}` | 47.0 | 44 |
-| `/api/v1/social/communities` | 47.0 | 47 |
-| `/api/v1/assets/assets/{asset.id}` | 46.0 | 46 |
-| `/api/v1/developer/plugins` | 46.0 | 46 |
-| `/api/v1/developer/sdk` | 46.0 | 46 |
-| `/api/v1/datasets/datasets/{self.dataset.id}` | 45.0 | 45 |
-| `/api/v1/audit/audit-events/` | 43.0 | 43 |
+| `/api/v1/webhooks` | 25.0 | 19 |
 
 ## MEDIUM Priority Endpoints
 
@@ -142,73 +138,64 @@ potential API changes.
 
 | Endpoint | Impact Score | Consumers | Consumer Types |
 |----------|--------------|-----------|----------------|
-| `/api/v1/observability/incidents` | 19.0 | 19 | hardcoded:15, api_client:4 |
-| `/api/v1/dq/runs/{id}` | 19.0 | 19 | hardcoded:19 |
-| `/api/v1/contracts/{id}/lint` | 19.0 | 19 | hardcoded:19 |
-| `/api/v1/resources/` | 19.0 | 19 | hardcoded:19 |
-| `/api/v1/files/init-upload` | 18.0 | 18 | hardcoded:12, api_client:6 |
-| `/api/v1/compliance/runs/{self.compliance_run.id}` | 18.0 | 18 | api_client:6, hardcoded:12 |
-| `/api/v1/files/files/{self.file_obj.id}/complete` | 18.0 | 18 | hardcoded:12, api_client:6 |
-| `/api/v1/marketplace/listings/{listing_id}/publish` | 18.0 | 18 | hardcoded:12, api_client:6 |
-| `/api/v1/users/users/invite` | 18.0 | 18 | hardcoded:13, api_client:5 |
-| `/api/v1/files/files/{file.id}` | 18.0 | 18 | hardcoded:12, api_client:6 |
-| `/api/v1/mesh/domains` | 18.0 | 16 | hardcoded:14, sdk:2 |
-| `/api/v1/contracts/{id}/export/` | 18.0 | 18 | hardcoded:18 |
-| `/api/v1/auth` | 18.0 | 18 | hardcoded:18 |
-| `/api/v1/compliance/runs/<uuid:id>` | 18.0 | 18 | hardcoded:18 |
-| `/api/v1/semantic` | 18.0 | 18 | hardcoded:18 |
-| `/api/v1/health` | 17.0 | 17 | hardcoded:16, api_client:1 |
-| `/api/v1/virtualization/queries` | 17.0 | 16 | api_client:5, hardcoded:10, sdk:1 |
-| `/api/v1/users/users/{id}` | 17.0 | 17 | hardcoded:17 |
-| `/api/v1/hub.apps.webhooks.service.requests.post` | 16.5 | 11 | webhook:11 |
-| `/api/v1/nonexistent` | 16.0 | 16 | api_client:6, hardcoded:10 |
+| `/api/v1/hub.apps.webhooks.service_client.WebhookDeliveryClient` | 19.5 | 13 | webhook:13 |
+| `/api/v1/billing/subscription/current` | 19.0 | 17 | api_client:15, sdk:2 |
+| `/api/v1/files` | 19.0 | 17 | api_client:15, sdk:2 |
+| `/api/v1/assets/data-first` | 19.0 | 19 | api_client:19 |
+| `/api/v1/scheduled-exports` | 19.0 | 17 | api_client:15, sdk:2 |
+| `/api/v1/governance/retention-policies` | 19.0 | 17 | api_client:15, sdk:2 |
+| `/api/v1/social/communities` | 19.0 | 18 | api_client:17, sdk:1 |
+| `/api/v1/scheduled-ingestions/internal/runs` | 19.0 | 19 | api_client:19 |
+| `/api/v1/capabilities` | 19.0 | 18 | api_client:17, sdk:1 |
+| `/api/v1/tenants/me/config` | 19.0 | 19 | api_client:19 |
+| `/api/v1/transformation/pipelines` | 19.0 | 17 | api_client:15, sdk:2 |
+| `/api/v1/semantic/graphql` | 19.0 | 18 | api_client:17, sdk:1 |
+| `/api/v1/api-docs/openapi.json` | 18.0 | 18 | api_client:18 |
+| `/api/v1/users/me/erasure-requests/request-erasure` | 18.0 | 17 | api_client:16, sdk:1 |
+| `/api/v1/ai/schema-matching` | 18.0 | 17 | api_client:16, sdk:1 |
+| `/api/v1/integrations/marketplace/mappings` | 18.0 | 16 | api_client:14, sdk:2 |
+| `/api/v1/webhooks/webhooks/{webhook.id}` | 17.5 | 14 | api_client:7, webhook:7 |
+| `/api/v1/files/{file_id}` | 17.0 | 15 | api_client:13, sdk:2 |
+| `/api/v1/marketplace/listings/search` | 17.0 | 17 | api_client:17 |
+| `/api/v1/social/reviews` | 17.0 | 15 | api_client:13, sdk:2 |
 
 ### Breakdown by Consumer Type
 
-#### API_CLIENT (11 endpoints)
+#### API_CLIENT (71 endpoints)
 
 | Endpoint | Impact Score | Consumers |
 |----------|--------------|-----------|
-| `/api/v1/api-docs/openapi.json` | 15.0 | 15 |
-| `/api/v1/virtualization/datasets/{dataset.id}` | 15.0 | 15 |
-| `/api/v1/virtualization/datasets/` | 14.0 | 14 |
-| `/api/v1/contracts/contracts/{self.contract.id}/download` | 14.0 | 14 |
-| `/api/v1/marketplace/listings/{listing.id}` | 13.0 | 13 |
-| `/api/v1/users/users/{user_id}` | 13.0 | 13 |
-| `/api/v1/localhost:8000/api/v1` | 13.0 | 13 |
-| `/api/v1/tenants/tenants/{tenant.id}` | 12.0 | 12 |
-| `/api/v1/resource/123` | 11.0 | 11 |
-| `/api/v1/contracts/contracts/{contract.id}/validate` | 10.0 | 10 |
+| `/api/v1/billing/subscription/current` | 19.0 | 17 |
+| `/api/v1/files` | 19.0 | 17 |
+| `/api/v1/assets/data-first` | 19.0 | 19 |
+| `/api/v1/scheduled-exports` | 19.0 | 17 |
+| `/api/v1/governance/retention-policies` | 19.0 | 17 |
+| `/api/v1/social/communities` | 19.0 | 18 |
+| `/api/v1/scheduled-ingestions/internal/runs` | 19.0 | 19 |
+| `/api/v1/capabilities` | 19.0 | 18 |
+| `/api/v1/tenants/me/config` | 19.0 | 19 |
+| `/api/v1/transformation/pipelines` | 19.0 | 17 |
 
-#### HARDCODED (343 endpoints)
-
-| Endpoint | Impact Score | Consumers |
-|----------|--------------|-----------|
-| `/api/v1/observability/incidents` | 19.0 | 19 |
-| `/api/v1/dq/runs/{id}` | 19.0 | 19 |
-| `/api/v1/contracts/{id}/lint` | 19.0 | 19 |
-| `/api/v1/resources/` | 19.0 | 19 |
-| `/api/v1/files/init-upload` | 18.0 | 18 |
-| `/api/v1/compliance/runs/{self.compliance_run.id}` | 18.0 | 18 |
-| `/api/v1/files/files/{self.file_obj.id}/complete` | 18.0 | 18 |
-| `/api/v1/marketplace/listings/{listing_id}/publish` | 18.0 | 18 |
-| `/api/v1/users/users/invite` | 18.0 | 18 |
-| `/api/v1/files/files/{file.id}` | 18.0 | 18 |
-
-#### REVERSE_LOOKUP (4 endpoints)
+#### REVERSE_LOOKUP (3 endpoints)
 
 | Endpoint | Impact Score | Consumers |
 |----------|--------------|-----------|
 | `/api/v1/contract/link/odps` | 12.0 | 24 |
 | `/api/v1/domain` | 12.0 | 24 |
-| `/api/v1/virtualization/topology` | 12.0 | 15 |
 | `/api/v1/contract/create/product` | 10.0 | 20 |
 
-#### WEBHOOK (1 endpoints)
+#### SDK (1 endpoints)
 
 | Endpoint | Impact Score | Consumers |
 |----------|--------------|-----------|
-| `/api/v1/hub.apps.webhooks.service.requests.post` | 16.5 | 11 |
+| `/api/v1/ml/inference/deployments` | 11.0 | 7 |
+
+#### WEBHOOK (2 endpoints)
+
+| Endpoint | Impact Score | Consumers |
+|----------|--------------|-----------|
+| `/api/v1/hub.apps.webhooks.service_client.WebhookDeliveryClient` | 19.5 | 13 |
+| `/api/v1/.deliver_webhook_with_response` | 16.5 | 11 |
 
 ## LOW Priority Endpoints
 
@@ -217,64 +204,50 @@ potential API changes.
 | Endpoint | Impact Score | Consumers | Consumer Types |
 |----------|--------------|-----------|----------------|
 | `/api/v1/domain/{id}` | 9.0 | 18 | reverse_lookup:18 |
-| `/api/v1/assets/assets/invalid-uuid` | 9.0 | 9 | hardcoded:6, api_client:3 |
-| `/api/v1/files/files/{fake_id}` | 9.0 | 9 | hardcoded:6, api_client:3 |
-| `/api/v1/compliance/compliance-runs/{self.compliance_run_id}` | 9.0 | 9 | hardcoded:6, api_client:3 |
-| `/api/v1/marketplace/orders/{order_id}` | 9.0 | 9 | hardcoded:6, api_client:3 |
-| `/api/v1/marketplace/orders/` | 9.0 | 9 | hardcoded:6, api_client:3 |
-| `/api/v1/auth/api-keys/{api_key.id}` | 9.0 | 9 | hardcoded:6, api_client:3 |
-| `/api/v1/compliance/compliance-runs/{compliance_run_id}` | 9.0 | 9 | hardcoded:6, api_client:3 |
-| `/api/v1/access/access-requests` | 9.0 | 9 | api_client:3, hardcoded:6 |
-| `/api/v1/users/users/{user.id}/roles` | 9.0 | 9 | hardcoded:6, api_client:3 |
-| `/api/v1/users/users/` | 9.0 | 9 | api_client:3, hardcoded:6 |
-| `/api/v1/datasets/datasets/{self.dataset_v1.id}/versions` | 9.0 | 9 | hardcoded:6, api_client:3 |
-| `/api/v1/dq/dq-runs/{dq_run_id}` | 9.0 | 9 | api_client:3, hardcoded:6 |
-| `/api/v1/assets/assets/{self.asset.id}/health-score` | 9.0 | 9 | api_client:3, hardcoded:6 |
-| `/api/v1/contracts/contracts/{self.contract_id}/lineage/visualization` | 9.0 | 9 | hardcoded:6, api_client:3 |
-| `/api/v1/contracts/contracts/{self.contract_id}/impact-analysis` | 9.0 | 9 | api_client:3, hardcoded:6 |
-| `/api/v1/semantic/semantic-resources/{semantic_resource.id}` | 9.0 | 9 | api_client:3, hardcoded:6 |
-| `/api/v1/observability/pipelines` | 9.0 | 9 | hardcoded:7, api_client:2 |
-| `/api/v1/mesh/topology` | 9.0 | 8 | hardcoded:7, sdk:1 |
-| `/api/v1/users/invite` | 9.0 | 9 | hardcoded:9 |
+| `/api/v1/tenants/{self.tenant.id}` | 9.0 | 9 | api_client:9 |
+| `/api/v1/10.255.255.1/api/v1/health` | 9.0 | 9 | api_client:9 |
+| `/api/v1/{html_error_server}/api/v1/assets` | 9.0 | 9 | api_client:9 |
+| `/api/v1/{slow_server}/api/v1/health` | 9.0 | 9 | api_client:9 |
+| `/api/v1/{malformed_server}/api/v1/assets` | 9.0 | 9 | api_client:9 |
+| `/api/v1/127.0.0.1:{port}/api/v1/assets` | 9.0 | 9 | api_client:9 |
+| `/api/v1/files/{file_id}/download` | 9.0 | 8 | api_client:7, sdk:1 |
+| `/api/v1/scheduled-ingestions/{ingestion.id}` | 9.0 | 9 | api_client:9 |
+| `/api/v1/dq/runs/{dq_run_id}` | 9.0 | 9 | api_client:9 |
+| `/api/v1/tenants/onboarding` | 9.0 | 9 | api_client:9 |
+| `/api/v1/marketplace/entitlements` | 9.0 | 8 | api_client:7, sdk:1 |
+| `/api/v1/localhost:8000/api/v1/ml/models` | 9.0 | 9 | api_client:9 |
+| `/api/v1/contracts/{contract_id}/migrate` | 9.0 | 9 | api_client:9 |
+| `/api/v1/semantic/context.jsonld` | 9.0 | 9 | api_client:9 |
+| `/api/v1/users/{self.regular_user.id}` | 9.0 | 9 | api_client:9 |
+| `/api/v1/versioning/versions` | 9.0 | 9 | api_client:9 |
+| `/api/v1/consent/consent-purposes/{self.purpose.id}` | 9.0 | 9 | api_client:9 |
+| `/api/v1/governance/access-requests/{self.ar.id}/approve` | 9.0 | 9 | api_client:9 |
+| `/api/v1/resource/123` | 9.0 | 9 | api_client:9 |
 
 ### Breakdown by Consumer Type
 
-#### API_CLIENT (143 endpoints)
+#### API_CLIENT (861 endpoints)
 
 | Endpoint | Impact Score | Consumers |
 |----------|--------------|-----------|
+| `/api/v1/tenants/{self.tenant.id}` | 9.0 | 9 |
+| `/api/v1/10.255.255.1/api/v1/health` | 9.0 | 9 |
+| `/api/v1/{html_error_server}/api/v1/assets` | 9.0 | 9 |
+| `/api/v1/{slow_server}/api/v1/health` | 9.0 | 9 |
+| `/api/v1/{malformed_server}/api/v1/assets` | 9.0 | 9 |
+| `/api/v1/127.0.0.1:{port}/api/v1/assets` | 9.0 | 9 |
+| `/api/v1/files/{file_id}/download` | 9.0 | 8 |
 | `/api/v1/scheduled-ingestions/{ingestion.id}` | 9.0 | 9 |
-| `/api/v1/tenants/tenants/{fake_tenant_id}/config` | 9.0 | 9 |
-| `/api/v1/contracts/contracts/{self.odcs_contract.id}/generate-odps` | 9.0 | 9 |
-| `/api/v1/transformation/pipelines/{pipeline.id}` | 7.0 | 7 |
-| `/api/v1/contracts/{self.contract.id}/export` | 7.0 | 7 |
-| `/api/v1/contracts/contracts/{self.odps_contract.id}/product-details` | 7.0 | 7 |
-| `/api/v1/virtualization/queries/{self.query_execution.id}` | 6.0 | 6 |
-| `/api/v1/transformation/pipelines/{other_pipeline.id}` | 6.0 | 6 |
-| `/api/v1/contracts/contracts/{odcs_contract.id}/link-odps` | 6.0 | 6 |
-| `/api/v1/scheduled-ingestions/{ingestion.id}/trigger` | 5.0 | 5 |
+| `/api/v1/dq/runs/{dq_run_id}` | 9.0 | 9 |
+| `/api/v1/tenants/onboarding` | 9.0 | 9 |
 
-#### HARDCODED (682 endpoints)
-
-| Endpoint | Impact Score | Consumers |
-|----------|--------------|-----------|
-| `/api/v1/assets/assets/invalid-uuid` | 9.0 | 9 |
-| `/api/v1/files/files/{fake_id}` | 9.0 | 9 |
-| `/api/v1/compliance/compliance-runs/{self.compliance_run_id}` | 9.0 | 9 |
-| `/api/v1/marketplace/orders/{order_id}` | 9.0 | 9 |
-| `/api/v1/marketplace/orders/` | 9.0 | 9 |
-| `/api/v1/auth/api-keys/{api_key.id}` | 9.0 | 9 |
-| `/api/v1/compliance/compliance-runs/{compliance_run_id}` | 9.0 | 9 |
-| `/api/v1/access/access-requests` | 9.0 | 9 |
-| `/api/v1/users/users/{user.id}/roles` | 9.0 | 9 |
-| `/api/v1/users/users/` | 9.0 | 9 |
-
-#### REVERSE_LOOKUP (30 endpoints)
+#### REVERSE_LOOKUP (31 endpoints)
 
 | Endpoint | Impact Score | Consumers |
 |----------|--------------|-----------|
 | `/api/v1/domain/{id}` | 9.0 | 18 |
 | `/api/v1/contract/impact/analysis` | 6.0 | 12 |
+| `/api/v1/search/suggestions` | 5.0 | 6 |
 | `/api/v1/topology` | 5.0 | 10 |
 | `/api/v1/virtual/dataset` | 5.0 | 10 |
 | `/api/v1/virtual/dataset/{id}` | 5.0 | 10 |
@@ -282,1184 +255,978 @@ potential API changes.
 | `/api/v1/domain/apply/policy` | 4.0 | 8 |
 | `/api/v1/domain/remove/policy` | 4.0 | 8 |
 | `/api/v1/domain/check/compliance` | 4.0 | 8 |
-| `/api/v1/query/execution` | 4.0 | 8 |
 
-#### SDK (34 endpoints)
+#### SDK (166 endpoints)
 
 | Endpoint | Impact Score | Consumers |
 |----------|--------------|-----------|
+| `/api/v1/scheduled-exports/{export_id}` | 8.0 | 5 |
 | `/api/v1/virtualization/datasets/{dataset_id}` | 7.0 | 4 |
-| `/api/v1/mesh/domains/{domain_id}` | 6.0 | 3 |
-| `/api/v1/transformation/wrangling/{session_id}/undo` | 4.0 | 3 |
-| `/api/v1/governance/retention-policies/{policy_id}` | 4.0 | 2 |
-| `/api/v1/transformation/previews/{preview_id}` | 3.0 | 2 |
-| `/api/v1/transformation/wrangling/{session_id}/redo` | 3.0 | 2 |
-| `/api/v1/mesh/topology/{domain_id}` | 3.0 | 2 |
-| `/api/v1/mesh/domains/{domain_id}/policies` | 3.0 | 2 |
-| `/api/v1/mesh/domains/{domain_id}/policies/{policy_id}` | 3.0 | 2 |
-| `/api/v1/mesh/domains/{domain_id}/compliance/check` | 3.0 | 2 |
+| `/api/v1/transformation/pipelines/{pipeline_id}` | 7.0 | 4 |
+| `/api/v1/integrations/marketplace/connections/{connection_id}` | 7.0 | 4 |
+| `/api/v1/ml/models/{model_id}` | 7.0 | 4 |
+| `/api/v1/ml/inference/ab-tests` | 6.0 | 4 |
+| `/api/v1/integrations/connections/{conn_id}` | 6.0 | 3 |
+| `/api/v1/lineage-subscriptions/{sub_id}` | 6.0 | 3 |
+| `/api/v1/billing/subscription/ml/current` | 6.0 | 3 |
+| `/api/v1/{DPIA_PREFIX}/{dpia_id}` | 6.0 | 3 |
 
-#### WEBHOOK (39 endpoints)
+#### WEBHOOK (88 endpoints)
 
 | Endpoint | Impact Score | Consumers |
 |----------|--------------|-----------|
-| `/api/v1/{webhook.url}` | 3.0 | 2 |
-| `/api/v1/example.com/webhook` | 3.0 | 2 |
-| `/api/v1/Test trigger_odps_webhook raises error for non-ODPS event type` | 3.0 | 2 |
-| `/api/v1/Test _deliver_webhook raises error for inactive webhook` | 3.0 | 2 |
-| `/api/v1/Test _deliver_webhook raises error when webhook doesn` | 3.0 | 2 |
-| `/api/v1/WebhookDeliveryService|trigger_webhook|deliver_webhook` | 1.5 | 1 |
-| `/api/v1/webhook` | 1.5 | 1 |
-| `/api/v1/Test that webhook service references were found` | 1.5 | 1 |
-| `/api/v1/No webhook service references found` | 1.5 | 1 |
-| `/api/v1/mesh_webhook_triggered_from_event` | 1.5 | 1 |
+| `/api/v1/webhook` | 7.5 | 5 |
+| `/api/v1/hub.apps.webhooks.ssrf_guard.socket.getaddrinfo` | 7.5 | 5 |
+| `/api/v1/trigger_webhook` | 6.0 | 4 |
+| `/api/v1/hub.apps.webhooks.service` | 6.0 | 4 |
+| `/api/v1/hub.apps.webhooks.odps_event_subscriber.WebhookDeliveryService.trigger_odps_webhook` | 6.0 | 4 |
+| `/api/v1/webhooks/webhook-deliveries` | 5.0 | 4 |
+| `/api/v1/example.com/webhook` | 4.5 | 3 |
+| `/api/v1/webhooks/{self.webhook_a.id}` | 4.5 | 3 |
+| `/api/v1/.deliver_webhook` | 4.5 | 3 |
+| `/api/v1/webhook.test` | 4.5 | 3 |
 
 ## Detailed Consumer References
 
 ### By Endpoint
 
-#### `/api/v1/assets/assets`
+#### `/api/v1/contracts`
 
-- **Impact Score**: 631.0
+- **Impact Score**: 427.0
 - **Priority**: CRITICAL
-- **Total Consumers**: 631
-- **Consumer Types**: hardcoded:444, api_client:187
+- **Total Consumers**: 425
+- **Consumer Types**: api_client:423, sdk:2
 
 **Consumers:**
 
-- **HARDCODED** (444 references):
-  - `tests/regression/test_middleware.py:59`
-  - `tests/regression/test_middleware.py:59`
-  - `tests/e2e/test_api_usability_comprehensive.py:793`
-  - `tests/e2e/test_api_usability_comprehensive.py:793`
-  - `tests/e2e/test_auth_authorization_comprehensive.py:414`
-  - ... and 439 more
-- **API_CLIENT** (187 references):
-  - `tests/e2e/test_auth_authorization_comprehensive.py:407`
-  - `tests/regression/test_middleware.py:205`
-  - `tests/e2e/test_auth_authorization_comprehensive.py:942`
-  - `tests/integration/test_asset_apis_comprehensive.py:1803`
-  - `tests/regression/test_tenant_isolation.py:324`
-  - ... and 182 more
-
-#### `/api/v1/contracts/contracts`
-
-- **Impact Score**: 508.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 508
-- **Consumer Types**: api_client:159, hardcoded:349
-
-**Consumers:**
-
-- **API_CLIENT** (159 references):
-  - `tests/integration/test_contract_apis_comprehensive.py:548`
-  - `tests/integration/test_contract_apis_comprehensive.py:516`
-  - `tests/integration/test_api_edge_cases.py:576`
-  - `tests/e2e/test_contract_first_flow.py:121`
-  - `tests/e2e/test_persona_data_engineer_comprehensive.py:880`
-  - ... and 154 more
-- **HARDCODED** (349 references):
-  - `tests/e2e/test_persona_data_consumer.py:143`
-  - `tests/e2e/test_persona_data_consumer.py:143`
-  - `tests/integration/test_contract_apis_comprehensive.py:346`
-  - `tests/integration/test_contract_apis_comprehensive.py:346`
-  - `tests/integration/test_contract_apis_comprehensive.py:532`
-  - ... and 344 more
+- **API_CLIENT** (423 references):
+  - `tests/performance/locust_stress_test.py:238`
+  - `hub/apps/contracts/tests/test_views_filtering_sorting.py:131`
+  - `tests/integration/test_contract_apis_comprehensive.py:1170`
+  - `hub/apps/contracts/tests/test_odps_api_schema_validation.py:1089`
+  - `hub/apps/contracts/tests/test_api_filtering_sorting_consistency.py:395`
+  - ... and 418 more
+- **SDK** (2 references):
+  - `sdk/python/datahub_interoperability/contracts.py:530`
+  - `sdk/python/datahub_interoperability/contracts.py:452`
 
 #### `/api/v1/assets`
 
-- **Impact Score**: 379.0
+- **Impact Score**: 408.0
 - **Priority**: CRITICAL
-- **Total Consumers**: 379
-- **Consumer Types**: hardcoded:344, api_client:35
+- **Total Consumers**: 406
+- **Consumer Types**: api_client:404, sdk:2
 
 **Consumers:**
 
-- **HARDCODED** (344 references):
-  - `docs/api-audit/endpoint-inventory-current.json:1957`
-  - `docs/api-audit/endpoint-inventory-current.json:1957`
-  - `docs/api-audit/GAP_ANALYSIS_SUMMARY.md:112`
-  - `docs/api-audit/GAP_ANALYSIS_SUMMARY.md:112`
-  - `docs/api-audit/api-testing-plan.md:815`
-  - ... and 339 more
-- **API_CLIENT** (35 references):
-  - `tests/uat/test_user_acceptance_django6.py:118`
-  - `tests/integration/test_services_django6.py:97`
-  - `hub/apps/rate_limiting/tests/test_integration.py:55`
-  - `tests/performance/locust_job_queue_throughput.py:208`
-  - `tests/uat/test_no_user_facing_changes_django6.py:66`
-  - ... and 30 more
+- **API_CLIENT** (404 references):
+  - `hub/apps/integrations/tests/security/test_idor.py:295`
+  - `tests/e2e/test_phase25_tenant_onboarding_e2e.py:133`
+  - `hub/apps/integrations/tests/security/test_idor.py:316`
+  - `hub/apps/assets/tests/test_idempotency.py:137`
+  - `tests/e2e/test_security_comprehensive.py:627`
+  - ... and 399 more
+- **SDK** (2 references):
+  - `sdk/python/datahub_interoperability/assets.py:31`
+  - `sdk/python/datahub_interoperability/assets.py:60`
 
 #### `/api/v1/auth/login`
 
-- **Impact Score**: 312.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 312
-- **Consumer Types**: hardcoded:237, api_client:75
-
-**Consumers:**
-
-- **HARDCODED** (237 references):
-  - `docs/api-audit/generate-api-timeline.py:285`
-  - `tests/regression/test_auth_authorization.py:81`
-  - `tests/regression/test_auth_authorization.py:81`
-  - `tests/integration/test_auth_apis_comprehensive.py:882`
-  - `tests/integration/test_auth_apis_comprehensive.py:882`
-  - ... and 232 more
-- **API_CLIENT** (75 references):
-  - `tests/e2e/test_auth_authorization_comprehensive.py:922`
-  - `tests/e2e/test_auth_authorization_comprehensive.py:675`
-  - `tests/integration/test_auth_apis_comprehensive.py:1242`
-  - `tests/integration/test_auth_apis_comprehensive.py:1030`
-  - `tests/integration/test_auth_apis_comprehensive.py:998`
-  - ... and 70 more
-
-#### `/api/v1/marketplace/listings`
-
-- **Impact Score**: 297.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 297
-- **Consumer Types**: hardcoded:238, api_client:59
-
-**Consumers:**
-
-- **HARDCODED** (238 references):
-  - `docs/deprecated-doc/feature-docs/USER_JOURNEYS.md:154`
-  - `docs/deprecated-doc/feature-docs/USER_JOURNEYS.md:154`
-  - `docs/deprecated-doc/feature-docs/USER_JOURNEYS.md:154`
-  - `docs/deprecated-doc/feature-docs/USER_JOURNEYS.md:154`
-  - `tests/e2e/test_marketplace_use_cases.py:192`
-  - ... and 233 more
-- **API_CLIENT** (59 references):
-  - `tests/e2e/test_entitlements.py:67`
-  - `hub/apps/marketplace/tests/test_performance.py:131`
-  - `tests/integration/test_marketplace_apis_comprehensive.py:212`
-  - `tests/integration/test_marketplace_apis_comprehensive.py:578`
-  - `tests/integration/test_marketplace_apis_comprehensive.py:105`
-  - ... and 54 more
-
-#### `/api/v1/tenants/tenants/{self.tenant.id}/config`
-
-- **Impact Score**: 278.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 278
-- **Consumer Types**: hardcoded:180, api_client:98
-
-**Consumers:**
-
-- **HARDCODED** (180 references):
-  - `tests/e2e/test_persona_auditor.py:60`
-  - `tests/e2e/test_persona_auditor.py:60`
-  - `tests/e2e/test_persona_ta_comprehensive.py:550`
-  - `tests/e2e/test_persona_ta_comprehensive.py:550`
-  - `tests/e2e/test_persona_tenant_admin.py:70`
-  - ... and 175 more
-- **API_CLIENT** (98 references):
-  - `tests/e2e/test_tenant_config_e2e.py:273`
-  - `tests/e2e/test_persona_tenant_admin.py:233`
-  - `tests/e2e/test_persona_ta_comprehensive.py:501`
-  - `tests/e2e/test_persona_tenant_admin.py:280`
-  - `tests/e2e/test_persona_data_consumer.py:52`
-  - ... and 93 more
-
-#### `/api/v1/contracts`
-
-- **Impact Score**: 272.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 270
-- **Consumer Types**: api_client:51, hardcoded:217, sdk:2
-
-**Consumers:**
-
-- **API_CLIENT** (51 references):
-  - `hub/apps/contracts/tests/test_views_filtering_sorting.py:285`
-  - `hub/apps/contracts/tests/test_performance.py:520`
-  - `hub/apps/contracts/tests/test_api_filtering_phase15.py:188`
-  - `tests/performance/test_performance_baseline.py:220`
-  - `hub/apps/contracts/tests/test_api_filtering_phase15.py:230`
-  - ... and 46 more
-- **HARDCODED** (217 references):
-  - `docs/TESTING_GUIDE.md:135`
-  - `docs/TESTING_GUIDE.md:135`
-  - `docs/API_REFERENCE.md:54`
-  - `docs/api-audit/codebase-endpoints-inventory.md:93`
-  - `docs/api-audit/codebase-endpoints-inventory.md:93`
-  - ... and 212 more
-- **SDK** (2 references):
-  - `sdk/python/datahub_interoperability/contracts.py:448`
-  - `sdk/python/datahub_interoperability/contracts.py:486`
-
-#### `/api/v1/search/search`
-
-- **Impact Score**: 207.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 208
-- **Consumer Types**: api_client:49, hardcoded:154, sdk:1, reverse_lookup:4
-
-**Consumers:**
-
-- **API_CLIENT** (49 references):
-  - `tests/integration/test_search_apis_comprehensive.py:394`
-  - `tests/integration/test_search_apis_comprehensive.py:755`
-  - `tests/integration/test_search_apis_comprehensive.py:286`
-  - `tests/integration/test_search_apis_comprehensive.py:740`
-  - `tests/integration/test_search_apis_comprehensive.py:450`
-  - ... and 44 more
-- **HARDCODED** (154 references):
-  - `tests/integration/test_search_apis_comprehensive.py:5`
-  - `tests/integration/test_search_apis_comprehensive.py:813`
-  - `tests/integration/test_search_apis_comprehensive.py:813`
-  - `tests/integration/test_search_apis_comprehensive.py:394`
-  - `tests/integration/test_search_apis_comprehensive.py:394`
-  - ... and 149 more
-- **SDK** (1 references):
-  - `sdk/python/datahub_interoperability/search.py:85`
-- **REVERSE_LOOKUP** (4 references):
-  - `apps/search/tests/test_views.py:87`
-  - `apps/search/tests/test_views.py:87`
-  - `apps/search/tests/test_views.py:97`
-  - `apps/search/tests/test_views.py:97`
-
-#### `/api/v1/auth/register`
-
-- **Impact Score**: 201.0
+- **Impact Score**: 202.0
 - **Priority**: CRITICAL
 - **Total Consumers**: 201
-- **Consumer Types**: hardcoded:159, api_client:42
+- **Consumer Types**: api_client:200, sdk:1
 
 **Consumers:**
 
-- **HARDCODED** (159 references):
-  - `docs/api-audit/api-testing-plan.md:354`
-  - `docs/api-audit/GAP_DETAILS_SUMMARY.md:210`
-  - `docs/api-audit/GAP_DETAILS_SUMMARY.md:210`
-  - `docs/api-audit/integration-test-requirements.md:32`
-  - `docs/api-audit/endpoint-inventory-current.json:67`
-  - ... and 154 more
-- **API_CLIENT** (42 references):
-  - `hub/apps/auth/tests/test_register_me.py:240`
-  - `tests/integration/test_auth_apis_comprehensive.py:307`
-  - `tests/integration/test_auth_apis_comprehensive.py:120`
-  - `tests/integration/test_auth_apis_comprehensive.py:344`
-  - `tests/integration/test_auth_apis_comprehensive.py:507`
-  - ... and 37 more
-
-#### `/api/v1/dq/runs`
-
-- **Impact Score**: 199.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 199
-- **Consumer Types**: hardcoded:158, api_client:41
-
-**Consumers:**
-
-- **HARDCODED** (158 references):
-  - `tests/integration/test_dq_apis_comprehensive.py:1177`
-  - `tests/integration/test_dq_apis_comprehensive.py:1177`
-  - `docs/api-audit/api-performance-requirements.md:133`
-  - `docs/api-audit/api-performance-requirements.md:133`
-  - `tests/integration/test_dq_apis_comprehensive.py:797`
-  - ... and 153 more
-- **API_CLIENT** (41 references):
-  - `tests/integration/test_dq_apis_comprehensive.py:164`
-  - `tests/integration/test_dq_apis_comprehensive.py:834`
-  - `hub/apps/tenants/tests/test_tenant_config_dq_integration.py:171`
-  - `tests/e2e/test_persona_auditor.py:154`
-  - `tests/e2e/test_persona_auditor.py:139`
-  - ... and 36 more
-
-#### `/api/v1/auth/me`
-
-- **Impact Score**: 178.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 178
-- **Consumer Types**: hardcoded:149, api_client:29
-
-**Consumers:**
-
-- **HARDCODED** (149 references):
-  - `docs/api-audit/api-dependencies.md:245`
-  - `docs/api-audit/api-requirements-matrix.md:78`
-  - `docs/api-audit/api-requirements-matrix.md:78`
-  - `docs/api-audit/generate-api-timeline.py:286`
-  - `docs/api-audit/gap-details.md:130`
-  - ... and 144 more
-- **API_CLIENT** (29 references):
-  - `hub/apps/auth/tests/test_register_me.py:647`
-  - `tests/integration/test_auth_apis_comprehensive.py:835`
-  - `hub/apps/auth/tests/test_register_me.py:439`
-  - `tests/integration/test_auth_apis_comprehensive.py:715`
-  - `hub/apps/auth/tests/test_register_me.py:371`
-  - ... and 24 more
-
-#### `/api/v1/assets/{id}/activate`
-
-- **Impact Score**: 168.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 168
-- **Consumer Types**: hardcoded:168
-
-**Consumers:**
-
-- **HARDCODED** (168 references):
-  - `docs/api-audit/api-requirements-matrix.md:143`
-  - `docs/api-audit/api-requirements-matrix.md:143`
-  - `docs/api-audit/current-api-inventory-categorized.md:323`
-  - `docs/api-audit/current-api-inventory-categorized.md:323`
-  - `tests/e2e/COVERAGE_ANALYSIS.md:39`
-  - ... and 163 more
+- **API_CLIENT** (200 references):
+  - `hub/apps/auth/tests/test_authentication_flows.py:93`
+  - `hub/apps/auth/tests/test_authentication.py:302`
+  - `hub/apps/auth/tests/test_authentication.py:169`
+  - `frontend/e2e/lifecycle/payment-failure.spec.ts:15`
+  - `tests/e2e/test_auth_authorization_comprehensive.py:645`
+  - ... and 195 more
+- **SDK** (1 references):
+  - `sdk/python/datahub_interoperability/auth.py:14`
 
 #### `/api/v1/compliance/runs`
 
-- **Impact Score**: 159.0
+- **Impact Score**: 118.0
 - **Priority**: CRITICAL
-- **Total Consumers**: 159
-- **Consumer Types**: hardcoded:113, api_client:46
+- **Total Consumers**: 116
+- **Consumer Types**: api_client:114, sdk:2
 
 **Consumers:**
 
-- **HARDCODED** (113 references):
-  - `tests/integration/test_compliance_apis_comprehensive.py:1318`
-  - `tests/integration/test_compliance_apis_comprehensive.py:1318`
-  - `docs/api-audit/endpoint-inventory-current.md:258`
-  - `tests/integration/test_compliance_apis_comprehensive.py:329`
-  - `tests/integration/test_compliance_apis_comprehensive.py:329`
-  - ... and 108 more
-- **API_CLIENT** (46 references):
-  - `tests/integration/test_compliance_apis_comprehensive.py:109`
-  - `hub/apps/tenants/tests/test_tenant_config_compliance_integration.py:67`
-  - `tests/integration/test_compliance_apis_comprehensive.py:1318`
-  - `hub/apps/tenants/tests/test_tenant_config_compliance_integration.py:203`
-  - `tests/integration/test_compliance_apis_comprehensive.py:1567`
-  - ... and 41 more
+- **API_CLIENT** (114 references):
+  - `hub/apps/contracts/tests/test_integration_onboarding.py:598`
+  - `tests/regression/test_api_endpoints.py:655`
+  - `hub/apps/compliance/tests/test_views.py:206`
+  - `hub/apps/tenants/tests/test_tenant_config_compliance_integration.py:135`
+  - `tests/integration/test_compliance_apis_comprehensive.py:263`
+  - ... and 109 more
+- **SDK** (2 references):
+  - `sdk/python/datahub_interoperability/compliance.py:54`
+  - `sdk/python/datahub_interoperability/compliance.py:40`
 
-#### `/api/v1/assets/assets/`
+#### `/api/v1/marketplace/listings`
 
-- **Impact Score**: 150.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 150
-- **Consumer Types**: api_client:56, hardcoded:94
-
-**Consumers:**
-
-- **API_CLIENT** (56 references):
-  - `tests/integration/test_asset_apis_comprehensive.py:1589`
-  - `tests/integration/test_asset_apis_comprehensive.py:158`
-  - `hub/apps/assets/tests/test_asset_crud.py:318`
-  - `hub/apps/assets/tests/test_asset_crud.py:328`
-  - `tests/e2e/test_api_usability_comprehensive.py:341`
-  - ... and 51 more
-- **HARDCODED** (94 references):
-  - `tests/e2e/test_asset_operations.py:92`
-  - `tests/e2e/test_asset_operations.py:92`
-  - `tests/integration/test_asset_apis_comprehensive.py:315`
-  - `tests/integration/test_asset_apis_comprehensive.py:315`
-  - `tests/e2e/test_api_usability_comprehensive.py:324`
-  - ... and 89 more
-
-#### `/api/v1/datasets`
-
-- **Impact Score**: 134.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 134
-- **Consumer Types**: hardcoded:129, api_client:5
-
-**Consumers:**
-
-- **HARDCODED** (129 references):
-  - `docs/api-audit/analyze-api-dependencies.py:486`
-  - `docs/api-audit/current-api-inventory-categorized.md:825`
-  - `docs/api-audit/current-api-inventory-categorized.md:825`
-  - `docs/api-audit/analyze-api-dependencies.py:382`
-  - `docs/api-audit/api-development-backlog.md:1460`
-  - ... and 124 more
-- **API_CLIENT** (5 references):
-  - `hub/apps/datasets/tests/test_version_integration.py:72`
-  - `tests/integration/test_dataset_apis_comprehensive.py:348`
-  - `tests/integration/test_dataset_apis_comprehensive.py:340`
-  - `tests/integration/test_dataset_apis_comprehensive.py:660`
-  - `tests/integration/test_dataset_apis_comprehensive.py:370`
-
-#### `/api/v1/assets/assets/{asset_id}`
-
-- **Impact Score**: 129.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 129
-- **Consumer Types**: api_client:43, hardcoded:86
-
-**Consumers:**
-
-- **API_CLIENT** (43 references):
-  - `tests/e2e/test_persona_cpo_comprehensive.py:154`
-  - `tests/regression/test_workflows.py:353`
-  - `tests/e2e/test_auth_authorization_comprehensive.py:972`
-  - `tests/e2e/test_asset_operations.py:120`
-  - `tests/e2e/test_persona_dpo_comprehensive.py:800`
-  - ... and 38 more
-- **HARDCODED** (86 references):
-  - `tests/regression/test_workflows.py:297`
-  - `tests/regression/test_workflows.py:297`
-  - `tests/e2e/test_security_comprehensive.py:284`
-  - `tests/e2e/test_security_comprehensive.py:284`
-  - `tests/e2e/test_api_usability_comprehensive.py:385`
-  - ... and 81 more
-
-#### `/api/v1/auth/api-keys`
-
-- **Impact Score**: 129.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 129
-- **Consumer Types**: hardcoded:112, api_client:17
-
-**Consumers:**
-
-- **HARDCODED** (112 references):
-  - `docs/api-audit/api-requirements-matrix.md:80`
-  - `docs/api-audit/api-requirements-matrix.md:80`
-  - `tests/e2e/test_authentication.py:394`
-  - `tests/e2e/test_authentication.py:394`
-  - `docs/api-audit/api-requirements-matrix-consolidated.md:121`
-  - ... and 107 more
-- **API_CLIENT** (17 references):
-  - `tests/e2e/test_persona_dev_comprehensive.py:67`
-  - `tests/e2e/test_auth_authorization_comprehensive.py:693`
-  - `hub/apps/auth/tests/test_api_key_auth.py:155`
-  - `tests/e2e/test_auth_authorization_comprehensive.py:168`
-  - `tests/regression/test_auth_authorization.py:136`
-  - ... and 12 more
-
-#### `/api/v1/marketplace/orders`
-
-- **Impact Score**: 127.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 127
-- **Consumer Types**: hardcoded:90, api_client:37
-
-**Consumers:**
-
-- **HARDCODED** (90 references):
-  - `tests/e2e/test_marketplace_orders.py:402`
-  - `tests/e2e/test_marketplace_orders.py:402`
-  - `tests/e2e/test_persona_dc_comprehensive.py:259`
-  - `tests/e2e/test_persona_dc_comprehensive.py:259`
-  - `tests/e2e/test_marketplace_use_cases.py:434`
-  - ... and 85 more
-- **API_CLIENT** (37 references):
-  - `tests/e2e/test_marketplace_orders.py:186`
-  - `hub/apps/marketplace/tests/test_auto_approval.py:104`
-  - `tests/e2e/test_marketplace_orders.py:401`
-  - `hub/apps/marketplace/tests/test_auto_approval.py:130`
-  - `tests/e2e/test_marketplace_orders.py:370`
-  - ... and 32 more
-
-#### `/api/v1/auth/refresh`
-
-- **Impact Score**: 120.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 120
-- **Consumer Types**: hardcoded:94, api_client:26
-
-**Consumers:**
-
-- **HARDCODED** (94 references):
-  - `tests/e2e/test_auth_authorization_comprehensive.py:440`
-  - `tests/e2e/test_auth_authorization_comprehensive.py:440`
-  - `tests/regression/test_auth_authorization.py:89`
-  - `tests/regression/test_auth_authorization.py:89`
-  - `docs/api-audit/integration-test-requirements.md:34`
-  - ... and 89 more
-- **API_CLIENT** (26 references):
-  - `tests/integration/test_auth_apis_comprehensive.py:1488`
-  - `tests/regression/test_api_endpoints.py:86`
-  - `tests/e2e/test_auth_authorization_comprehensive.py:439`
-  - `hub/apps/auth/tests/test_authentication_flows.py:112`
-  - `tests/e2e/test_authentication.py:174`
-  - ... and 21 more
-
-#### `/api/v1/assets/assets/{self.asset.id}`
-
-- **Impact Score**: 119.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 119
-- **Consumer Types**: hardcoded:80, api_client:39
-
-**Consumers:**
-
-- **HARDCODED** (80 references):
-  - `tests/integration/test_asset_apis_comprehensive.py:1899`
-  - `tests/integration/test_asset_apis_comprehensive.py:1899`
-  - `tests/integration/test_asset_apis_comprehensive.py:874`
-  - `tests/integration/test_asset_apis_comprehensive.py:874`
-  - `tests/integration/test_asset_apis_comprehensive.py:2038`
-  - ... and 75 more
-- **API_CLIENT** (39 references):
-  - `tests/regression/test_api_endpoints.py:287`
-  - `tests/integration/test_asset_apis_comprehensive.py:2061`
-  - `tests/integration/test_asset_apis_comprehensive.py:657`
-  - `tests/integration/test_asset_apis_comprehensive.py:673`
-  - `tests/integration/test_asset_apis_comprehensive.py:778`
-  - ... and 34 more
-
-#### `/api/v1/datasets/datasets`
-
-- **Impact Score**: 113.0
+- **Impact Score**: 115.0
 - **Priority**: CRITICAL
 - **Total Consumers**: 113
-- **Consumer Types**: hardcoded:76, api_client:37
+- **Consumer Types**: api_client:111, sdk:2
 
 **Consumers:**
 
-- **HARDCODED** (76 references):
-  - `tests/integration/test_dataset_apis_comprehensive.py:516`
-  - `tests/integration/test_dataset_apis_comprehensive.py:516`
-  - `tests/e2e/test_dataset_operations.py:91`
-  - `tests/e2e/test_dataset_operations.py:91`
-  - `tests/integration/test_dataset_apis_comprehensive.py:446`
-  - ... and 71 more
-- **API_CLIENT** (37 references):
-  - `tests/integration/test_dataset_apis_comprehensive.py:533`
-  - `tests/e2e/test_data_first_flow.py:181`
-  - `tests/e2e/test_data_first_comprehensive.py:304`
-  - `tests/e2e/test_persona_data_engineer_comprehensive.py:300`
-  - `tests/integration/test_dataset_apis_comprehensive.py:561`
-  - ... and 32 more
-
-#### `/api/v1/dq/dq-runs`
-
-- **Impact Score**: 112.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 112
-- **Consumer Types**: hardcoded:87, api_client:25
-
-**Consumers:**
-
-- **HARDCODED** (87 references):
-  - `docs/api-audit/codebase-endpoints-inventory.md:124`
-  - `docs/api-audit/codebase-endpoints-inventory.md:124`
-  - `tests/e2e/test_persona_dpo_comprehensive.py:632`
-  - `tests/e2e/test_persona_dpo_comprehensive.py:632`
-  - `tests/e2e/test_complete_user_journeys.py:172`
-  - ... and 82 more
-- **API_CLIENT** (25 references):
-  - `tests/integration/test_cross_service_integration_comprehensive.py:67`
-  - `tests/integration/test_dpo_api_endpoints.py:387`
-  - `tests/regression/test_integrations.py:154`
-  - `tests/regression/test_integrations.py:74`
-  - `tests/e2e/test_complete_user_journeys.py:171`
-  - ... and 20 more
-
-#### `/api/v1/files/files/init`
-
-- **Impact Score**: 111.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 111
-- **Consumer Types**: hardcoded:66, api_client:45
-
-**Consumers:**
-
-- **HARDCODED** (66 references):
-  - `tests/integration/test_file_apis_comprehensive.py:311`
-  - `tests/integration/test_file_apis_comprehensive.py:311`
-  - `tests/e2e/test_data_first_flow.py:129`
-  - `tests/e2e/test_data_first_flow.py:129`
-  - `tests/regression/test_file_storage.py:53`
-  - ... and 61 more
-- **API_CLIENT** (45 references):
-  - `tests/e2e/test_contract_first_flow.py:159`
-  - `hub/apps/files/tests/test_file_upload_download.py:143`
-  - `hub/apps/tenants/tests/test_tenant_config_file_upload_integration.py:68`
-  - `tests/integration/test_file_apis_comprehensive.py:71`
-  - `tests/regression/test_file_storage.py:52`
-  - ... and 40 more
-
-#### `/api/v1/scheduled-ingestions`
-
-- **Impact Score**: 107.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 105
-- **Consumer Types**: api_client:23, hardcoded:80, sdk:2
-
-**Consumers:**
-
-- **API_CLIENT** (23 references):
-  - `tests/e2e/test_scheduled_ingestion_use_cases.py:77`
-  - `tests/e2e/test_persona_data_engineer_comprehensive.py:564`
-  - `tests/integration/test_data_engineer_api_endpoints.py:282`
-  - `tests/e2e/test_persona_data_engineer_comprehensive.py:618`
-  - `tests/e2e/test_scheduled_ingestion.py:264`
-  - ... and 18 more
-- **HARDCODED** (80 references):
-  - `tests/e2e/test_scheduled_ingestion_use_cases.py:210`
-  - `tests/e2e/test_scheduled_ingestion_use_cases.py:210`
-  - `docs/api-audit/endpoint-inventory-current.json:23731`
-  - `docs/api-audit/endpoint-inventory-current.json:23731`
-  - `docs/deprecated-doc/feature-docs/API_DOCUMENTATION.md:806`
-  - ... and 75 more
+- **API_CLIENT** (111 references):
+  - `hub/apps/marketplace/tests/test_views.py:248`
+  - `tests/e2e/test_marketplace_listings.py:458`
+  - `tests/e2e/test_enhanced_use_cases_with_odps.py:1522`
+  - `frontend/e2e/lifecycle/full-value-chain.spec.ts:103`
+  - `tests/e2e/test_marketplace_listings.py:140`
+  - ... and 106 more
 - **SDK** (2 references):
-  - `sdk/python/datahub_interoperability/scheduled_ingestion.py:93`
-  - `sdk/python/datahub_interoperability/scheduled_ingestion.py:63`
+  - `sdk/python/datahub_interoperability/marketplace_listings.py:25`
+  - `sdk/python/datahub_interoperability/marketplace_listings.py:42`
 
-#### `/api/v1/tenants/tenants/{self.tenant1.id}/config`
+#### `/api/v1/contracts/products`
 
-- **Impact Score**: 103.0
+- **Impact Score**: 114.0
 - **Priority**: CRITICAL
-- **Total Consumers**: 103
-- **Consumer Types**: api_client:59, hardcoded:44
+- **Total Consumers**: 113
+- **Consumer Types**: api_client:112, sdk:1
 
 **Consumers:**
 
-- **API_CLIENT** (59 references):
-  - `hub/apps/tenants/tests/test_tenant_config_views.py:520`
-  - `hub/apps/tenants/tests/test_tenant_config_views.py:718`
-  - `hub/apps/tenants/tests/test_tenant_config_views.py:539`
-  - `hub/apps/tenants/tests/test_tenant_config_views.py:390`
-  - `hub/apps/tenants/tests/test_tenant_config_views.py:226`
-  - ... and 54 more
-- **HARDCODED** (44 references):
-  - `tests/integration/test_tenant_config_api.py:307`
-  - `tests/integration/test_tenant_config_api.py:307`
-  - `tests/integration/test_tenant_config_api.py:84`
-  - `tests/integration/test_tenant_config_api.py:84`
-  - `tests/integration/test_tenant_config_api.py:323`
-  - ... and 39 more
+- **API_CLIENT** (112 references):
+  - `hub/apps/contracts/tests/test_error_handling_e2e_comprehensive.py:366`
+  - `tests/e2e/test_odps_journeys_comprehensive.py:1658`
+  - `hub/apps/contracts/tests/test_creation_flows_e2e_comprehensive.py:1294`
+  - `hub/apps/contracts/tests/test_error_handling_e2e_comprehensive.py:461`
+  - `hub/apps/contracts/tests/test_odps_api_schema_validation.py:666`
+  - ... and 107 more
+- **SDK** (1 references):
+  - `sdk/python/datahub_interoperability/contracts.py:630`
 
-#### `/api/v1/compliance/compliance-runs`
+#### `/api/v1/tenants/{self.tenant.id}/config`
 
-- **Impact Score**: 102.0
+- **Impact Score**: 104.0
 - **Priority**: CRITICAL
-- **Total Consumers**: 102
-- **Consumer Types**: api_client:28, hardcoded:74
+- **Total Consumers**: 104
+- **Consumer Types**: api_client:104
 
 **Consumers:**
 
-- **API_CLIENT** (28 references):
-  - `tests/e2e/test_data_first_flow.py:197`
-  - `tests/uat/test_user_acceptance_django6.py:217`
-  - `tests/e2e/conftest.py:972`
-  - `hub/apps/contracts/tests/test_integration_onboarding.py:188`
-  - `tests/e2e/test_audit_compliance_journeys.py:165`
-  - ... and 23 more
-- **HARDCODED** (74 references):
-  - `tests/uat/test_user_acceptance_django6.py:218`
-  - `tests/uat/test_user_acceptance_django6.py:218`
-  - `cli/datahub_cli/commands/compliance.py:54`
-  - `docs/api-audit/api-performance-requirements.md:100`
-  - `docs/api-audit/api-performance-requirements.md:100`
-  - ... and 69 more
+- **API_CLIENT** (104 references):
+  - `tests/e2e/test_tenant_config_e2e.py:506`
+  - `tests/e2e/test_persona_tenant_admin.py:140`
+  - `tests/e2e/test_persona_tenant_admin.py:440`
+  - `tests/e2e/test_persona_ta_comprehensive.py:1282`
+  - `tests/e2e/test_persona_data_provider.py:337`
+  - ... and 99 more
 
-#### `/api/v1/contracts/contracts/{self.contract.id}`
+#### `/api/v1/dq/runs`
 
 - **Impact Score**: 96.0
 - **Priority**: CRITICAL
-- **Total Consumers**: 96
-- **Consumer Types**: api_client:32, hardcoded:64
+- **Total Consumers**: 94
+- **Consumer Types**: api_client:92, sdk:2
 
 **Consumers:**
 
-- **API_CLIENT** (32 references):
-  - `tests/integration/test_contract_apis_comprehensive.py:1676`
-  - `tests/integration/test_contract_apis_comprehensive.py:1932`
-  - `tests/integration/test_contract_apis_comprehensive.py:1439`
-  - `tests/integration/test_contract_apis_comprehensive.py:1339`
-  - `tests/integration/test_contract_apis_comprehensive.py:1348`
-  - ... and 27 more
-- **HARDCODED** (64 references):
-  - `tests/integration/test_contract_apis_comprehensive.py:1921`
-  - `tests/integration/test_contract_apis_comprehensive.py:1921`
-  - `tests/integration/test_contract_apis_comprehensive.py:1780`
-  - `tests/integration/test_contract_apis_comprehensive.py:1780`
-  - `tests/regression/test_api_endpoints.py:371`
-  - ... and 59 more
+- **API_CLIENT** (92 references):
+  - `tests/integration/test_rest_business_rules_alignment.py:1167`
+  - `hub/apps/dq/tests/test_views.py:387`
+  - `tests/e2e/test_persona_auditor.py:134`
+  - `tests/uat/test_user_acceptance_django6.py:178`
+  - `tests/integration/test_dq_apis_comprehensive.py:186`
+  - ... and 87 more
+- **SDK** (2 references):
+  - `sdk/python/datahub_interoperability/dq.py:48`
+  - `sdk/python/datahub_interoperability/dq.py:65`
 
-#### `/api/v1/ai/schema-matching`
+#### `/api/v1/files/init`
 
-- **Impact Score**: 91.0
+- **Impact Score**: 95.0
 - **Priority**: CRITICAL
-- **Total Consumers**: 91
-- **Consumer Types**: hardcoded:91
+- **Total Consumers**: 95
+- **Consumer Types**: api_client:95
 
 **Consumers:**
 
-- **HARDCODED** (91 references):
-  - `docs/api-audit/analyze-api-dependencies.py:774`
-  - `docs/api-audit/integration-requirements-documentation.md:427`
-  - `docs/api-audit/error-responses-summary.md:91`
-  - `docs/api-audit/error-responses-summary.md:91`
-  - `docs/api-audit/error-responses-documentation.md:485`
+- **API_CLIENT** (95 references):
+  - `tests/regression/test_workflows.py:402`
+  - `tests/regression/test_api_endpoints.py:492`
+  - `tests/integration/test_file_apis_comprehensive.py:101`
+  - `tests/e2e/test_file_operations.py:304`
+  - `tests/e2e/test_complete_user_journeys.py:129`
+  - ... and 90 more
+
+#### `/api/v1/auth/register`
+
+- **Impact Score**: 93.0
+- **Priority**: CRITICAL
+- **Total Consumers**: 92
+- **Consumer Types**: api_client:91, sdk:1
+
+**Consumers:**
+
+- **API_CLIENT** (91 references):
+  - `hub/apps/auth/tests/test_register_me.py:443`
+  - `tests/integration/test_auth_apis_comprehensive.py:400`
+  - `hub/apps/auth/tests/test_register_me.py:530`
+  - `tests/e2e/test_authentication.py:176`
+  - `tests/integration/test_auth_apis_comprehensive.py:220`
   - ... and 86 more
+- **SDK** (1 references):
+  - `sdk/python/datahub_interoperability/auth.py:25`
 
-#### `/api/v1/jobs`
+#### `/api/v1/datasets`
 
-- **Impact Score**: 88.0
+- **Impact Score**: 90.0
 - **Priority**: CRITICAL
 - **Total Consumers**: 88
-- **Consumer Types**: hardcoded:83, api_client:5
+- **Consumer Types**: api_client:86, sdk:2
 
 **Consumers:**
 
-- **HARDCODED** (83 references):
-  - `docs/api-audit/current-api-inventory-categorized.md:848`
-  - `docs/api-audit/current-api-inventory-categorized.md:848`
-  - `docs/api-audit/codebase-endpoints-inventory.md:174`
-  - `docs/api-audit/codebase-endpoints-inventory.md:174`
-  - `tests/performance/locust_database_query_performance.py:144`
-  - ... and 78 more
-- **API_CLIENT** (5 references):
-  - `tests/integration/test_api_endpoints_comprehensive.py:114`
-  - `tests/integration/test_api_endpoints_comprehensive.py:126`
-  - `tests/performance/locust_database_query_performance.py:140`
-  - `tests/performance/locust_job_queue_throughput.py:128`
-  - `tests/performance/locust_database_query_performance.py:109`
-
-#### `/api/v1/contracts/{id}/validate`
-
-- **Impact Score**: 86.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 86
-- **Consumer Types**: hardcoded:86
-
-**Consumers:**
-
-- **HARDCODED** (86 references):
-  - `docs/api-audit/api-effort-estimates-summary.md:590`
-  - `docs/api-audit/api-effort-estimates-summary.md:590`
-  - `docs/api-audit/codebase-endpoints-inventory.md:103`
-  - `docs/api-audit/codebase-endpoints-inventory.md:103`
-  - `docs/api-audit/api-requirements-matrix.md:221`
+- **API_CLIENT** (86 references):
+  - `hub/apps/datasets/tests/test_version_integration.py:42`
+  - `tests/e2e/test_data_first_comprehensive.py:370`
+  - `tests/integration/test_dataset_apis_comprehensive.py:549`
+  - `frontend/e2e/features/file-virus-scan.spec.ts:120`
+  - `tests/e2e/test_dq_service.py:275`
   - ... and 81 more
-
-#### `/api/v1/transformation/pipelines`
-
-- **Impact Score**: 82.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 80
-- **Consumer Types**: api_client:37, hardcoded:41, sdk:2
-
-**Consumers:**
-
-- **API_CLIENT** (37 references):
-  - `hub/apps/transformation/tests/test_views.py:510`
-  - `hub/apps/transformation/tests/test_views.py:139`
-  - `hub/apps/transformation/tests/test_views.py:426`
-  - `hub/apps/transformation/tests/test_views.py:483`
-  - `hub/apps/transformation/tests/test_views_integration.py:216`
-  - ... and 32 more
-- **HARDCODED** (41 references):
-  - `docs/api-audit/api-performance-requirements.md:324`
-  - `docs/api-audit/api-performance-requirements.md:324`
-  - `docs/api-audit/journey-api-extraction-script.py:262`
-  - `docs/api-audit/journey-api-extraction-script.py:262`
-  - `docs/api-audit/api-requirements-from-journeys.md:1101`
-  - ... and 36 more
 - **SDK** (2 references):
-  - `sdk/python/datahub_interoperability/transformation.py:182`
-  - `sdk/python/datahub_interoperability/transformation.py:258`
+  - `sdk/python/datahub_interoperability/datasets.py:38`
+  - `sdk/python/datahub_interoperability/datasets.py:25`
 
-#### `/api/v1/assets/{id}`
-
-- **Impact Score**: 81.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 81
-- **Consumer Types**: hardcoded:81
-
-**Consumers:**
-
-- **HARDCODED** (81 references):
-  - `tests/integration/test_asset_apis_comprehensive.py:10`
-  - `docs/api-audit/api-requirements-matrix-consolidated.md:535`
-  - `docs/api-audit/api-requirements-matrix-consolidated.md:535`
-  - `docs/api-audit/codebase-endpoints-inventory.md:46`
-  - `docs/api-audit/codebase-endpoints-inventory.md:46`
-  - ... and 76 more
-
-#### `/api/v1/assets/assets/{asset.id}/activate`
-
-- **Impact Score**: 80.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 80
-- **Consumer Types**: api_client:34, hardcoded:46
-
-**Consumers:**
-
-- **API_CLIENT** (34 references):
-  - `tests/integration/test_asset_apis_comprehensive.py:1072`
-  - `tests/integration/test_asset_apis_comprehensive.py:2096`
-  - `tests/integration/test_asset_apis_comprehensive.py:978`
-  - `hub/apps/assets/tests/test_asset_activation.py:306`
-  - `tests/integration/test_asset_apis_comprehensive.py:1214`
-  - ... and 29 more
-- **HARDCODED** (46 references):
-  - `tests/integration/test_asset_apis_comprehensive.py:1031`
-  - `tests/integration/test_asset_apis_comprehensive.py:1031`
-  - `tests/integration/test_asset_apis_comprehensive.py:1197`
-  - `tests/integration/test_asset_apis_comprehensive.py:1197`
-  - `tests/integration/test_asset_apis_comprehensive.py:1055`
-  - ... and 41 more
-
-#### `/api/v1/audit/audit-events`
-
-- **Impact Score**: 80.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 80
-- **Consumer Types**: api_client:24, hardcoded:56
-
-**Consumers:**
-
-- **API_CLIENT** (24 references):
-  - `tests/e2e/test_audit_compliance_journeys.py:282`
-  - `hub/apps/audit/tests/test_audit_event_querying.py:108`
-  - `tests/e2e/test_persona_cpo_comprehensive.py:883`
-  - `tests/e2e/test_audit_compliance_journeys.py:94`
-  - `tests/e2e/test_persona_cpo_comprehensive.py:994`
-  - ... and 19 more
-- **HARDCODED** (56 references):
-  - `docs/api-audit/codebase-endpoints-inventory.md:54`
-  - `docs/api-audit/codebase-endpoints-inventory.md:54`
-  - `tests/e2e/test_audit_logging.py:194`
-  - `tests/e2e/test_audit_logging.py:194`
-  - `tests/e2e/test_audit_compliance_journeys.py:95`
-  - ... and 51 more
-
-#### `/api/v1/contracts/{id}`
-
-- **Impact Score**: 80.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 80
-- **Consumer Types**: hardcoded:80
-
-**Consumers:**
-
-- **HARDCODED** (80 references):
-  - `docs/api-audit/current-api-inventory-categorized.md:931`
-  - `docs/api-audit/current-api-inventory-categorized.md:931`
-  - `docs/api-audit/api-performance-requirements.md:122`
-  - `docs/api-audit/api-performance-requirements.md:122`
-  - `docs/api-audit/current-api-inventory-categorized.md:820`
-  - ... and 75 more
-
-#### `/api/v1/social/ratings`
-
-- **Impact Score**: 77.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 77
-- **Consumer Types**: hardcoded:77
-
-**Consumers:**
-
-- **HARDCODED** (77 references):
-  - `docs/api-audit/api-dependencies.md:263`
-  - `docs/api-audit/integration-requirements-documentation.md:456`
-  - `docs/api-audit/analyze-api-dependencies.py:439`
-  - `docs/api-audit/api-requirements-from-journeys.md:1113`
-  - `docs/api-audit/api-requirements-from-journeys.md:1113`
-  - ... and 72 more
-
-#### `/api/v1/social/reviews`
+#### `/api/v1/auth/me`
 
 - **Impact Score**: 75.0
 - **Priority**: CRITICAL
-- **Total Consumers**: 75
-- **Consumer Types**: hardcoded:75
+- **Total Consumers**: 73
+- **Consumer Types**: api_client:71, sdk:2
 
 **Consumers:**
 
-- **HARDCODED** (75 references):
-  - `docs/api-contracts/missing/README.md:226`
-  - `docs/api-contracts/missing/README.md:226`
-  - `docs/api-audit/api-dependencies.md:351`
-  - `docs/api-audit/gap-details.md:884`
-  - `docs/api-audit/gap-details.md:884`
-  - ... and 70 more
+- **API_CLIENT** (71 references):
+  - `tests/integration/test_auth_apis_comprehensive.py:746`
+  - `tests/integration/test_auth_apis_comprehensive.py:898`
+  - `hub/apps/auth/tests/test_me_profile.py:146`
+  - `hub/apps/auth/tests/test_me_profile.py:179`
+  - `tests/integration/test_auth_apis_comprehensive.py:578`
+  - ... and 66 more
+- **SDK** (2 references):
+  - `sdk/python/datahub_interoperability/auth.py:37`
+  - `sdk/python/datahub_interoperability/auth.py:40`
 
-#### `/api/v1/ai/natural-language-search`
+#### `/api/v1/contracts/{self.contract.id}`
 
 - **Impact Score**: 73.0
 - **Priority**: CRITICAL
 - **Total Consumers**: 73
-- **Consumer Types**: hardcoded:73
+- **Consumer Types**: api_client:73
 
 **Consumers:**
 
-- **HARDCODED** (73 references):
-  - `docs/api-audit/error-responses-documentation.md:484`
-  - `docs/api-audit/error-responses-documentation.md:484`
-  - `docs/api-audit/integration-requirements-documentation.md:143`
-  - `docs/api-audit/integration-requirements-documentation.md:258`
-  - `docs/api-audit/integration-requirements-documentation.md:706`
+- **API_CLIENT** (73 references):
+  - `tests/integration/test_contract_apis_comprehensive.py:1819`
+  - `hub/apps/contracts/tests/test_views.py:270`
+  - `hub/apps/contracts/tests/test_views.py:393`
+  - `hub/apps/contracts/tests/test_views.py:681`
+  - `hub/apps/contracts/tests/test_api_caching_headers.py:367`
   - ... and 68 more
 
-#### `/api/v1/assets/assets/{fake_id}`
+#### `/api/v1/webhooks/webhooks`
+
+- **Impact Score**: 71.0
+- **Priority**: CRITICAL
+- **Total Consumers**: 55
+- **Consumer Types**: api_client:25, webhook:28, sdk:2
+
+**Consumers:**
+
+- **API_CLIENT** (25 references):
+  - `hub/apps/webhooks/tests/test_webhook_api_integration.py:247`
+  - `tests/e2e/test_persona_dev_comprehensive.py:836`
+  - `hub/apps/webhooks/tests/test_webhook_api_integration.py:217`
+  - `tests/e2e/test_persona_dev_comprehensive.py:914`
+  - `tests/e2e/test_persona_dev_comprehensive.py:745`
+  - ... and 20 more
+- **WEBHOOK** (28 references):
+  - `hub/apps/webhooks/tests/test_webhook_api_integration.py:58`
+  - `tests/e2e/test_persona_dev_comprehensive.py:746`
+  - `tests/e2e/test_persona_dev_comprehensive.py:797`
+  - `tests/e2e/test_persona_dev_comprehensive.py:716`
+  - `tests/integration/test_advanced_observability_new_use_cases_comprehensive.py:321`
+  - ... and 23 more
+- **SDK** (2 references):
+  - `sdk/python/datahub_interoperability/webhooks.py:58`
+  - `sdk/python/datahub_interoperability/webhooks.py:84`
+
+#### `/api/v1/contracts/{contract.id}`
 
 - **Impact Score**: 70.0
 - **Priority**: CRITICAL
 - **Total Consumers**: 70
-- **Consumer Types**: hardcoded:48, api_client:22
+- **Consumer Types**: api_client:70
 
 **Consumers:**
 
-- **HARDCODED** (48 references):
-  - `tests/e2e/test_error_handling_comprehensive.py:100`
-  - `tests/e2e/test_error_handling_comprehensive.py:100`
-  - `tests/integration/test_asset_apis_comprehensive.py:2333`
-  - `tests/integration/test_asset_apis_comprehensive.py:2333`
-  - `tests/e2e/test_error_handling_comprehensive.py:46`
-  - ... and 43 more
-- **API_CLIENT** (22 references):
-  - `tests/e2e/test_error_handling_comprehensive.py:87`
-  - `tests/e2e/test_error_handling_comprehensive.py:550`
-  - `tests/e2e/test_error_handling_comprehensive.py:162`
-  - `tests/e2e/test_error_handling_comprehensive.py:623`
-  - `tests/e2e/test_error_handling_comprehensive.py:569`
-  - ... and 17 more
+- **API_CLIENT** (70 references):
+  - `hub/apps/contracts/tests/test_frontend_integration_points.py:313`
+  - `hub/apps/contracts/tests/test_payload_size_limit.py:184`
+  - `hub/apps/contracts/tests/test_etag_concurrent_edit.py:101`
+  - `tests/integration/test_api_edge_cases.py:698`
+  - `hub/apps/contracts/tests/test_etag_concurrent_edit.py:170`
+  - ... and 65 more
 
-#### `/api/v1/contracts/contracts/{contract.id}`
-
-- **Impact Score**: 69.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 69
-- **Consumer Types**: hardcoded:44, api_client:25
-
-**Consumers:**
-
-- **HARDCODED** (44 references):
-  - `tests/integration/test_api_edge_cases.py:540`
-  - `tests/integration/test_api_edge_cases.py:540`
-  - `tests/integration/test_api_edge_cases.py:131`
-  - `tests/integration/test_api_edge_cases.py:131`
-  - `tests/integration/test_api_edge_cases.py:618`
-  - ... and 39 more
-- **API_CLIENT** (25 references):
-  - `tests/integration/test_api_edge_cases.py:587`
-  - `hub/apps/contracts/tests/test_contract_crud.py:116`
-  - `tests/integration/test_api_edge_cases.py:439`
-  - `tests/integration/test_dpo_api_endpoints.py:222`
-  - `tests/integration/test_api_edge_cases.py:130`
-  - ... and 20 more
-
-#### `/api/v1/marketplace/listings/{id}/preview`
-
-- **Impact Score**: 67.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 67
-- **Consumer Types**: hardcoded:67
-
-**Consumers:**
-
-- **HARDCODED** (67 references):
-  - `docs/api-audit/api-dependencies.md:270`
-  - `docs/api-contracts/missing/README.md:436`
-  - `docs/api-contracts/missing/README.md:436`
-  - `docs/api-audit/error-responses-documentation.md:504`
-  - `docs/api-audit/error-responses-documentation.md:504`
-  - ... and 62 more
-
-#### `/api/v1/jobs/jobs`
-
-- **Impact Score**: 66.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 66
-- **Consumer Types**: hardcoded:39, api_client:27
-
-**Consumers:**
-
-- **HARDCODED** (39 references):
-  - `tests/integration/test_job_apis_comprehensive.py:437`
-  - `tests/integration/test_job_apis_comprehensive.py:437`
-  - `tests/e2e/test_job_orchestration.py:296`
-  - `tests/e2e/test_job_orchestration.py:296`
-  - `tests/integration/test_job_apis_comprehensive.py:259`
-  - ... and 34 more
-- **API_CLIENT** (27 references):
-  - `tests/regression/test_api_endpoints.py:495`
-  - `tests/integration/test_job_apis_comprehensive.py:259`
-  - `tests/e2e/test_job_orchestration.py:425`
-  - `hub/apps/tenants/tests/test_tenant_config_job_integration.py:131`
-  - `tests/integration/test_job_apis_comprehensive.py:359`
-  - ... and 22 more
-
-#### `/api/v1/users/users`
-
-- **Impact Score**: 64.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 64
-- **Consumer Types**: api_client:23, hardcoded:41
-
-**Consumers:**
-
-- **API_CLIENT** (23 references):
-  - `hub/apps/users/tests/test_views.py:85`
-  - `tests/regression/test_api_endpoints.py:725`
-  - `hub/apps/users/tests/test_views.py:192`
-  - `tests/e2e/test_persona_ta_comprehensive.py:757`
-  - `tests/e2e/test_persona_ta_comprehensive.py:132`
-  - ... and 18 more
-- **HARDCODED** (41 references):
-  - `tests/regression/test_tenant_isolation.py:242`
-  - `tests/regression/test_tenant_isolation.py:242`
-  - `tests/regression/test_api_endpoints.py:724`
-  - `tests/e2e/test_persona_ta_comprehensive.py:869`
-  - `tests/e2e/test_persona_ta_comprehensive.py:869`
-  - ... and 36 more
-
-#### `/api/v1/scheduled-ingestions/{id}/credentials`
-
-- **Impact Score**: 63.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 63
-- **Consumer Types**: hardcoded:63
-
-**Consumers:**
-
-- **HARDCODED** (63 references):
-  - `docs/api-audit/api-development-timeline.md:84`
-  - `docs/api-audit/api-development-timeline.md:84`
-  - `docs/api-audit/api-effort-estimates-summary.md:281`
-  - `docs/api-audit/api-effort-estimates-summary.md:281`
-  - `docs/api-audit/integration-test-requirements.md:285`
-  - ... and 58 more
-
-#### `/api/v1/scheduled-ingestions/{id}/credentials/test`
-
-- **Impact Score**: 63.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 63
-- **Consumer Types**: hardcoded:63
-
-**Consumers:**
-
-- **HARDCODED** (63 references):
-  - `docs/api-audit/gap-categorization-by-priority.md:756`
-  - `docs/api-audit/gap-categorization-by-priority.md:756`
-  - `docs/api-audit/integration-test-requirements.md:590`
-  - `docs/api-audit/GAP_DETAILS_SUMMARY.md:145`
-  - `docs/api-audit/GAP_DETAILS_SUMMARY.md:145`
-  - ... and 58 more
-
-#### `/api/v1/files`
+#### `/api/v1/search/search`
 
 - **Impact Score**: 62.0
 - **Priority**: CRITICAL
-- **Total Consumers**: 62
-- **Consumer Types**: hardcoded:60, api_client:2
+- **Total Consumers**: 63
+- **Consumer Types**: api_client:58, reverse_lookup:4, sdk:1
 
 **Consumers:**
 
-- **HARDCODED** (60 references):
-  - `docs/api-audit/current-api-inventory-categorized.md:243`
-  - `docs/api-audit/current-api-inventory-categorized.md:243`
-  - `docs/api-audit/codebase-endpoints-inventory.md:138`
-  - `docs/api-audit/codebase-endpoints-inventory.md:138`
-  - `docs/api-audit/gap-categorization-by-priority.md:257`
-  - ... and 55 more
-- **API_CLIENT** (2 references):
-  - `tests/integration/test_api_endpoints_comprehensive.py:99`
-  - `hub/apps/rate_limiting/tests/test_integration.py:205`
+- **API_CLIENT** (58 references):
+  - `tests/integration/test_search_apis_comprehensive.py:186`
+  - `tests/security/test_search_security.py:81`
+  - `tests/integration/test_search_apis_comprehensive.py:207`
+  - `tests/integration/test_search_apis_comprehensive.py:821`
+  - `tests/integration/test_search_apis_comprehensive.py:264`
+  - ... and 53 more
+- **REVERSE_LOOKUP** (4 references):
+  - `apps/search/tests/test_views.py:97`
+  - `apps/search/tests/test_views.py:97`
+  - `apps/search/tests/test_views.py:87`
+  - `apps/search/tests/test_views.py:87`
+- **SDK** (1 references):
+  - `sdk/python/datahub_interoperability/search.py:85`
+
+#### `/api/v1/jobs`
+
+- **Impact Score**: 60.0
+- **Priority**: CRITICAL
+- **Total Consumers**: 59
+- **Consumer Types**: api_client:58, sdk:1
+
+**Consumers:**
+
+- **API_CLIENT** (58 references):
+  - `hub/apps/jobs/tests/test_views.py:127`
+  - `hub/apps/jobs/tests/test_views.py:255`
+  - `hub/apps/jobs/tests/test_integration_processing.py:205`
+  - `tests/integration/test_tenant_isolation.py:285`
+  - `tests/performance/locust_job_queue_throughput.py:128`
+  - ... and 53 more
+- **SDK** (1 references):
+  - `sdk/python/datahub_interoperability/jobs.py:41`
+
+#### `/api/v1/tenants/{self.tenant1.id}/config`
+
+- **Impact Score**: 59.0
+- **Priority**: CRITICAL
+- **Total Consumers**: 59
+- **Consumer Types**: api_client:59
+
+**Consumers:**
+
+- **API_CLIENT** (59 references):
+  - `tests/regression/test_tenant_isolation.py:227`
+  - `hub/apps/tenants/tests/test_tenant_config_views.py:318`
+  - `hub/apps/tenants/tests/test_tenant_config_views.py:274`
+  - `hub/apps/tenants/tests/test_tenant_config_views.py:184`
+  - `hub/apps/tenants/tests/test_tenant_config_views.py:777`
+  - ... and 54 more
+
+#### `/api/v1/assets/{asset_id}`
+
+- **Impact Score**: 57.0
+- **Priority**: CRITICAL
+- **Total Consumers**: 54
+- **Consumer Types**: api_client:51, sdk:3
+
+**Consumers:**
+
+- **API_CLIENT** (51 references):
+  - `tests/e2e/test_asset_operations.py:133`
+  - `tests/integration/test_asset_management_original_use_cases_comprehensive.py:667`
+  - `tests/regression/test_existing_functionality_verification.py:262`
+  - `tests/e2e/test_persona_cpo_comprehensive.py:166`
+  - `tests/e2e/test_auth_authorization_comprehensive.py:724`
+  - ... and 46 more
+- **SDK** (3 references):
+  - `sdk/python/datahub_interoperability/assets.py:41`
+  - `sdk/python/datahub_interoperability/assets.py:63`
+  - `sdk/python/datahub_interoperability/assets.py:66`
+
+#### `/api/v1/auth/refresh`
+
+- **Impact Score**: 56.0
+- **Priority**: CRITICAL
+- **Total Consumers**: 56
+- **Consumer Types**: api_client:56
+
+**Consumers:**
+
+- **API_CLIENT** (56 references):
+  - `hub/apps/auth/tests/test_security_hardening.py:191`
+  - `hub/apps/auth/tests/test_security_hardening.py:331`
+  - `hub/apps/auth/tests/test_authentication_flows.py:449`
+  - `tests/integration/test_auth_apis_comprehensive.py:1555`
+  - `hub/tests/test_auth_security.py:209`
+  - ... and 51 more
+
+#### `/api/v1/scheduled-ingestions`
+
+- **Impact Score**: 52.0
+- **Priority**: CRITICAL
+- **Total Consumers**: 50
+- **Consumer Types**: api_client:48, sdk:2
+
+**Consumers:**
+
+- **API_CLIENT** (48 references):
+  - `tests/e2e/test_persona_data_engineer_comprehensive.py:719`
+  - `tests/integration/test_rest_business_rules_alignment.py:1310`
+  - `tests/e2e/test_scheduled_ingestion.py:348`
+  - `hub/apps/scheduled_ingestion/tests/test_scheduled_ingestion_comprehensive_validation.py:430`
+  - `hub/tests/regression/test_service_layer_regression.py:363`
+  - ... and 43 more
+- **SDK** (2 references):
+  - `sdk/python/datahub_interoperability/scheduled_ingestion.py:63`
+  - `sdk/python/datahub_interoperability/scheduled_ingestion.py:93`
+
+#### `/api/v1/localhost:8000/api/v1`
+
+- **Impact Score**: 52.0
+- **Priority**: CRITICAL
+- **Total Consumers**: 52
+- **Consumer Types**: api_client:52
+
+**Consumers:**
+
+- **API_CLIENT** (52 references):
+  - `cli/tests/integration/test_odh_cli_comprehensive_validation.py:470`
+  - `cli/tests/integration/test_ml_serving_cli_comprehensive.py:134`
+  - `cli/tests/integration/test_baas_cli_comprehensive.py:44`
+  - `cli/tests/integration/test_ml_training_commands_real_api.py:352`
+  - `cli/tests/integration/test_odh_cli_comprehensive_validation.py:647`
+  - ... and 47 more
+
+#### `/api/v1/marketplace/orders`
+
+- **Impact Score**: 51.0
+- **Priority**: CRITICAL
+- **Total Consumers**: 49
+- **Consumer Types**: api_client:47, sdk:2
+
+**Consumers:**
+
+- **API_CLIENT** (47 references):
+  - `tests/e2e/test_persona_workflows_odps_enhanced.py:1546`
+  - `hub/apps/marketplace/tests/test_auto_approval.py:169`
+  - `hub/apps/marketplace/tests/test_auto_approval.py:232`
+  - `tests/integration/test_marketplace_apis_comprehensive.py:1044`
+  - `tests/regression/test_api_endpoints.py:766`
+  - ... and 42 more
+- **SDK** (2 references):
+  - `sdk/python/datahub_interoperability/marketplace_listings.py:62`
+  - `sdk/python/datahub_interoperability/marketplace_listings.py:59`
+
+#### `/api/v1/audit/audit-events`
+
+- **Impact Score**: 51.0
+- **Priority**: CRITICAL
+- **Total Consumers**: 51
+- **Consumer Types**: api_client:51
+
+**Consumers:**
+
+- **API_CLIENT** (51 references):
+  - `hub/apps/audit/tests/test_audit_event_querying.py:106`
+  - `tests/e2e/test_persona_failure_paths_comprehensive.py:241`
+  - `hub/apps/audit/tests/test_views.py:125`
+  - `tests/integration/test_audit_apis_comprehensive.py:49`
+  - `tests/e2e/test_audit_compliance_journeys.py:334`
+  - ... and 46 more
+
+#### `/api/v1/assets/{self.asset.id}`
+
+- **Impact Score**: 49.0
+- **Priority**: HIGH
+- **Total Consumers**: 49
+- **Consumer Types**: api_client:49
+
+**Consumers:**
+
+- **API_CLIENT** (49 references):
+  - `tests/integration/test_asset_apis_comprehensive.py:897`
+  - `tests/integration/test_asset_apis_comprehensive.py:2043`
+  - `hub/apps/assets/tests/test_asset_if_match_locking.py:55`
+  - `hub/apps/assets/tests/test_asset_if_match_locking.py:86`
+  - `tests/integration/test_asset_apis_comprehensive.py:2029`
+  - ... and 44 more
+
+#### `/api/v1/assets/{asset.id}/activate`
+
+- **Impact Score**: 46.0
+- **Priority**: HIGH
+- **Total Consumers**: 46
+- **Consumer Types**: api_client:46
+
+**Consumers:**
+
+- **API_CLIENT** (46 references):
+  - `hub/apps/assets/tests/test_asset_activation.py:108`
+  - `hub/apps/compliance/tests/test_circuit_breaker.py:120`
+  - `tests/integration/test_asset_apis_comprehensive.py:1294`
+  - `hub/apps/assets/tests/test_activation_blockers_api.py:133`
+  - `hub/apps/assets/tests/test_asset_activation.py:199`
+  - ... and 41 more
+
+#### `/api/v1/contracts/{contract_id}`
+
+- **Impact Score**: 45.0
+- **Priority**: HIGH
+- **Total Consumers**: 42
+- **Consumer Types**: api_client:39, sdk:3
+
+**Consumers:**
+
+- **API_CLIENT** (39 references):
+  - `scripts/verify_existing_functionality.py:738`
+  - `tests/e2e/test_contract_operations.py:539`
+  - `tests/e2e/test_persona_dpo_comprehensive.py:633`
+  - `tests/concurrency/test_race_conditions.py:163`
+  - `tests/regression/test_workflows.py:376`
+  - ... and 34 more
+- **SDK** (3 references):
+  - `sdk/python/datahub_interoperability/contracts.py:677`
+  - `sdk/python/datahub_interoperability/contracts.py:464`
+  - `sdk/python/datahub_interoperability/contracts.py:668`
+
+#### `/api/v1/audit/audit-events/export/`
+
+- **Impact Score**: 41.0
+- **Priority**: HIGH
+- **Total Consumers**: 41
+- **Consumer Types**: api_client:41
+
+**Consumers:**
+
+- **API_CLIENT** (41 references):
+  - `hub/apps/audit/tests/test_views.py:569`
+  - `hub/apps/audit/tests/test_views.py:462`
+  - `hub/apps/audit/tests/test_views.py:454`
+  - `hub/apps/audit/tests/test_views.py:478`
+  - `tests/e2e/test_audit_logging.py:148`
+  - ... and 36 more
+
+#### `/api/v1/assets/{asset.id}`
+
+- **Impact Score**: 39.0
+- **Priority**: HIGH
+- **Total Consumers**: 39
+- **Consumer Types**: api_client:39
+
+**Consumers:**
+
+- **API_CLIENT** (39 references):
+  - `tests/integration/test_asset_apis_comprehensive.py:2460`
+  - `hub/apps/assets/tests/test_asset_relationships.py:743`
+  - `tests/regression/test_api_endpoints.py:347`
+  - `tests/integration/test_asset_apis_comprehensive.py:2424`
+  - `tests/integration/test_dpo_api_endpoints.py:107`
+  - ... and 34 more
+
+#### `/api/v1/virtualization/datasets`
+
+- **Impact Score**: 39.0
+- **Priority**: HIGH
+- **Total Consumers**: 37
+- **Consumer Types**: api_client:35, sdk:2
+
+**Consumers:**
+
+- **API_CLIENT** (35 references):
+  - `hub/apps/virtualization/tests/test_views.py:183`
+  - `hub/apps/virtualization/tests/test_views_integration.py:392`
+  - `hub/apps/virtualization/tests/test_views.py:199`
+  - `tests/e2e/test_new_user_journeys_comprehensive.py:4779`
+  - `hub/apps/virtualization/tests/test_views.py:938`
+  - ... and 30 more
+- **SDK** (2 references):
+  - `sdk/python/datahub_interoperability/virtualization.py:157`
+  - `sdk/python/datahub_interoperability/virtualization.py:227`
+
+#### `/api/v1/audit/audit-events/`
+
+- **Impact Score**: 39.0
+- **Priority**: HIGH
+- **Total Consumers**: 39
+- **Consumer Types**: api_client:39
+
+**Consumers:**
+
+- **API_CLIENT** (39 references):
+  - `hub/apps/audit/tests/test_views.py:204`
+  - `tests/e2e/test_persona_aud_comprehensive.py:220`
+  - `hub/apps/audit/tests/test_views.py:213`
+  - `tests/e2e/test_audit_logging.py:200`
+  - `hub/apps/audit/tests/test_views.py:282`
+  - ... and 34 more
+
+#### `/api/v1/integrations/marketplace/connections`
+
+- **Impact Score**: 38.0
+- **Priority**: HIGH
+- **Total Consumers**: 36
+- **Consumer Types**: api_client:34, sdk:2
+
+**Consumers:**
+
+- **API_CLIENT** (34 references):
+  - `hub/apps/integrations/tests/test_views.py:626`
+  - `hub/apps/integrations/tests/test_views.py:590`
+  - `hub/apps/integrations/tests/test_urls.py:568`
+  - `hub/apps/integrations/tests/test_views.py:611`
+  - `tests/security/test_marketplace_security.py:1090`
+  - ... and 29 more
+- **SDK** (2 references):
+  - `sdk/python/datahub_interoperability/marketplace.py:356`
+  - `sdk/python/datahub_interoperability/marketplace.py:301`
+
+#### `/api/v1/assets/{asset_id}/activate`
+
+- **Impact Score**: 37.0
+- **Priority**: HIGH
+- **Total Consumers**: 36
+- **Consumer Types**: api_client:35, sdk:1
+
+**Consumers:**
+
+- **API_CLIENT** (35 references):
+  - `hub/apps/assets/tests/test_activation_integration.py:550`
+  - `hub/apps/contracts/tests/test_integration_onboarding.py:677`
+  - `hub/apps/assets/tests/test_activation_integration.py:115`
+  - `tests/e2e/test_asset_operations.py:251`
+  - `hub/apps/assets/tests/test_activation_integration.py:514`
+  - ... and 30 more
+- **SDK** (1 references):
+  - `sdk/python/datahub_interoperability/assets.py:69`
 
 #### `/api/v1/marketplace/listings/{listing_id}`
 
-- **Impact Score**: 62.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 62
-- **Consumer Types**: hardcoded:48, api_client:14
+- **Impact Score**: 36.0
+- **Priority**: HIGH
+- **Total Consumers**: 34
+- **Consumer Types**: api_client:32, sdk:2
 
 **Consumers:**
 
-- **HARDCODED** (48 references):
-  - `tests/e2e/test_marketplace_use_cases.py:207`
-  - `tests/e2e/test_marketplace_use_cases.py:207`
-  - `tests/e2e/test_marketplace_use_cases.py:241`
-  - `tests/e2e/test_marketplace_use_cases.py:241`
-  - `tests/e2e/test_complete_user_journeys.py:327`
-  - ... and 43 more
-- **API_CLIENT** (14 references):
-  - `tests/e2e/test_persona_dc_comprehensive.py:331`
-  - `tests/e2e/test_persona_dpo_comprehensive.py:394`
-  - `tests/e2e/test_complete_journeys_enhanced.py:401`
-  - `tests/e2e/test_complete_user_journeys.py:275`
-  - `tests/e2e/test_persona_dc_comprehensive.py:131`
-  - ... and 9 more
-
-#### `/api/v1/webhooks/webhooks`
-
-- **Impact Score**: 61.5
-- **Priority**: CRITICAL
-- **Total Consumers**: 54
-- **Consumer Types**: sdk:2, hardcoded:30, api_client:11, webhook:11
-
-**Consumers:**
-
+- **API_CLIENT** (32 references):
+  - `tests/e2e/test_enhanced_journeys_with_odps.py:1398`
+  - `tests/e2e/test_enhanced_journeys_with_odps.py:1205`
+  - `tests/e2e/test_persona_workflows_odps_enhanced.py:1536`
+  - `tests/e2e/test_enhanced_journeys_with_odps.py:1327`
+  - `tests/e2e/test_marketplace_listings.py:124`
+  - ... and 27 more
 - **SDK** (2 references):
-  - `sdk/python/datahub_interoperability/webhooks.py:84`
-  - `sdk/python/datahub_interoperability/webhooks.py:58`
-- **HARDCODED** (30 references):
-  - `docs/api-audit/api-performance-requirements.md:294`
-  - `docs/api-audit/api-performance-requirements.md:294`
-  - `tests/e2e/test_persona_dev_comprehensive.py:798`
-  - `tests/e2e/test_persona_dev_comprehensive.py:798`
-  - `tests/e2e/test_persona_dev_comprehensive.py:863`
+  - `sdk/python/datahub_interoperability/marketplace_listings.py:45`
+  - `sdk/python/datahub_interoperability/marketplace_listings.py:28`
+
+#### `/api/v1/openapi.json`
+
+- **Impact Score**: 35.0
+- **Priority**: HIGH
+- **Total Consumers**: 35
+- **Consumer Types**: api_client:35
+
+**Consumers:**
+
+- **API_CLIENT** (35 references):
+  - `hub/apps/contracts/tests/test_api_contract_documentation.py:95`
+  - `tests/e2e/test_openapi_spec_comprehensive.py:384`
+  - `tests/integration/test_api_endpoint_discovery.py:230`
+  - `tests/e2e/test_api_usability_comprehensive.py:168`
+  - `tests/e2e/test_health_endpoints.py:86`
+  - ... and 30 more
+
+#### `/api/v1/auth/api-keys`
+
+- **Impact Score**: 35.0
+- **Priority**: HIGH
+- **Total Consumers**: 35
+- **Consumer Types**: api_client:35
+
+**Consumers:**
+
+- **API_CLIENT** (35 references):
+  - `hub/apps/auth/tests/test_api_key_auth.py:103`
+  - `hub/apps/auth/tests/test_api_key_auth.py:286`
+  - `tests/regression/test_auth_authorization.py:154`
+  - `hub/apps/auth/tests/test_api_key_auth.py:139`
+  - `hub/apps/auth/tests/test_api_key_auth.py:438`
+  - ... and 30 more
+
+#### `/api/v1/integrations/marketplace/sync`
+
+- **Impact Score**: 32.0
+- **Priority**: HIGH
+- **Total Consumers**: 28
+- **Consumer Types**: api_client:24, sdk:4
+
+**Consumers:**
+
+- **API_CLIENT** (24 references):
+  - `tests/e2e/test_new_user_journeys_comprehensive.py:4884`
+  - `hub/apps/integrations/tests/test_sync_job_views.py:496`
+  - `hub/apps/integrations/tests/test_sync_job_views.py:154`
+  - `hub/apps/integrations/tests/test_urls.py:431`
+  - `hub/apps/integrations/tests/test_sync_job_views.py:166`
+  - ... and 19 more
+- **SDK** (4 references):
+  - `sdk/python/datahub_interoperability/marketplace.py:581`
+  - `sdk/python/datahub_interoperability/marketplace.py:537`
+  - `sdk/python/datahub_interoperability/marketplace.py:637`
+  - `sdk/python/datahub_interoperability/marketplace.py:738`
+
+#### `/api/v1/jobs/{job.id}/cancel`
+
+- **Impact Score**: 31.0
+- **Priority**: HIGH
+- **Total Consumers**: 31
+- **Consumer Types**: api_client:31
+
+**Consumers:**
+
+- **API_CLIENT** (31 references):
+  - `tests/integration/test_job_apis_comprehensive.py:804`
+  - `hub/apps/jobs/tests/test_views.py:648`
+  - `tests/integration/test_job_apis_comprehensive.py:738`
+  - `hub/apps/jobs/tests/test_integration_processing.py:224`
+  - `hub/apps/jobs/tests/test_job_cancellation.py:84`
+  - ... and 26 more
+
+#### `/api/v1/users`
+
+- **Impact Score**: 30.0
+- **Priority**: HIGH
+- **Total Consumers**: 30
+- **Consumer Types**: api_client:30
+
+**Consumers:**
+
+- **API_CLIENT** (30 references):
+  - `tests/e2e/test_persona_ta_comprehensive.py:139`
+  - `scripts/verify_existing_functionality.py:466`
+  - `tests/e2e/test_persona_failure_paths_comprehensive.py:174`
+  - `hub/apps/auth/tests/test_api_key_auth.py:70`
+  - `hub/tests/regression/test_service_layer_regression.py:403`
   - ... and 25 more
-- **API_CLIENT** (11 references):
-  - `tests/e2e/test_persona_dev_comprehensive.py:717`
-  - `tests/e2e/test_persona_dev_comprehensive.py:757`
-  - `tests/e2e/test_persona_dev_comprehensive.py:862`
-  - `tests/e2e/test_persona_dev_comprehensive.py:986`
-  - `tests/e2e/test_persona_dev_comprehensive.py:416`
-  - ... and 6 more
-- **WEBHOOK** (11 references):
-  - `tests/e2e/test_persona_dev_comprehensive.py:798`
-  - `tests/e2e/test_persona_dev_comprehensive.py:758`
-  - `tests/e2e/test_persona_dev_comprehensive.py:987`
-  - `tests/e2e/test_persona_dev_comprehensive.py:863`
-  - `tests/e2e/test_persona_dev_comprehensive.py:369`
-  - ... and 6 more
+
+#### `/api/v1/contracts/{self.contract.id}/export`
+
+- **Impact Score**: 30.0
+- **Priority**: HIGH
+- **Total Consumers**: 30
+- **Consumer Types**: api_client:30
+
+**Consumers:**
+
+- **API_CLIENT** (30 references):
+  - `hub/apps/contracts/tests/test_export_endpoint.py:99`
+  - `hub/apps/contracts/tests/test_export_endpoints_integration.py:527`
+  - `hub/apps/contracts/tests/test_export_endpoints_integration.py:447`
+  - `hub/apps/contracts/tests/test_export_endpoints_integration.py:473`
+  - `hub/apps/contracts/tests/test_export_endpoint.py:215`
+  - ... and 25 more
+
+#### `/api/v1/tenants`
+
+- **Impact Score**: 29.0
+- **Priority**: HIGH
+- **Total Consumers**: 29
+- **Consumer Types**: api_client:29
+
+**Consumers:**
+
+- **API_CLIENT** (29 references):
+  - `tests/e2e/test_persona_pa_comprehensive.py:268`
+  - `tests/e2e/test_persona_pa_comprehensive.py:175`
+  - `scripts/verify_existing_functionality.py:450`
+  - `tests/e2e/test_auth_authorization_comprehensive.py:675`
+  - `tests/e2e/test_auth_authorization_comprehensive.py:682`
+  - ... and 24 more
+
+#### `/api/v1/contracts/`
+
+- **Impact Score**: 28.0
+- **Priority**: HIGH
+- **Total Consumers**: 28
+- **Consumer Types**: api_client:28
+
+**Consumers:**
+
+- **API_CLIENT** (28 references):
+  - `hub/apps/contracts/tests/test_views.py:745`
+  - `hub/apps/contracts/tests/test_views.py:654`
+  - `hub/apps/contracts/tests/test_post_migration_validation_e2e_comprehensive.py:418`
+  - `tests/integration/test_odps_cross_integration.py:560`
+  - `hub/apps/contracts/tests/test_views.py:183`
+  - ... and 23 more
+
+#### `/api/v1/datasets/{self.dataset.id}`
+
+- **Impact Score**: 28.0
+- **Priority**: HIGH
+- **Total Consumers**: 28
+- **Consumer Types**: api_client:28
+
+**Consumers:**
+
+- **API_CLIENT** (28 references):
+  - `hub/apps/datasets/tests/test_views.py:349`
+  - `hub/apps/datasets/tests/test_views.py:315`
+  - `tests/integration/test_dataset_apis_comprehensive.py:861`
+  - `tests/integration/test_dataset_apis_comprehensive.py:766`
+  - `hub/apps/datasets/tests/test_views.py:535`
+  - ... and 23 more
 
 #### `/api/v1/auth/logout`
 
-- **Impact Score**: 58.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 58
-- **Consumer Types**: api_client:9, hardcoded:49
+- **Impact Score**: 27.0
+- **Priority**: HIGH
+- **Total Consumers**: 26
+- **Consumer Types**: api_client:25, sdk:1
 
 **Consumers:**
 
-- **API_CLIENT** (9 references):
-  - `tests/regression/test_api_endpoints.py:96`
-  - `tests/integration/test_auth_apis_comprehensive.py:1274`
-  - `hub/apps/auth/tests/test_authentication_flows.py:155`
-  - `tests/regression/test_auth_authorization.py:108`
-  - `tests/e2e/test_auth_authorization_comprehensive.py:358`
-  - ... and 4 more
-- **HARDCODED** (49 references):
-  - `docs/API_REFERENCE.md:119`
-  - `docs/api-audit/api-performance-requirements.md:90`
-  - `docs/api-audit/api-performance-requirements.md:90`
-  - `tests/e2e/test_authentication.py:253`
-  - `tests/e2e/test_authentication.py:253`
-  - ... and 44 more
+- **API_CLIENT** (25 references):
+  - `hub/apps/auth/tests/test_httponly_cookie_auth.py:178`
+  - `tests/integration/test_auth_apis_comprehensive.py:1211`
+  - `hub/apps/auth/tests/test_authentication.py:468`
+  - `tests/integration/test_auth_apis_comprehensive.py:1256`
+  - `hub/apps/auth/tests/test_authentication_flows.py:461`
+  - ... and 20 more
+- **SDK** (1 references):
+  - `sdk/python/datahub_interoperability/auth.py:31`
 
-#### `/api/v1/contracts/contracts/{contract_id}`
+#### `/api/v1/governance/access-requests`
 
-- **Impact Score**: 54.0
-- **Priority**: CRITICAL
-- **Total Consumers**: 54
-- **Consumer Types**: api_client:18, hardcoded:36
+- **Impact Score**: 26.0
+- **Priority**: HIGH
+- **Total Consumers**: 24
+- **Consumer Types**: api_client:22, sdk:2
 
 **Consumers:**
 
-- **API_CLIENT** (18 references):
-  - `tests/regression/test_workflows.py:357`
-  - `tests/performance/locust_endurance_test.py:95`
-  - `tests/e2e/test_contract_migration.py:43`
-  - `tests/e2e/test_security_comprehensive.py:301`
-  - `tests/performance/locust_stress_test.py:131`
-  - ... and 13 more
-- **HARDCODED** (36 references):
-  - `tests/e2e/test_contract_operations.py:474`
-  - `tests/e2e/test_contract_operations.py:474`
-  - `tests/regression/test_workflows.py:102`
-  - `tests/regression/test_workflows.py:102`
-  - `tests/e2e/test_performance_comprehensive.py:161`
-  - ... and 31 more
+- **API_CLIENT** (22 references):
+  - `hub/apps/governance/tests/test_access_request_views.py:418`
+  - `tests/e2e/test_new_user_journeys_comprehensive.py:4527`
+  - `hub/apps/governance/tests/test_access_request_views.py:509`
+  - `hub/apps/governance/tests/test_access_request_views.py:336`
+  - `hub/apps/governance/tests/test_access_request_views.py:198`
+  - ... and 17 more
+- **SDK** (2 references):
+  - `sdk/python/datahub_interoperability/governance.py:196`
+  - `sdk/python/datahub_interoperability/governance.py:170`
+
+#### `/api/v1/assets/{fake_id}`
+
+- **Impact Score**: 26.0
+- **Priority**: HIGH
+- **Total Consumers**: 26
+- **Consumer Types**: api_client:26
+
+**Consumers:**
+
+- **API_CLIENT** (26 references):
+  - `tests/e2e/test_error_handling_comprehensive.py:702`
+  - `tests/e2e/test_error_handling_comprehensive.py:754`
+  - `tests/e2e/test_security_comprehensive.py:585`
+  - `tests/e2e/test_error_handling_comprehensive.py:166`
+  - `hub/apps/assets/tests/test_asset_crud.py:734`
+  - ... and 21 more
+
+#### `/api/v1/marketplace/listings/{self.listing.id}/download`
+
+- **Impact Score**: 26.0
+- **Priority**: HIGH
+- **Total Consumers**: 26
+- **Consumer Types**: api_client:26
+
+**Consumers:**
+
+- **API_CLIENT** (26 references):
+  - `hub/apps/marketplace/tests/test_marketplace_export_integration.py:550`
+  - `hub/apps/marketplace/tests/test_marketplace_export_integration.py:333`
+  - `hub/apps/marketplace/tests/test_marketplace_export_integration.py:195`
+  - `hub/apps/contracts/tests/test_export_endpoints_integration.py:570`
+  - `hub/apps/marketplace/tests/test_marketplace_export_integration.py:486`
+  - ... and 21 more
+
+#### `/api/v1/assets/`
+
+- **Impact Score**: 25.0
+- **Priority**: HIGH
+- **Total Consumers**: 25
+- **Consumer Types**: api_client:25
+
+**Consumers:**
+
+- **API_CLIENT** (25 references):
+  - `tests/e2e/test_multi_tenant_isolation.py:248`
+  - `hub/apps/assets/tests/test_asset_crud.py:483`
+  - `hub/apps/assets/tests/test_asset_crud.py:603`
+  - `tests/schema/test_pagination_consistency.py:97`
+  - `hub/apps/assets/tests/test_asset_crud.py:465`
+  - ... and 20 more
+
+#### `/api/v1/contracts/{self.contract.id}/validate`
+
+- **Impact Score**: 25.0
+- **Priority**: HIGH
+- **Total Consumers**: 25
+- **Consumer Types**: api_client:25
+
+**Consumers:**
+
+- **API_CLIENT** (25 references):
+  - `hub/apps/contracts/tests/test_views_validation.py:567`
+  - `hub/apps/contracts/tests/test_views_validation.py:556`
+  - `tests/integration/test_contract_apis_comprehensive.py:2125`
+  - `tests/integration/test_contract_apis_comprehensive.py:2376`
+  - `hub/apps/contracts/tests/test_views_validation.py:415`
+  - ... and 20 more
+
+#### `/api/v1/webhooks`
+
+- **Impact Score**: 25.0
+- **Priority**: HIGH
+- **Total Consumers**: 19
+- **Consumer Types**: webhook:12, api_client:7
+
+**Consumers:**
+
+- **WEBHOOK** (12 references):
+  - `hub/apps/webhooks/tests/test_views_comprehensive.py:50`
+  - `hub/apps/webhooks/tests/test_views_comprehensive.py:45`
+  - `hub/apps/webhooks/tests/test_views_comprehensive.py:133`
+  - `hub/apps/webhooks/tests/test_views_comprehensive.py:85`
+  - `hub/tests/test_security_121f.py:425`
+  - ... and 7 more
+- **API_CLIENT** (7 references):
+  - `frontend/e2e/journeys/features/webhooks-management.spec.ts:30`
+  - `hub/apps/webhooks/tests/test_views_comprehensive.py:85`
+  - `hub/apps/webhooks/tests/test_views_comprehensive.py:50`
+  - `hub/apps/webhooks/tests/test_views_comprehensive.py:45`
+  - `hub/apps/webhooks/tests/test_views_comprehensive.py:145`
+  - ... and 2 more
 
 ## Methodology
 

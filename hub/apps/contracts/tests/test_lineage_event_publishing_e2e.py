@@ -18,6 +18,7 @@ from hub.apps.core.events.models import Event
 @override_settings(
     EVENT_BUS_ASYNC_PERSISTENCE=False,  # Disable async persistence for tests
     EVENT_BUS_WRITE_BEHIND_ENABLED=False,  # Disable write-behind for tests
+    EVENT_BUS_ENABLE_PERSISTENCE=True,
 )
 class LineageEventPublishingE2ETest(ContractsAPITestBase):
     """E2E tests for lineage event publishing through REST API endpoints."""
@@ -25,6 +26,11 @@ class LineageEventPublishingE2ETest(ContractsAPITestBase):
     def setUp(self):
         """Set up test fixtures."""
         super().setUp()
+
+        # Reset event bus singleton so override_settings takes effect
+        import hub.apps.core.events.bus as _bus_mod
+
+        _bus_mod._event_bus = None
 
         # Create a test contract with lineage
         self.test_contract = Contract.objects.create(
@@ -204,11 +210,14 @@ class LineageEventPublishingE2ETest(ContractsAPITestBase):
         self.assertIn("changes", event.data)
         self.assertEqual(event.source_service, "lineage_service")
 
-    def test_e2e_get_lineage_visualization_publishes_event(self):
-        """Test that GET /api/v1/contracts/{id}/lineage/visualization/ publishes lineage.updated event."""
-        # Note: Visualization doesn't directly publish events, but it uses LineageService
-        # which may trigger lineage operations. For now, we'll test that the endpoint works.
-        # If visualization needs event publishing, it should be added to LineageService.get_lineage_visualization()
+    def test_e2e_get_lineage_visualization_returns_200(self):
+        """GET /api/v1/contracts/{id}/lineage/visualization/ returns 200 with valid shape.
+
+        Note: Visualization does not directly publish events.  Event
+        publishing is tested in the service-layer tests.  If visualization
+        event publishing is added to LineageService.get_lineage_visualization(),
+        this test should be updated to include event-count assertions.
+        """
 
         response = self.client.get(
             f"/api/v1/contracts/{self.test_contract.id}/lineage/visualization/?format=json"
@@ -216,6 +225,8 @@ class LineageEventPublishingE2ETest(ContractsAPITestBase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIsInstance(response.data, dict)
+        self.assertIn("nodes", response.data)
+        self.assertIn("links", response.data)
 
     def test_e2e_get_impact_analysis_publishes_event(self):
         """Test that GET /api/v1/contracts/{id}/impact-analysis/ publishes lineage.updated event."""
@@ -223,21 +234,18 @@ class LineageEventPublishingE2ETest(ContractsAPITestBase):
 
         response = self.client.get(f"/api/v1/contracts/{self.test_contract.id}/impact-analysis/")
 
-        # Impact analysis may return 200 or 404 depending on dependencies
-        # But if it succeeds, it should publish an event
-        if response.status_code == status.HTTP_200_OK:
-            # Verify lineage.updated event was published
-            event_count_after = Event.objects.filter(event_type="lineage.updated").count()
-            self.assertGreaterEqual(event_count_after, event_count_before)
+        # The contract is set up with valid lineage data — the endpoint must return 200.
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
 
-            # Check if any event was published
-            event = (
-                Event.objects.filter(event_type="lineage.updated").order_by("-timestamp").first()
-            )
-            if event:
-                self.assertEqual(event.data["contract_id"], str(self.test_contract.id))
-                self.assertEqual(event.data["lineage_type"], "impact_analysis")
-                self.assertEqual(event.source_service, "lineage_service")
+        # Verify lineage.updated event was published
+        event_count_after = Event.objects.filter(event_type="lineage.updated").count()
+        self.assertGreaterEqual(event_count_after, event_count_before)
+
+        event = Event.objects.filter(event_type="lineage.updated").order_by("-timestamp").first()
+        self.assertIsNotNone(event, "Impact analysis endpoint must publish a lineage.updated event")
+        self.assertEqual(event.data["contract_id"], str(self.test_contract.id))
+        self.assertEqual(event.data["lineage_type"], "impact_analysis")
+        self.assertEqual(event.source_service, "lineage_service")
 
     def test_e2e_multiple_lineage_operations_publish_multiple_events(self):
         """Test that multiple lineage API calls publish multiple events."""
@@ -285,11 +293,13 @@ class LineageEventPublishingE2ETest(ContractsAPITestBase):
         event_count_after = Event.objects.filter(event_type="lineage.updated").count()
         self.assertEqual(event_count_after, event_count_before)
 
-    def test_e2e_lineage_event_publishing_failure_does_not_break_api(self):
-        """Test that event publishing failures don't break API operations."""
-        # This test verifies that if event publishing fails, the API still works
-        # The actual failure handling is tested in LineageService tests
-        # Here we just verify the API endpoint still returns data
+    def test_e2e_lineage_visualization_endpoint_returns_200(self):
+        """Test that the lineage visualization API endpoint returns data successfully.
+
+        Renamed from test_e2e_lineage_event_publishing_failure_does_not_break_api
+        because this test only exercises the happy path — it does not simulate
+        a publishing failure.
+        """
 
         response = self.client.get(f"/api/v1/contracts/{self.test_contract.id}/lineage/contracts/")
 

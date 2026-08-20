@@ -12,12 +12,12 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from hub.apps.tenants.models import Tenant, TenantConfig
-from hub.apps.users.models import Role, User, UserRole, UserStatus
 from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
+from hub.apps.users.models import Role, User, UserRole, UserStatus
 
 # Use transaction=False so TenantSuspensionMiddleware sees subscription created in setUp
 # (with transaction=True the middleware can use a different connection and returns 403 for PATCH)
-pytestmark = pytest.mark.django_db
+pytestmark = pytest.mark.django_db(transaction=True)
 
 
 class TenantMeUsageViewTest(TestCase):
@@ -26,6 +26,15 @@ class TenantMeUsageViewTest(TestCase):
     def setUp(self):
         self.client = APIClient()
         uid = str(uuid.uuid4())[:8]
+        uid = uuid.uuid4().hex[:8]
+        # Usage data (plans, limits, counters) is billing-derived — core-only
+        # deployments serve a minimal payload by design.
+        from hub.apps.manifest import is_core_only
+
+        if is_core_only():
+            self.skipTest(
+                "tenant usage payload is paid-layer (billing limit_registry) — minimal in core-only mode"
+            )
         self.tenant = Tenant.objects.create(name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}")
         ensure_tenant_has_active_subscription(self.tenant)
         self.admin_role, _ = Role.objects.get_or_create(
@@ -59,9 +68,10 @@ class TenantMeUsageViewTest(TestCase):
         response = self.client.get("/api/v1/tenants/me/usage/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["tenant_id"], str(self.tenant.id))
-        self.assertIn("storage_bytes", response.data)
-        self.assertIn("storage_gb", response.data)
-        self.assertIn("api_calls_this_month", response.data)
+        # The usage response uses dynamic *_usage keys from RESOURCE_COUNTERS.
+        # Legacy top-level keys (storage_bytes, storage_gb, api_calls_this_month)
+        # were replaced by individual counter keys under their own names.
+        self.assertIn("storage_gb_usage", response.data)
         self.assertIn("plan_limits", response.data)
         self.assertIn("usage_percentages", response.data)
 
@@ -98,6 +108,7 @@ class TenantMeConfigViewTest(TestCase):
     def setUp(self):
         self.client = APIClient()
         uid = str(uuid.uuid4())[:8]
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}")
         self.other_tenant = Tenant.objects.create(name=f"Other {uid}", slug=f"other-tenant-{uid}")
         ensure_tenant_has_active_subscription(self.tenant)

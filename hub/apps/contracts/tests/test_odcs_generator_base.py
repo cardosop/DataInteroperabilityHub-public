@@ -11,7 +11,6 @@ import pytest
 from django.test import TestCase
 
 from hub.apps.contracts.odcs_errors import (
-    ODCSExportError,
     ODCSGenerationError,
 )
 from hub.apps.contracts.odcs_generator import ODCSGeneratorBase
@@ -54,11 +53,11 @@ class ConcreteODCSGenerator(ODCSGeneratorBase):
 
         # Add optional fields
         info = hub_contract["info"]
-        if "version" in info and info["version"]:
+        if info.get("version"):
             self.validate_field_type(info["version"], str, "/info/version", allow_none=False)
             odcs_doc["version"] = info["version"]
 
-        if "description" in info and info["description"]:
+        if info.get("description"):
             self.validate_field_type(
                 info["description"], str, "/info/description", allow_none=False
             )
@@ -419,13 +418,12 @@ class ODCSGeneratorBaseLoggingTest(TestCase):
             "schema": {"fields": []},
         }
 
-        # Should handle unicode characters
+        # Should handle unicode characters without crashing
         try:
             self.generator.validate_hub_contract_structure(hub_contract)
-            # If validation succeeds, unicode is handled correctly
-            self.assertTrue(True)
+            # Validation succeeded -- unicode is handled correctly
         except Exception as e:
-            # If validation fails, it should fail gracefully
+            # If validation fails, it should fail gracefully with the right error type
             self.assertIsInstance(e, ODCSGenerationError)
 
     def test_validate_hub_contract_structure_handles_special_characters(self):
@@ -436,13 +434,12 @@ class ODCSGeneratorBaseLoggingTest(TestCase):
             "schema": {"fields": []},
         }
 
-        # Should handle special characters
+        # Should handle special characters without crashing
         try:
             self.generator.validate_hub_contract_structure(hub_contract)
-            # If validation succeeds, special characters are handled correctly
-            self.assertTrue(True)
+            # Validation succeeded -- special characters are handled correctly
         except Exception as e:
-            # If validation fails, it should fail gracefully
+            # If validation fails, it should fail gracefully with the right error type
             self.assertIsInstance(e, ODCSGenerationError)
 
     def test_generate_odcs_from_hubcontract_handles_unicode_characters(self):

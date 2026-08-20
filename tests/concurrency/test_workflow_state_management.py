@@ -2,7 +2,7 @@
 Workflow state consistency tests under concurrency. Real engine and DB; no mocks.
 """
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 
 from django.db import connection
 
@@ -36,8 +36,8 @@ class WorkflowStateManagementTest(WorkflowConcurrencyTestBase):
             finally:
                 try:
                     connection.close()
-            except Exception:
-                pass  # Ignore connection close errors in teardown
+                except Exception:
+                    pass  # Ignore connection close errors in teardown
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             f1 = executor.submit(read_state)

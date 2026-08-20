@@ -7,6 +7,8 @@ Security tests for data mesh endpoints (Task 8.6.4).
 Uses real API client and backend; no mocks or stubs.
 """
 
+import uuid
+
 import pytest
 from django.test import TestCase
 from rest_framework import status
@@ -27,13 +29,13 @@ class DataMeshSecurityTestBase(TestCase):
         self.client = APIClient()
         self.tenant_a = Tenant.objects.create(
             name="Mesh Security Tenant A",
-            slug="mesh-security-tenant-a",
+            slug=f"mesh-security-tenant-a-{uuid.uuid4().hex[:8]}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.VERIFIED,
         )
         self.tenant_b = Tenant.objects.create(
             name="Mesh Security Tenant B",
-            slug="mesh-security-tenant-b",
+            slug=f"mesh-security-tenant-b-{uuid.uuid4().hex[:8]}",
             status=TenantStatus.ACTIVE,
             kyc_status=KYCStatus.VERIFIED,
         )
@@ -42,6 +44,7 @@ class DataMeshSecurityTestBase(TestCase):
 
     def _create_user(self, email, tenant):
         from django.contrib.auth import get_user_model
+
         User = get_user_model()
         return User.objects.create_user(
             email=email,
@@ -102,9 +105,7 @@ class DataMeshTenantIsolationSecurityTest(DataMeshSecurityTestBase):
             results = data if isinstance(data, list) else []
         ids = [str(r.get("id")) for r in results if isinstance(r, dict) and r.get("id")]
         domain_a_ids = list(
-            DataMeshDomain.objects.filter(
-                tenant=self.tenant_a
-            ).values_list("id", flat=True)
+            DataMeshDomain.objects.filter(tenant=self.tenant_a).values_list("id", flat=True)
         )
         for did in domain_a_ids:
             self.assertNotIn(

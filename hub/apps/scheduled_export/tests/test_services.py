@@ -7,10 +7,9 @@ and error handling. No mocks - real DB and services.
 """
 
 import uuid
-from datetime import timedelta
 
 import pytest
-from django.test import TransactionTestCase
+from django.test import TestCase
 from django.utils import timezone
 
 from hub.apps.assets.models import Asset, AssetStatus
@@ -21,7 +20,6 @@ from hub.apps.files.models import File, FileStatus
 from hub.apps.scheduled_export.models import (
     DestinationType,
     ScheduledExport,
-    ScheduledExportRun,
     ScheduledExportRunStatus,
     ScheduledExportStatus,
 )
@@ -30,7 +28,7 @@ from hub.apps.tenants.models import KYCStatus, PlanTier, Tenant, TenantPlan, Ten
 from hub.apps.users.models import User, UserStatus
 
 pytestmark = [
-    pytest.mark.django_db(transaction=True),
+    pytest.mark.django_db,
     pytest.mark.timeout(600),
 ]
 
@@ -52,15 +50,8 @@ def _create_plan_with_export_limits(name=None, slug=None):
     )
 
 
-class ScheduledExportServiceCRUDTest(TransactionTestCase):
+class ScheduledExportServiceCRUDTest(TestCase):
     """Tests for create_scheduled_export, update_scheduled_export, delete_scheduled_export."""
-
-    reset_sequences = False
-    serialized_rollback = False
-
-    @classmethod
-    def _fixture_teardown(cls):
-        pass
 
     def setUp(self):
         unique_id = uuid.uuid4().hex[:8]
@@ -100,7 +91,6 @@ class ScheduledExportServiceCRUDTest(TransactionTestCase):
             schedule_config={"cron": "0 0 * * *", "timezone": "UTC"},
             source_scope={"asset_ids": [str(self.asset.id)]},
         )
-        self.assertIsNotNone(export.id)
         self.assertEqual(export.name, "Daily Export")
         self.assertEqual(export.status, ScheduledExportStatus.ACTIVE)
         self.assertIsNotNone(export.next_run_at)
@@ -216,15 +206,8 @@ class ScheduledExportServiceCRUDTest(TransactionTestCase):
             )
 
 
-class ScheduledExportServiceRunLifecycleTest(TransactionTestCase):
+class ScheduledExportServiceRunLifecycleTest(TestCase):
     """Tests for create_export_run and update_export_run."""
-
-    reset_sequences = False
-    serialized_rollback = False
-
-    @classmethod
-    def _fixture_teardown(cls):
-        pass
 
     def setUp(self):
         unique_id = uuid.uuid4().hex[:8]
@@ -270,7 +253,6 @@ class ScheduledExportServiceRunLifecycleTest(TransactionTestCase):
             user_id=str(self.user.id),
             prefect_flow_run_id="pf-123",
         )
-        self.assertIsNotNone(run.id)
         self.assertEqual(run.status, ScheduledExportRunStatus.RUNNING)
         self.assertEqual(run.prefect_flow_run_id, "pf-123")
 
@@ -340,15 +322,8 @@ class ScheduledExportServiceRunLifecycleTest(TransactionTestCase):
             )
 
 
-class ScheduledExportServiceProcessExportItemTest(TransactionTestCase):
+class ScheduledExportServiceProcessExportItemTest(TestCase):
     """Tests for process_export_item: success, validation, not found, scope, destination types."""
-
-    reset_sequences = False
-    serialized_rollback = False
-
-    @classmethod
-    def _fixture_teardown(cls):
-        pass
 
     def setUp(self):
         unique_id = uuid.uuid4().hex[:8]

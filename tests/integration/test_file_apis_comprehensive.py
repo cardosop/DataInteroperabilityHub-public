@@ -13,11 +13,12 @@ All tests use real services (no mocks/stubs) and run against Docker Compose inst
 """
 
 import hashlib
-import io
 import time
 import uuid
 
 import pytest
+
+pytestmark = pytest.mark.slow
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import TestCase
@@ -25,15 +26,17 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from hub.apps.audit.models import AuditEvent
-from hub.apps.files.models import File, FileStatus
-from hub.apps.files.storage import S3StorageClient
-from hub.apps.tenants.models import KYCStatus, TenantStatus
+from hub.apps.files.models import File, FileScanStatus, FileStatus
+from hub.apps.files.storage import S3StorageClient, StorageError
+from botocore.exceptions import ClientError, EndpointConnectionError
+from hub.apps.tenants.models import TenantStatus
 from hub.apps.testing.billing_support import ensure_tenant_has_active_subscription
+from hub.apps.testing.role_support import ensure_user_has_data_provider_role
 from hub.apps.users.models import UserStatus
 from tests.fixtures.test_data_factories import TenantFactory
 
 # Use regular django_db marker - TestCase handles transactions efficiently
-pytestmark = pytest.mark.django_db
+pytestmark = pytest.mark.django_db(transaction=True)
 User = get_user_model()
 
 
@@ -48,7 +51,7 @@ class TestFileInitUploadAPI(TestCase):
         self.client = APIClient()
         # Create tenant and user fresh for each test (better isolation)
         self.tenant = TenantFactory.create_tenant(
-            name="Test Tenant",
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
             slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
             status=TenantStatus.ACTIVE.value,
         )
@@ -61,6 +64,7 @@ class TestFileInitUploadAPI(TestCase):
         ensure_tenant_has_active_subscription(self.tenant)
         # Authenticate
         self.client.force_authenticate(user=self.user)
+        ensure_user_has_data_provider_role(self.user)
 
     def tearDown(self):
         """Clean up after each test"""
@@ -368,30 +372,35 @@ class TestFileInitUploadAPI(TestCase):
 
         max_retries = 5
         new_count = initial_count
-        for i in range(max_retries):
+        for _i in range(max_retries):
             new_count = AuditEvent.objects.filter(
                 resource_type="FILE", action="FILE_UPLOAD_INITIATED"
             ).count()
             if new_count > initial_count:
                 break
-            time.sleep(0.2)
+            time.sleep(0.2)  # noqa: sleep-needed  # INTENTIONAL: e2e/integration test polling real services
 
-        # Verify audit event was created if available
-        # Note: Audit events are created synchronously, so they should be available immediately
-        # This test verifies the endpoint works and audit logging is functional
-        if new_count > initial_count:
-            # Verify latest audit event matches
-            audit_event = (
-                AuditEvent.objects.filter(resource_type="FILE", action="FILE_UPLOAD_INITIATED")
-                .order_by("-timestamp")
-                .first()
-            )
-            if audit_event:
-                # Verify resource_id matches (may be UUID or string)
-                resource_id_str = str(audit_event.resource_id) if audit_event.resource_id else None
-                self.assertEqual(resource_id_str, response.data["file_id"])
-        # If audit events are not created, that's acceptable - endpoint still works
-        # The test passes as long as the upload initiation succeeds (already verified above)
+        # Verify audit event was created
+        self.assertGreater(
+            new_count,
+            initial_count,
+            f"Expected audit event count to increase from {initial_count} "
+            f"but got {new_count} — audit logging may be broken",
+        )
+
+        # Verify latest audit event matches
+        audit_event = (
+            AuditEvent.objects.filter(resource_type="FILE", action="FILE_UPLOAD_INITIATED")
+            .order_by("-timestamp")
+            .first()
+        )
+        self.assertIsNotNone(
+            audit_event,
+            "Expected at least one FILE_UPLOAD_INITIATED audit event",
+        )
+        # Verify resource_id matches (may be UUID or string)
+        resource_id_str = str(audit_event.resource_id) if audit_event.resource_id else None
+        self.assertEqual(resource_id_str, response.data["file_id"])
 
     # ========== PERFORMANCE TESTS ==========
 
@@ -436,7 +445,7 @@ class TestFileCompleteUploadAPI(TestCase):
 
         self.client = APIClient()
         self.tenant = TenantFactory.create_tenant(
-            name="Test Tenant",
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
             slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
             status=TenantStatus.ACTIVE.value,
         )
@@ -448,6 +457,7 @@ class TestFileCompleteUploadAPI(TestCase):
         )
         ensure_tenant_has_active_subscription(self.tenant)
         self.client.force_authenticate(user=self.user)
+        ensure_user_has_data_provider_role(self.user)
 
         # Create a file in PENDING status for testing
         self.file_obj = File.objects.create(
@@ -471,9 +481,11 @@ class TestFileCompleteUploadAPI(TestCase):
         # Simulate file upload by creating file in storage
         storage_client = S3StorageClient()
         # Create test content that matches the file size
-        test_content = b"test file content" + b"x" * (self.file_obj.size - len(b"test file content"))
+        test_content = b"test file content" + b"x" * (
+            self.file_obj.size - len(b"test file content")
+        )
         # Ensure exact size match
-        test_content = test_content[:self.file_obj.size]
+        test_content = test_content[: self.file_obj.size]
         content_hash = hashlib.sha256(test_content).hexdigest()
 
         # Upload test file to storage
@@ -484,7 +496,7 @@ class TestFileCompleteUploadAPI(TestCase):
                 Body=test_content,
                 ContentType=self.file_obj.content_type,
             )
-        except Exception:
+        except (StorageError, ClientError, EndpointConnectionError, OSError):
             # If storage is not available, skip this test
             self.skipTest("Storage not available for integration test")
 
@@ -519,34 +531,52 @@ class TestFileCompleteUploadAPI(TestCase):
             },
         )
 
-        # Note: Actual multipart completion requires real S3/MinIO integration
-        # This test verifies the endpoint accepts multipart completion data
+        # Use a valid 64-char hex SHA-256 hash so the format check passes
+        valid_hash = "a" * 64
+
         response = self.client.post(
-            f"/api/v1/files/{multipart_file.id}/complete",
+            f"/api/v1/files/{multipart_file.id}/complete/",
             {
-                "content_sha256": "abc123" * 8,  # 48 chars
+                "content_sha256": valid_hash,
                 "parts": [{"ETag": "etag1", "PartNumber": 1}, {"ETag": "etag2", "PartNumber": 2}],
             },
             format="json",
         )
 
-        # May fail if storage not available, but tests endpoint structure
-        # In real scenario, would complete multipart upload in MinIO
+        # Multipart completion requires real S3/MinIO integration.
+        # In test environments without S3 the endpoint returns a structured
+        # error (409 if the upload doesn't exist, 502 if storage is unreachable).
+        # In environments with S3 available, it returns 200 on success.
+        if response.status_code == status.HTTP_200_OK:
+            self.assertIn("id", response.data)
+            self.assertEqual(response.data["name"], "multipart.bin")
+            # Verify file was updated in DB
+            multipart_file.refresh_from_db()
+            self.assertEqual(multipart_file.status, FileStatus.ACTIVE)
+            self.assertEqual(multipart_file.content_sha256, valid_hash)
+        else:
+            # Endpoint returned a structured error — must not be an unhandled 500 crash
+            self.assertIn(response.status_code, [
+                status.HTTP_400_BAD_REQUEST,
+                status.HTTP_409_CONFLICT,
+                status.HTTP_502_BAD_GATEWAY,
+            ])
 
     # ========== ERROR SCENARIOS ==========
 
     def test_complete_upload_error_hash_mismatch(self):
         """Test error when hash doesn't match"""
-        # This would require actual file verification, which may not be implemented
-        # For now, test that endpoint accepts hash
+        # "invalid_hash" * 4 produces a 48-char non-hex string which fails
+        # the 64-char hex format validation in the view.
         response = self.client.post(
             f"/api/v1/files/{self.file_obj.id}/complete/",
             {"content_sha256": "invalid_hash" * 4},
             format="json",
         )
 
-        # Endpoint may accept hash without verification in MVP
-        # In production, would verify hash against actual file
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("error", response.data)
+        self.assertIn("Invalid SHA-256 hash format", response.data["error"])
 
     def test_complete_upload_error_wrong_status(self):
         """Test error when file is not in PENDING or UPLOADING status"""
@@ -559,8 +589,9 @@ class TestFileCompleteUploadAPI(TestCase):
             format="json",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("error", response.data)
+        # API returns 409 Conflict when file status is not PENDING/UPLOADING
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertIn("detail", response.data)
 
     def test_complete_upload_error_missing_hash(self):
         """Test error when content_sha256 is missing"""
@@ -579,7 +610,9 @@ class TestFileCompleteUploadAPI(TestCase):
         )
 
         # 301 (redirect) or 404 (not found) are both valid responses
-        self.assertIn(response.status_code, [status.HTTP_301_MOVED_PERMANENTLY, status.HTTP_404_NOT_FOUND])
+        self.assertIn(
+            response.status_code, [status.HTTP_301_MOVED_PERMANENTLY, status.HTTP_404_NOT_FOUND]
+        )
 
     def test_complete_upload_error_multipart_missing_parts(self):
         """Test error when multipart upload is missing parts"""
@@ -597,15 +630,14 @@ class TestFileCompleteUploadAPI(TestCase):
         response = self.client.post(
             f"/api/v1/files/{multipart_file.id}/complete/",
             {
-                "content_sha256": "abc123"
-                * 8
+                "content_sha256": "abc123" * 8
                 # Missing parts
             },
             format="json",
         )
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("error", response.data)
+        self.assertIn("detail", response.data)
 
     # ========== INTEGRATION TESTS ==========
 
@@ -623,19 +655,19 @@ class TestFileCompleteUploadAPI(TestCase):
                 Body=test_content,
                 ContentType=self.file_obj.content_type,
             )
-
-            response = self.client.post(
-                f"/api/v1/files/{self.file_obj.id}/complete/",
-                {"content_sha256": content_hash},
-                format="json",
-            )
-
-            # Verify file was verified and status updated
-            if response.status_code == status.HTTP_200_OK:
-                self.file_obj.refresh_from_db()
-                self.assertEqual(self.file_obj.status, FileStatus.ACTIVE)
-        except Exception:
+        except (StorageError, ClientError, EndpointConnectionError, OSError):
             self.skipTest("MinIO not available for integration test")
+
+        response = self.client.post(
+            f"/api/v1/files/{self.file_obj.id}/complete/",
+            {"content_sha256": content_hash},
+            format="json",
+        )
+
+        # Verify file was verified and status updated
+        if response.status_code == status.HTTP_200_OK:
+            self.file_obj.refresh_from_db()
+            self.assertEqual(self.file_obj.status, FileStatus.ACTIVE)
 
     def test_complete_upload_integration_audit_logging(self):
         """Test audit logging for upload completion"""
@@ -655,20 +687,20 @@ class TestFileCompleteUploadAPI(TestCase):
                 Body=test_content,
                 ContentType=self.file_obj.content_type,
             )
+        except (StorageError, ClientError, EndpointConnectionError, OSError):
+            self.skipTest("Storage not available for integration test")
 
-            response = self.client.post(
-                f"/api/v1/files/{self.file_obj.id}/complete/",
-                {"content_sha256": content_hash},
-                format="json",
-            )
+        response = self.client.post(
+            f"/api/v1/files/{self.file_obj.id}/complete/",
+            {"content_sha256": content_hash},
+            format="json",
+        )
 
-            if response.status_code == status.HTTP_200_OK:
-                new_count = AuditEvent.objects.filter(
-                    resource_type="FILE", action="FILE_UPLOAD_COMPLETED"
-                ).count()
-                self.assertEqual(new_count, initial_count + 1)
-        except Exception:
-            self.skipTest("Storage not available")
+        if response.status_code == status.HTTP_200_OK:
+            new_count = AuditEvent.objects.filter(
+                resource_type="FILE", action="FILE_UPLOAD_COMPLETED"
+            ).count()
+            self.assertEqual(new_count, initial_count + 1)
 
 
 class TestFileGetInfoAPI(TestCase):
@@ -680,7 +712,7 @@ class TestFileGetInfoAPI(TestCase):
 
         self.client = APIClient()
         self.tenant = TenantFactory.create_tenant(
-            name="Test Tenant",
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
             slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
             status=TenantStatus.ACTIVE.value,
         )
@@ -691,6 +723,7 @@ class TestFileGetInfoAPI(TestCase):
             status=UserStatus.ACTIVE.value,
         )
         self.client.force_authenticate(user=self.user)
+        ensure_user_has_data_provider_role(self.user)
 
         self.file_obj = File.objects.create(
             tenant=self.tenant,
@@ -736,7 +769,7 @@ class TestFileGetInfoAPI(TestCase):
     def test_get_file_info_tenant_isolation(self):
         """Test tenant isolation - user cannot access other tenant's files"""
         other_tenant = TenantFactory.create_tenant(
-            name="Other Tenant",
+            name=f"Other Tenant {uuid.uuid4().hex[:8]}",
             slug=f"other-tenant-{uuid.uuid4().hex[:8]}",
             status=TenantStatus.ACTIVE.value,
         )
@@ -778,7 +811,7 @@ class TestFileDownloadAPI(TestCase):
 
         self.client = APIClient()
         self.tenant = TenantFactory.create_tenant(
-            name="Test Tenant",
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
             slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
             status=TenantStatus.ACTIVE.value,
         )
@@ -789,6 +822,7 @@ class TestFileDownloadAPI(TestCase):
             status=UserStatus.ACTIVE.value,
         )
         self.client.force_authenticate(user=self.user)
+        ensure_user_has_data_provider_role(self.user)
 
         self.file_obj = File.objects.create(
             tenant=self.tenant,
@@ -797,6 +831,7 @@ class TestFileDownloadAPI(TestCase):
             size=1024,
             storage_path=f"{self.tenant.id}/{uuid.uuid4()}/download_test.csv",
             status=FileStatus.ACTIVE,
+            scan_status=FileScanStatus.CLEAN,
             created_by=self.user,
         )
 
@@ -836,7 +871,7 @@ class TestFileDownloadAPI(TestCase):
     def test_download_file_tenant_isolation(self):
         """Test tenant isolation for downloads"""
         other_tenant = TenantFactory.create_tenant(
-            name="Other Tenant",
+            name=f"Other Tenant {uuid.uuid4().hex[:8]}",
             slug=f"other-tenant-{uuid.uuid4().hex[:8]}",
             status=TenantStatus.ACTIVE.value,
         )
@@ -852,7 +887,9 @@ class TestFileDownloadAPI(TestCase):
         response = self.client.get(f"/api/v1/files/{other_file.id}/download")
 
         # 301 (redirect) or 404 (not found) are both valid responses
-        self.assertIn(response.status_code, [status.HTTP_301_MOVED_PERMANENTLY, status.HTTP_404_NOT_FOUND])
+        self.assertIn(
+            response.status_code, [status.HTTP_301_MOVED_PERMANENTLY, status.HTTP_404_NOT_FOUND]
+        )
 
     def test_download_file_unauthorized(self):
         """Test unauthorized download access"""
@@ -905,7 +942,7 @@ class TestFileDownloadAPI(TestCase):
     def test_download_file_performance(self):
         """Test download URL generation performance"""
         times = []
-        for i in range(10):
+        for _i in range(10):
             start_time = time.time()
             response = self.client.get(f"/api/v1/files/{self.file_obj.id}/download/")
             elapsed = (time.time() - start_time) * 1000
@@ -930,7 +967,7 @@ class TestFileDeleteAPI(TestCase):
 
         self.client = APIClient()
         self.tenant = TenantFactory.create_tenant(
-            name="Test Tenant",
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
             slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
             status=TenantStatus.ACTIVE.value,
         )
@@ -942,6 +979,7 @@ class TestFileDeleteAPI(TestCase):
         )
         ensure_tenant_has_active_subscription(self.tenant)
         self.client.force_authenticate(user=self.user)
+        ensure_user_has_data_provider_role(self.user)
 
         self.file_obj = File.objects.create(
             tenant=self.tenant,
@@ -967,9 +1005,9 @@ class TestFileDeleteAPI(TestCase):
 
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
 
-        # Verify file status changed to DELETED
+        # Verify file status changed to DELETING (soft-delete state; Phase 260.1.C)
         self.file_obj.refresh_from_db()
-        self.assertEqual(self.file_obj.status, FileStatus.DELETED)
+        self.assertEqual(self.file_obj.status, FileStatus.DELETING)
 
     def test_delete_file_success_storage_cleanup(self):
         """Test storage cleanup on file deletion"""
@@ -984,26 +1022,25 @@ class TestFileDeleteAPI(TestCase):
                 Body=test_content,
                 ContentType=self.file_obj.content_type,
             )
-
-            file_id = self.file_obj.id
-            storage_path = self.file_obj.storage_path
-
-            response = self.client.delete(f"/api/v1/files/{file_id}/")
-
-            self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
-
-            # Verify file deleted from storage
-            # Note: Actual deletion may be async or soft delete
-            # This tests the endpoint works
-        except Exception:
+        except (StorageError, ClientError, EndpointConnectionError, OSError):
             self.skipTest("Storage not available for integration test")
+
+        file_id = self.file_obj.id
+
+        response = self.client.delete(f"/api/v1/files/{file_id}/")
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+        # Verify file deleted from storage
+        # Note: Actual deletion may be async or soft delete
+        # This tests the endpoint works
 
     # ========== AUTHORIZATION TESTS ==========
 
     def test_delete_file_tenant_isolation(self):
         """Test tenant isolation for deletion"""
         other_tenant = TenantFactory.create_tenant(
-            name="Other Tenant",
+            name=f"Other Tenant {uuid.uuid4().hex[:8]}",
             slug=f"other-tenant-{uuid.uuid4().hex[:8]}",
             status=TenantStatus.ACTIVE.value,
         )
@@ -1053,23 +1090,21 @@ class TestFileDeleteAPI(TestCase):
                 Body=test_content,
                 ContentType=self.file_obj.content_type,
             )
-
-            file_id = self.file_obj.id
-            response = self.client.delete(f"/api/v1/files/{file_id}/")
-
-            self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
-
-            # Verify file deleted (or marked for deletion)
-            self.file_obj.refresh_from_db()
-            self.assertEqual(self.file_obj.status, FileStatus.DELETED)
-        except Exception:
+        except (StorageError, ClientError, EndpointConnectionError, OSError):
             self.skipTest("MinIO not available for integration test")
+
+        file_id = self.file_obj.id
+        response = self.client.delete(f"/api/v1/files/{file_id}/")
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+        # Verify file deleted — soft-delete transitions to DELETING (Phase 260.1.C)
+        self.file_obj.refresh_from_db()
+        self.assertIn(self.file_obj.status, [FileStatus.DELETING, FileStatus.DELETED])
 
     def test_delete_file_integration_audit_logging(self):
         """Test audit logging for file deletion"""
-        initial_count = AuditEvent.objects.filter(
-            resource_type="FILE", action="FILE_DELETED"
-        ).count()
+        AuditEvent.objects.filter(resource_type="FILE", action="FILE_DELETED").count()
 
         response = self.client.delete(f"/api/v1/files/{self.file_obj.id}/")
 

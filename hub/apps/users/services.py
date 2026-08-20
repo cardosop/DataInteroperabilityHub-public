@@ -6,15 +6,13 @@ All create/update/delete paths apply validation and audit.
 """
 
 import uuid
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any
 
 from django.contrib.auth import get_user_model
 
 if TYPE_CHECKING:
-    from hub.apps.tenants.models import Tenant
-
     User = get_user_model()
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 from hub.apps.audit.utils import log_user_operation
 from hub.apps.core.services.base import BaseService, NotFoundError, ValidationError
@@ -34,7 +32,7 @@ class UserService(BaseService):
 
     service_name = "user_service"
 
-    def __init__(self, tenant_id: Optional[str] = None, user_id: Optional[str] = None):
+    def __init__(self, tenant_id: str | None = None, user_id: str | None = None):
         self.tenant_id = tenant_id
         self.user_id = user_id
 
@@ -44,10 +42,10 @@ class UserService(BaseService):
         tenant_id: str,
         actor_user_id: str,
         email: str,
-        password: Optional[str] = None,
-        display_name: Optional[str] = None,
-        status: Optional[str] = None,
-        role_ids: Optional[list] = None,
+        password: str | None = None,
+        display_name: str | None = None,
+        status: str | None = None,
+        role_ids: list | None = None,
         send_invitation: bool = True,
         **kwargs,
     ) -> User:
@@ -80,15 +78,21 @@ class UserService(BaseService):
         except Tenant.DoesNotExist:
             raise NotFoundError(f"Tenant {tenant_id} not found")
 
+        # Plan limit enforcement
+        from hub.apps.tenants.services import PlanLimitService
+
+        plan_limit_service = PlanLimitService(tenant_id=tenant_id)
+        plan_limit_service.check_limit(
+            tenant_id=tenant_id,
+            limit_key="max_users",
+            delta=1,
+        )
+
         # Get actor user
         try:
             actor_user = User.objects.get(id=actor_user_id)
         except User.DoesNotExist:
             raise NotFoundError(f"Actor user {actor_user_id} not found")
-
-        # Validate email uniqueness
-        if User.objects.filter(email=email).exists():
-            raise ValidationError("Email address is already registered", code="EMAIL_EXISTS")
 
         # Set status based on invitation, but respect explicit status if provided
         if status is None:
@@ -97,21 +101,30 @@ class UserService(BaseService):
             else:
                 status = UserStatus.ACTIVE
 
-        # Create user
-        user = User.objects.create_user(
-            email=email,
-            password=password,
-            tenant=tenant,
-            display_name=display_name,
-            status=status,
-            **kwargs,
-        )
+        # Create user (nested atomic block acts as savepoint for IntegrityError)
+        try:
+            with transaction.atomic():
+                user = User.objects.create_user(
+                    email=email,
+                    password=password,
+                    tenant=tenant,
+                    display_name=display_name or "",
+                    status=status,
+                    **kwargs,
+                )
+        except IntegrityError:
+            raise ValidationError(
+                "Email address is already registered",
+                code="EMAIL_EXISTS",
+            )
 
-        # Assign roles if provided
+        # Assign roles if provided — bulk_create is O(1) queries vs O(n)
         if role_ids:
             roles = Role.objects.filter(id__in=role_ids, tenant=tenant)
-            for role in roles:
-                UserRole.objects.get_or_create(user=user, role=role)
+            UserRole.objects.bulk_create(
+                [UserRole(user=user, tenant=role.tenant, role=role) for role in roles],
+                ignore_conflicts=True,
+            )
 
         # Create audit event (USER_INVITED when inviting, USER_CREATED otherwise)
         audit_action = "USER_INVITED" if status == UserStatus.INVITED else "USER_CREATED"
@@ -161,12 +174,6 @@ class UserService(BaseService):
         except User.DoesNotExist:
             raise NotFoundError(f"Actor user {actor_user_id} not found")
 
-        # Validate email uniqueness if email is being updated
-        if "email" in update_data:
-            new_email = update_data["email"]
-            if User.objects.filter(email=new_email).exclude(id=user_id).exists():
-                raise ValidationError("Email address is already registered", code="EMAIL_EXISTS")
-
         # Handle role_ids (replace user roles)
         role_ids = update_data.pop("role_ids", None)
         if role_ids is not None:
@@ -175,8 +182,11 @@ class UserService(BaseService):
             tenant = user.tenant
             roles = list(Role.objects.filter(id__in=role_ids, tenant=tenant))
             UserRole.objects.filter(user=user).delete()
-            for role in roles:
-                UserRole.objects.create(user=user, role=role)
+            # bulk_create is O(1) queries vs O(n) get_or_create round-trips (13.9)
+            UserRole.objects.bulk_create(
+                [UserRole(user=user, tenant=role.tenant, role=role) for role in roles],
+                ignore_conflicts=True,
+            )
             user.increment_token_version()
 
         # Update fields
@@ -184,7 +194,14 @@ class UserService(BaseService):
             if hasattr(user, field) and field != "id":
                 setattr(user, field, value)
 
-        user.save()
+        try:
+            with transaction.atomic():
+                user.save()
+        except IntegrityError:
+            raise ValidationError(
+                "Email address is already registered",
+                code="EMAIL_EXISTS",
+            )
 
         # Create audit event (include role_ids if changed)
         audit_details = dict(update_data)
@@ -205,8 +222,8 @@ class UserService(BaseService):
         tenant_id: str,
         actor_user_id: str,
         email: str,
-        display_name: Optional[str] = None,
-        role_ids: Optional[list] = None,
+        display_name: str | None = None,
+        role_ids: list | None = None,
         send_invitation: bool = True,
     ) -> tuple[User, bool]:
         """
@@ -244,12 +261,25 @@ class UserService(BaseService):
 
         existing_user = User.objects.filter(email__iexact=email).first()
         if existing_user:
+            from hub.apps.users.models import UserTenantMembership
+
+            already_member = (
+                existing_user.tenant_id is not None
+                and str(existing_user.tenant_id) == str(tenant_id)
+            ) or UserTenantMembership.objects.filter(user=existing_user, tenant=tenant).exists()
+            if already_member:
+                # Idempotent: user already a member → return existing user with
+                # created=False, matching the non-member existing-user branch below.
+                return existing_user, False
             membership_service.add_membership(existing_user, tenant)
 
             if role_ids:
                 roles = Role.objects.filter(id__in=role_ids, tenant=tenant)
-                for role in roles:
-                    UserRole.objects.get_or_create(user=existing_user, role=role)
+                # bulk_create is O(1) queries vs O(n) get_or_create round-trips (13.9)
+                UserRole.objects.bulk_create(
+                    [UserRole(user=existing_user, tenant=role.tenant, role=role) for role in roles],
+                    ignore_conflicts=True,
+                )
 
             # Audit in inviting tenant's context (action performed there)
             from hub.apps.audit.utils import create_audit_event
@@ -338,9 +368,24 @@ class UserService(BaseService):
             raise NotFoundError(f"Actor user {actor_user_id} not found")
 
         if self._user_has_resources(user):
-            # Soft delete: set status to DISABLED
+            # Soft delete: set status to DISABLED + bump token_version so
+            # existing JWTs are rejected immediately (B3 fix —
+            # glittery-dreaming-micali.md). Without the version bump, the
+            # disabled user's sessions remain valid until the access_token
+            # naturally expires (up to 2 h on staging, 15 min on prod).
+            #
+            # Single save with both fields — avoids the non-atomic
+            # two-save pattern that increment_token_version() + save()
+            # would produce (review fix from 225.5.review).
             user.status = UserStatus.DISABLED
-            user.save(update_fields=["status", "updated_at"])
+            user.token_version += 1
+            user.save(
+                update_fields=[
+                    "status",
+                    "token_version",
+                    "updated_at",
+                ]
+            )
             log_user_operation(
                 action="USER_DISABLED",
                 user=user,
@@ -368,21 +413,50 @@ class UserTenantMembershipService:
     Per design D16 and specs/tenants/spec.md User Tenant Membership.
     """
 
-    def add_membership(self, user, tenant) -> None:
+    def add_membership(
+        self, user, tenant, actor_user=None, reason: str = ""
+    ) -> None:
         """
         Add user to tenant (idempotent). Creates UserTenantMembership if not exists.
 
         Args:
             user: User instance
             tenant: Tenant instance
+            actor_user: Optional user performing the grant (for audit).
+            reason: Optional human-readable reason (for audit).
         """
         from .models import UserTenantMembership
 
-        UserTenantMembership.objects.get_or_create(
+        membership, created = UserTenantMembership.objects.get_or_create(
             user=user,
             tenant=tenant,
             defaults={},
         )
+        if not created:
+            return  # idempotent — do not emit a second audit event
+
+        # Emit MEMBERSHIP_GRANTED audit event.
+        try:
+            from hub.apps.audit.event_types import MEMBERSHIP_GRANTED
+            from hub.apps.audit.utils import create_audit_event
+
+            create_audit_event(
+                resource_type="USER_TENANT_MEMBERSHIP",
+                action=MEMBERSHIP_GRANTED,
+                tenant=tenant,
+                actor_user=actor_user,
+                resource_id=str(user.id),
+                details={
+                    "subject_user_id": str(user.id),
+                    "actor_user_id": str(actor_user.id) if actor_user else None,
+                    "tenant_id": str(tenant.id),
+                    "membership_id": str(membership.id),
+                    "reason": reason or "",
+                },
+            )
+        except Exception:
+            # Audit emission is best-effort; never block the operation.
+            pass
 
     def list_tenants_for_user(self, user) -> list:
         """
@@ -426,6 +500,102 @@ class UserTenantMembershipService:
 
         from .models import UserTenantMembership
 
-        return UserTenantMembership.objects.filter(
-            user=user, tenant_id=tenant_id
-        ).exists()
+        return UserTenantMembership.objects.filter(user=user, tenant_id=tenant_id).exists()
+
+    def remove_membership(
+        self,
+        user,
+        tenant,
+        actor_user=None,
+        reason: str = "",
+    ) -> bool:
+        """
+        Remove a user's membership from a tenant.
+
+        Deletes the ``UserTenantMembership`` row if it exists.
+        Returns True if a membership was deleted, False if none existed.
+
+        Args:
+            user: User instance
+            tenant: Tenant instance
+            actor_user: User performing the removal (for audit)
+            reason: Human-readable reason for the removal
+        """
+        from .models import UserTenantMembership
+
+        # Capture membership id before deletion for the audit trail.
+        membership = UserTenantMembership.objects.filter(
+            user=user,
+            tenant=tenant,
+        ).first()
+
+        if membership is None:
+            return False
+
+        membership_id = str(membership.id)
+        deleted, _ = UserTenantMembership.objects.filter(
+            id=membership.id,
+        ).delete()
+
+        # Emit MEMBERSHIP_REVOKED audit event.
+        try:
+            from hub.apps.audit.event_types import MEMBERSHIP_REVOKED
+            from hub.apps.audit.utils import create_audit_event
+
+            create_audit_event(
+                resource_type="USER_TENANT_MEMBERSHIP",
+                action=MEMBERSHIP_REVOKED,
+                tenant=tenant,
+                actor_user=actor_user,
+                resource_id=str(user.id),
+                details={
+                    "subject_user_id": str(user.id),
+                    "actor_user_id": str(actor_user.id) if actor_user else None,
+                    "tenant_id": str(tenant.id),
+                    "membership_id": membership_id,
+                    "reason": reason or "",
+                },
+            )
+        except Exception:
+            # Audit emission is best-effort; never block the operation.
+            pass
+
+        return deleted > 0
+
+
+# ---------------------------------------------------------------------------
+# Phase 227 Wave 0 — tenant-admin lookup
+# ---------------------------------------------------------------------------
+
+
+def get_tenant_admin_users(tenant) -> "Any":
+    """Return the active TENANT_ADMIN users for a tenant.
+
+    Returns a queryset of `User` rows that hold the `TENANT_ADMIN` role
+    in the given tenant. Results are de-duplicated (a user with multiple
+    overlapping role rows appears once). Returns an empty queryset if no
+    TENANT_ADMIN role exists for the tenant.
+
+    Used by the structureless-contract notification path
+    (Phase 227.0.3) and by any future code that needs to broadcast a
+    governance-tier message to tenant admins.
+
+    Args:
+        tenant: ``Tenant`` instance.
+
+    Returns:
+        QuerySet[User] — distinct active TENANT_ADMIN users for the
+        tenant. Always usable as an iterable; never raises on empty.
+    """
+    from hub.apps.users.models import Role, UserRole
+
+    role = Role.objects.filter(tenant=tenant, name="TENANT_ADMIN").first()
+    if role is None:
+        return User.objects.none()
+
+    user_ids = (
+        UserRole.objects.filter(role=role, tenant=tenant)
+        .values_list("user_id", flat=True)
+        .distinct()
+    )
+    return User.objects.filter(id__in=user_ids).distinct()

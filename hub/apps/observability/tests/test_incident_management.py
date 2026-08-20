@@ -8,12 +8,12 @@ import uuid
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.utils import timezone
 
 from hub.apps.assets.models import Asset, AssetStatus
 from hub.apps.observability.incident_management import IncidentManager
-from hub.apps.observability.models import DataIncident
 from hub.apps.tenants.models import KYCStatus, Tenant
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -26,11 +26,12 @@ class IncidentManagerTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.asset = Asset.objects.create(
             tenant=self.tenant,
@@ -204,11 +205,12 @@ class IncidentManagerSuccessTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
         self.asset = Asset.objects.create(
             tenant=self.tenant,
@@ -246,30 +248,134 @@ class IncidentManagerSuccessTest(TestCase):
         self.assertEqual(len(dashboard["results"]), 0)
         self.assertEqual(dashboard["summary"]["total_incidents"], 0)
 
+    def test_lifecycle_timestamp_preserved_on_second_update(self):
+        """Test lifecycle timestamps are set once and preserved on subsequent updates"""
+        incident = IncidentManager.create_incident(
+            tenant_id=str(self.tenant.id),
+            title="Timestamp Test",
+            description="Testing timestamp invariants",
+            incident_type="PIPELINE_FAILURE",
+        )
+
+        # First update to TRIAGED — triaged_at should be set
+        updated = IncidentManager.update_incident_status(
+            incident_id=str(incident.id), status="TRIAGED"
+        )
+        self.assertIsNotNone(updated.triaged_at, "triaged_at must be set on first TRIAGED update")
+        first_triaged_at = updated.triaged_at
+
+        # Second update to TRIAGED — triaged_at must NOT change
+        updated2 = IncidentManager.update_incident_status(
+            incident_id=str(incident.id), status="TRIAGED"
+        )
+        self.assertEqual(
+            updated2.triaged_at, first_triaged_at,
+            "triaged_at must not change on second TRIAGED update",
+        )
+
+    def test_resolution_time_calculated_correctly(self):
+        """Test resolution_time_seconds is computed correctly when resolving"""
+        from datetime import timedelta
+
+        incident = IncidentManager.create_incident(
+            tenant_id=str(self.tenant.id),
+            title="Resolution Time Test",
+            description="Testing resolution time calculation",
+            incident_type="QUALITY_VIOLATION",
+        )
+        # Manually set detected_at to 2 hours ago
+        two_hours_ago = timezone.now() - timedelta(hours=2)
+        incident.detected_at = two_hours_ago
+        incident.save(update_fields=["detected_at"])
+
+        resolved = IncidentManager.resolve_incident(
+            incident_id=str(incident.id),
+            resolution_notes="Fixed",
+            resolved_by_id=str(self.user.id),
+        )
+
+        self.assertIsNotNone(resolved.resolution_time_seconds)
+        # Should be approximately 7200 seconds (2 hours), allow ±60s for test overhead
+        self.assertGreaterEqual(resolved.resolution_time_seconds, 7140)
+        self.assertLessEqual(resolved.resolution_time_seconds, 7260)
+
+    def test_get_incidents_dashboard_with_seeded_data(self):
+        """Test incidents dashboard summary reflects seeded data correctly"""
+        # Seed 2 DETECTED, 1 TRIAGED, 1 RESOLVED incidents
+        for i in range(2):
+            IncidentManager.create_incident(
+                tenant_id=str(self.tenant.id),
+                title=f"Detected Incident {i}",
+                description="Open incident",
+                incident_type="FRESHNESS_VIOLATION",
+                severity="MEDIUM",
+            )
+        triaged = IncidentManager.create_incident(
+            tenant_id=str(self.tenant.id),
+            title="Triaged Incident",
+            description="Being triaged",
+            incident_type="QUALITY_VIOLATION",
+            severity="HIGH",
+        )
+        IncidentManager.update_incident_status(
+            incident_id=str(triaged.id), status="TRIAGED"
+        )
+        resolved = IncidentManager.create_incident(
+            tenant_id=str(self.tenant.id),
+            title="Resolved Incident",
+            description="Already fixed",
+            incident_type="PIPELINE_FAILURE",
+            severity="LOW",
+        )
+        IncidentManager.update_incident_status(
+            incident_id=str(resolved.id),
+            status="RESOLVED",
+            resolved_by_id=str(self.user.id),
+        )
+
+        dashboard = IncidentManager.get_incidents_dashboard(
+            tenant_id=str(self.tenant.id), limit=10
+        )
+
+        self.assertIn("results", dashboard)
+        self.assertIn("summary", dashboard)
+        summary = dashboard["summary"]
+        self.assertEqual(summary["total_incidents"], 4)
+        self.assertEqual(summary["detected_incidents"], 2)
+        self.assertEqual(summary["triaged_incidents"], 1)
+        self.assertEqual(summary["resolved_incidents"], 1)
+        # Unassigned = DETECTED+TRIAGED+IN_PROGRESS with assigned_to=None (2+1+0=3; RESOLVED excluded)
+        self.assertEqual(summary["unassigned_incidents"], 3)
+        self.assertIsInstance(summary["incident_types"], list)
+        self.assertIsInstance(summary["severities"], list)
+
 
 class IncidentManagerFailureTest(TestCase):
     """Test IncidentManager failure scenarios"""
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
 
     def test_create_incident_missing_required_fields(self):
-        """Test creating incident with missing required fields"""
-        with self.assertRaises(Exception):  # ValidationError or TypeError
+        """Test creating incident with missing required fields raises TypeError"""
+        with self.assertRaises(TypeError):
             IncidentManager.create_incident(
                 tenant_id=str(self.tenant.id),
                 # Missing title, description, incident_type
             )
 
     def test_create_incident_invalid_tenant_id(self):
-        """Test creating incident with invalid tenant ID"""
-        with self.assertRaises(Exception):  # NotFoundError or ValidationError
+        """Test creating incident with invalid tenant ID raises Tenant.DoesNotExist"""
+        from hub.apps.tenants.models import Tenant as TenantModel
+
+        with self.assertRaises(TenantModel.DoesNotExist):
             IncidentManager.create_incident(
                 tenant_id=str(uuid.uuid4()),  # Non-existent tenant
                 title="Test Incident",
@@ -278,10 +384,13 @@ class IncidentManagerFailureTest(TestCase):
             )
 
     def test_update_incident_status_invalid_incident_id(self):
-        """Test updating incident with invalid incident ID"""
-        with self.assertRaises(Exception):  # NotFoundError
+        """Test updating incident with invalid incident ID raises DataIncident.DoesNotExist"""
+        from hub.apps.observability.models import DataIncident
+
+        with self.assertRaises(DataIncident.DoesNotExist):
             IncidentManager.update_incident_status(
-                incident_id=str(uuid.uuid4()), status="TRIAGED"  # Non-existent incident
+                incident_id=str(uuid.uuid4()),
+                status="TRIAGED",  # Non-existent incident
             )
 
     def test_update_incident_status_invalid_status(self):
@@ -293,7 +402,7 @@ class IncidentManagerFailureTest(TestCase):
             incident_type="FRESHNESS_VIOLATION",
         )
 
-        with self.assertRaises(Exception):  # ValidationError
+        with self.assertRaises(ValidationError):
             IncidentManager.update_incident_status(
                 incident_id=str(incident.id), status="INVALID_STATUS"
             )
@@ -307,9 +416,10 @@ class IncidentManagerFailureTest(TestCase):
             incident_type="PIPELINE_FAILURE",
         )
 
-        with self.assertRaises(Exception):  # NotFoundError
+        with self.assertRaises(User.DoesNotExist):
             IncidentManager.assign_incident(
-                incident_id=str(incident.id), assigned_to_id=str(uuid.uuid4())  # Non-existent user
+                incident_id=str(incident.id),
+                assigned_to_id=str(uuid.uuid4()),  # Non-existent user
             )
 
 
@@ -318,11 +428,12 @@ class IncidentManagerEdgeCasesTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
 
     def test_create_incident_with_very_long_title(self):
@@ -346,7 +457,8 @@ class IncidentManagerEdgeCasesTest(TestCase):
             incident_type="QUALITY_VIOLATION",
         )
 
-        self.assertIn("!", incident.title)
+        self.assertEqual(incident.title, "Test!@#$%^&*() Incident")
+        self.assertEqual(incident.description, "Test description with special chars: !@#$%^&*()")
 
     def test_create_incident_with_unicode(self):
         """Test creating incident with unicode characters"""
@@ -374,7 +486,7 @@ class IncidentManagerEdgeCasesTest(TestCase):
             tenant_id=str(self.tenant.id), limit=1000
         )
 
-        self.assertGreaterEqual(len(dashboard["results"]), 50)
+        self.assertEqual(len(dashboard["results"]), 50)
 
     def test_get_incidents_dashboard_with_small_limit(self):
         """Test getting incidents dashboard with small limit"""
@@ -389,7 +501,37 @@ class IncidentManagerEdgeCasesTest(TestCase):
 
         dashboard = IncidentManager.get_incidents_dashboard(tenant_id=str(self.tenant.id), limit=5)
 
-        self.assertLessEqual(len(dashboard["results"]), 5)
+        self.assertEqual(len(dashboard["results"]), 5)
+
+    def test_assign_resolved_incident_does_not_reopen(self):
+        """Test assigning a RESOLVED incident does not change its status"""
+        incident = IncidentManager.create_incident(
+            tenant_id=str(self.tenant.id),
+            title="Resolved Assign Test",
+            description="Testing assign on resolved incident",
+            incident_type="PIPELINE_FAILURE",
+        )
+        # Resolve first
+        resolved = IncidentManager.resolve_incident(
+            incident_id=str(incident.id),
+            resolution_notes="Done",
+            resolved_by_id=str(self.user.id),
+        )
+        self.assertEqual(resolved.status, "RESOLVED")
+
+        # Assign to another user — status must remain RESOLVED
+        other_user = User.objects.create_user(
+            email=f"other-{uuid.uuid4().hex[:8]}@example.com",
+            password="testpass123",
+            tenant=self.tenant,
+        )
+        reassigned = IncidentManager.assign_incident(
+            incident_id=str(incident.id),
+            assigned_to_id=str(other_user.id),
+        )
+        self.assertEqual(reassigned.status, "RESOLVED",
+                        "Assigning a RESOLVED incident must not change its status")
+        self.assertEqual(str(reassigned.assigned_to.id), str(other_user.id))
 
 
 class IncidentManagerErrorHandlingTest(TestCase):
@@ -397,15 +539,16 @@ class IncidentManagerErrorHandlingTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", kyc_status=KYCStatus.VERIFIED
+            name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}", kyc_status=KYCStatus.VERIFIED
         )
         self.user = User.objects.create_user(
-            email="test@example.com", password="testpass123", tenant=self.tenant
+            email=f"test-{uid}@example.com", password="testpass123", tenant=self.tenant
         )
 
     def test_resolve_incident_without_resolved_by(self):
-        """Test resolving incident without resolved_by_id"""
+        """Test resolving incident without resolved_by_id succeeds (it's optional)"""
         incident = IncidentManager.create_incident(
             tenant_id=str(self.tenant.id),
             title="Test Incident",
@@ -413,19 +556,17 @@ class IncidentManagerErrorHandlingTest(TestCase):
             incident_type="FRESHNESS_VIOLATION",
         )
 
-        # Should handle missing resolved_by_id gracefully
-        try:
-            resolved = IncidentManager.resolve_incident(
-                incident_id=str(incident.id),
-                resolution_notes="Fixed",
-                root_cause="Root cause",
-                # Missing resolved_by_id
-            )
-            # May succeed or fail depending on implementation
-            self.assertIsNotNone(resolved)
-        except Exception:
-            # Exception acceptable if resolved_by_id is required
-            pass
+        resolved = IncidentManager.resolve_incident(
+            incident_id=str(incident.id),
+            resolution_notes="Fixed",
+            root_cause="Root cause",
+        )
+        self.assertIsNotNone(resolved)
+        self.assertEqual(resolved.status, "RESOLVED")
+        self.assertEqual(resolved.resolution_notes, "Fixed")
+        self.assertEqual(resolved.root_cause, "Root cause")
+        self.assertIsNone(resolved.resolved_by_id)
+        self.assertIsNotNone(resolved.resolved_at)
 
     def test_update_incident_status_multiple_times(self):
         """Test updating incident status multiple times"""
@@ -453,9 +594,16 @@ class IncidentManagerErrorHandlingTest(TestCase):
         """Test getting incidents dashboard with invalid filters"""
         # Should handle invalid filters gracefully
         dashboard = IncidentManager.get_incidents_dashboard(
-            tenant_id=str(self.tenant.id), status="INVALID_STATUS", limit=10  # Invalid status
+            tenant_id=str(self.tenant.id),
+            status="INVALID_STATUS",
+            limit=10,  # Invalid status
         )
 
         # Should return empty results or handle gracefully
         self.assertIn("results", dashboard)
         self.assertIn("summary", dashboard)
+        self.assertEqual(
+            len(dashboard["results"]),
+            0,
+            "Invalid status filter should return no matching incidents",
+        )

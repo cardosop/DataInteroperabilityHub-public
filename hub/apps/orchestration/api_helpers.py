@@ -6,7 +6,7 @@ Registration matches process_workflows command.
 """
 
 import logging
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from hub.apps.orchestration.registry import WorkflowRegistry
@@ -27,14 +27,12 @@ def _get_workflow_classes() -> list:
         ContractCreationWorkflow,
         DataQualityCheckWorkflow,
         DatasetCreationWorkflow,
-        MarketplacePublicationWorkflow,
-        MarketplaceSyncWorkflow,
-        ProductCreationWorkflow,
         ScheduledIngestionWorkflow,
         VersionCreationWorkflow,
+        VirtualizationWorkflow,
     )
 
-    return [
+    classes = [
         ContractCreationWorkflow,
         ScheduledIngestionWorkflow,
         AccessRequestWorkflow,
@@ -43,10 +41,29 @@ def _get_workflow_classes() -> list:
         AssetCreationWorkflow,
         DatasetCreationWorkflow,
         VersionCreationWorkflow,
-        MarketplacePublicationWorkflow,
-        ProductCreationWorkflow,
-        MarketplaceSyncWorkflow,
+        VirtualizationWorkflow,
     ]
+
+    # Phase 313 — the marketplace/product workflows depend on the paid
+    # layer; their exports are absent in core-only mode, so the registry
+    # degrades to the core workflow set there.
+    try:
+        from hub.apps.orchestration.workflows import (
+            MarketplacePublicationWorkflow,
+            MarketplaceSyncWorkflow,
+            ProductCreationWorkflow,
+        )
+    except ImportError:
+        return classes
+
+    classes.extend(
+        [
+            MarketplacePublicationWorkflow,
+            ProductCreationWorkflow,
+            MarketplaceSyncWorkflow,
+        ]
+    )
+    return classes
 
 
 def get_workflow_registry():  # -> WorkflowRegistry
@@ -77,6 +94,6 @@ def get_workflow_engine():  # -> WorkflowEngine
     return _engine
 
 
-def get_registry_and_engine() -> Tuple["WorkflowRegistry", "WorkflowEngine"]:
+def get_registry_and_engine() -> tuple["WorkflowRegistry", "WorkflowEngine"]:
     """Return (registry, engine) both initialized."""
     return get_workflow_registry(), get_workflow_engine()

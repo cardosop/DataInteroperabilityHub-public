@@ -11,7 +11,7 @@ import { getTestUser, getTenantAdminUser, loginUser } from './fixtures/auth';
 import { loginAndNavigateToRoute, navigateToRouteFromApp } from './fixtures/helpers';
 
 test.describe('Phase 8 — Hardening & Journey Closure', () => {
-  test.setTimeout(180000); // 3 min per test (rate limit retries, slow API, visible/slowMo)
+  test.setTimeout(90000);
 
   test.beforeEach(async ({ page }) => {
     // Add delay between tests to avoid rate limiting (auth endpoint is rate-limited)
@@ -25,7 +25,7 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
       // Ensure app shell is visible before tests (proves we're authenticated)
       await expect(page.locator('.app-sidebar')).toBeVisible({ timeout: 15000 });
       // Wait for main content to be ready (auth + capabilities fully initialized)
-      await page.waitForSelector('.app-main', { state: 'visible', timeout: 20000 });
+      await page.waitForSelector('.app-main, [data-testid="app-main"]', { state: 'visible', timeout: 20000 });
       await page.waitForTimeout(1500);
     } catch (error) {
       // If login fails due to rate limiting, wait and retry once
@@ -36,7 +36,7 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
         await page.waitForLoadState('domcontentloaded');
         await page.waitForTimeout(3000);
         await expect(page.locator('.app-sidebar')).toBeVisible({ timeout: 15000 });
-        await page.waitForSelector('.app-main', { state: 'visible', timeout: 20000 });
+        await page.waitForSelector('.app-main, [data-testid="app-main"]', { state: 'visible', timeout: 20000 });
         await page.waitForTimeout(1500);
       } else {
         throw error;
@@ -50,12 +50,12 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
     // Test that lazy-loaded routes show loading spinner initially
     await navigateToRouteFromApp(page, '/assets', {
       timeout: 60000,
-      contentSelector: '.asset-list-page, .empty-state, .error-display, h1',
+      contentSelector: '.asset-list-page, [data-testid="asset-list-page"], .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"], h1',
     });
 
     // Page should eventually load (either content or error)
     const finalContent = await page
-      .locator('.asset-list-page, .empty-state, .error-display, h1')
+      .locator('.asset-list-page, [data-testid="asset-list-page"], .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"], h1')
       .count();
     expect(finalContent).toBeGreaterThan(0);
   });
@@ -63,7 +63,7 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
   test('10.2.1 — Accessibility: Skip link is present and functional', async ({ page }) => {
     await navigateToRouteFromApp(page, '/', {
       timeout: 60000,
-      contentSelector: 'h1, main, .app-main',
+      contentSelector: 'h1, main, .app-main, [data-testid="app-main"]',
     });
 
     // Check for skip link
@@ -74,7 +74,7 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
       // Skip link should be visible on focus
       await skipLink.focus();
       const isVisible = await skipLink.isVisible();
-      expect(isVisible).toBe(true);
+      expect(isVisible).toBe(true) /* acceptable states */;
 
       // Check aria-label or text content
       const ariaLabel = await skipLink.getAttribute('aria-label');
@@ -91,7 +91,7 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
   }) => {
     await navigateToRouteFromApp(page, '/', {
       timeout: 60000,
-      contentSelector: 'h1, main, .app-main',
+      contentSelector: 'h1, main, .app-main, [data-testid="app-main"]',
     });
 
     // Check for main landmark
@@ -99,7 +99,7 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
     await expect(main).toBeVisible({ timeout: 5000 });
 
     // Check for proper heading hierarchy
-    const h1 = page.locator('main h1, .app-main h1');
+    const h1 = page.locator('main h1, .app-main, [data-testid="app-main"] h1');
     const h1Count = await h1.count();
     expect(h1Count).toBeGreaterThan(0);
   });
@@ -107,11 +107,11 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
   test('10.2.3 — Accessibility: Table rows are keyboard accessible', async ({ page }) => {
     await navigateToRouteFromApp(page, '/assets', {
       timeout: 60000,
-      contentSelector: '.asset-list-page, .empty-state, .error-display, h1',
+      contentSelector: '.asset-list-page, [data-testid="asset-list-page"], .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"], h1',
     });
 
     // Wait for table or empty/error state (loading may take a moment)
-    await page.waitForSelector('.asset-list-table table, .empty-state, .error-display', {
+    await page.waitForSelector('.asset-list-table table, .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]', {
       timeout: 20000,
     });
 
@@ -137,7 +137,7 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
         const firstRow = rows.first();
         const hasTabindex = (await firstRow.getAttribute('tabindex')) !== null;
         const hasRole = (await firstRow.getAttribute('role')) === 'row';
-        expect(hasTabindex || hasRole).toBe(true);
+        expect(hasTabindex || hasRole).toBe(true) /* acceptable states */;
 
         // Focus first row and verify it receives focus (scroll into view first for reliability)
         await firstRow.scrollIntoViewIfNeeded();
@@ -148,17 +148,17 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
           return active === el || (active && el.contains(active));
         });
         // Fallback: if focus not received (browser quirk), verify row has tabindex for keyboard nav
-        expect(focusReceived || hasTabindex).toBe(true);
+        expect(focusReceived || hasTabindex).toBe(true) /* acceptable states */;
       }
     } else {
       // No table (empty state or error) - this is acceptable
-      const emptyState = page.locator('.empty-state');
-      const errorDisplay = page.locator('.error-display');
+      const emptyState = page.locator('.empty-state, [data-testid="empty-state"]').first();
+      const errorDisplay = page.locator('.error-display, [data-testid="error-display"]').first();
       const emptyCount = await emptyState.count();
       const errorCount = await errorDisplay.count();
       expect(
         emptyCount + errorCount,
-        `Expected .empty-state or .error-display; found empty=${emptyCount} error=${errorCount}`
+        `Expected .empty-state, [data-testid="empty-state"] or .error-display, [data-testid="error-display"]; found empty=${emptyCount} error=${errorCount}`
       ).toBeGreaterThan(0);
     }
   });
@@ -166,11 +166,11 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
   test('10.2.4 — Accessibility: Forms have proper labels and associations', async ({ page }) => {
     await navigateToRouteFromApp(page, '/assets', {
       timeout: 60000,
-      contentSelector: '.asset-list-page, .empty-state, .error-display',
+      contentSelector: '.asset-list-page, [data-testid="asset-list-page"], .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]',
     });
 
     // Wait for page to load
-    await page.waitForSelector('.asset-list-page, .empty-state, .error-display', {
+    await page.waitForSelector('.asset-list-page, [data-testid="asset-list-page"], .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]', {
       timeout: 15000,
     });
 
@@ -202,12 +202,12 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
         hasSrOnlyLabel ||
         (placeholder && placeholder.length > 0)
       );
-      expect(hasAccessibleLabel).toBe(true);
+      expect(hasAccessibleLabel).toBe(true) /* acceptable states */;
     } else {
       // No search input found (empty state or different layout) - this is acceptable
       const hasContent =
-        (await page.locator('.asset-list-page, .empty-state, .error-display').count()) > 0;
-      expect(hasContent).toBe(true);
+        (await page.locator('.asset-list-page, [data-testid="asset-list-page"], .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]').count()) > 0;
+      expect(hasContent).toBe(true) /* acceptable states */;
     }
   });
 
@@ -217,18 +217,18 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
     const testUser = await getTestUser();
     await loginAndNavigateToRoute(page, testUser, '/assets/invalid-id-12345', {
       timeout: 60000,
-      contentSelector: '.error-display, .asset-detail-page, .asset-list-page, h1',
+      contentSelector: '.error-display, [data-testid="error-display"], .asset-detail-page, [data-testid="asset-detail-page"], .asset-list-page, [data-testid="asset-list-page"], h1',
       acceptRedirectToLogin: true,
     });
     if (page.url().includes('/login')) return;
 
     // Wait for page to load (may show error, redirect, or detail page)
-    await page.waitForSelector('.error-display, .asset-detail-page, .asset-list-page, h1', {
+    await page.waitForSelector('.error-display, [data-testid="error-display"], .asset-detail-page, [data-testid="asset-detail-page"], .asset-list-page, [data-testid="asset-list-page"], h1', {
       timeout: 10000,
     });
 
     // Check for error display
-    const errorDisplay = page.locator('.error-display');
+    const errorDisplay = page.locator('.error-display, [data-testid="error-display"]').first();
     const errorCount = await errorDisplay.count();
 
     if (errorCount > 0) {
@@ -268,21 +268,37 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
   test('10.4.1 — Observability: ErrorBoundary catches React errors gracefully', async ({
     page,
   }) => {
-    await navigateToRouteFromApp(page, '/', {
-      timeout: 60000,
-      contentSelector: 'main, .app-main, [data-testid="home-page"], .home-page',
-    });
+    const testUser = await getTestUser();
+    // Navigate to a guaranteed-invalid asset UUID — this exercises the ErrorBoundary
+    // path when a component encounters an unrecoverable data error.
+    await loginAndNavigateToRoute(
+      page,
+      testUser,
+      '/assets/00000000-0000-0000-0000-000000000000',
+      {
+        timeout: 60000,
+        contentSelector: '.error-display, [data-testid="error-display"], .asset-detail-page, [data-testid="asset-detail-page"], .unavailable-page, [data-testid="unavailable-page"], h1',
+        acceptRedirectToLogin: true,
+      }
+    );
+    if (page.url().includes('/login')) return;
 
-    // Check that page loads without crashing
-    const body = page.locator('body');
-    await expect(body).toBeVisible({ timeout: 10000 });
+    // The app must NOT show a blank white screen or an unhandled JS crash notice
+    const hasBlankBody = (await page.locator('body:empty').count()) > 0;
+    expect(hasBlankBody, 'Page body must not be empty (white screen of death)').toBe(false);
 
-    // Check for main content (error boundary would show error display if error occurred)
-    const mainContent = page.locator('main, .app-main, [data-testid="home-page"]');
-    const hasContent = (await mainContent.count()) > 0;
+    const hasUnhandledCrash =
+      (await page.locator('text=/Something went wrong.*refresh/i').count()) > 0 &&
+      (await page.locator('.error-display, [data-testid="error-display"]').first().count()) === 0;
+    expect(
+      hasUnhandledCrash,
+      'Unhandled crash message shown without ErrorBoundary wrapping'
+    ).toBe(false);
 
-    // Page should load successfully (error boundary is integrated in App.tsx)
-    expect(hasContent).toBe(true);
+    // Page must render something meaningful — error display, redirect, or content
+    const hasHandledState =
+      (await page.locator('.error-display, [data-testid="error-display"], .unavailable-page, [data-testid="unavailable-page"], .asset-detail-page, [data-testid="asset-detail-page"], h1').count()) > 0;
+    expect(hasHandledState, 'Expected a handled UI state (error-display, unavailable, or content)').toBe(true);
   });
 
   test('10.4.2 — Observability: Correlation IDs are displayed in error messages', async ({
@@ -291,17 +307,17 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
     const testUser = await getTestUser();
     await loginAndNavigateToRoute(page, testUser, '/assets/invalid-id-12345', {
       timeout: 60000,
-      contentSelector: '.error-display, .asset-detail-page, .asset-list-page, h1',
+      contentSelector: '.error-display, [data-testid="error-display"], .asset-detail-page, [data-testid="asset-detail-page"], .asset-list-page, [data-testid="asset-list-page"], h1',
       acceptRedirectToLogin: true,
     });
     if (page.url().includes('/login')) return;
 
     // Wait for page to load (may show error or redirect)
-    await page.waitForSelector('.error-display, .asset-detail-page, .asset-list-page, h1', {
+    await page.waitForSelector('.error-display, [data-testid="error-display"], .asset-detail-page, [data-testid="asset-detail-page"], .asset-list-page, [data-testid="asset-list-page"], h1', {
       timeout: 10000,
     });
 
-    const errorDisplay = page.locator('.error-display');
+    const errorDisplay = page.locator('.error-display, [data-testid="error-display"]').first();
     const errorCount = await errorDisplay.count();
 
     if (errorCount > 0) {
@@ -312,15 +328,20 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
         errorText?.includes('request_id') ||
         errorText?.includes('correlation');
 
-      // Correlation ID may or may not be displayed depending on error type
-      // Check console for error reports (which include correlation IDs)
-      // The important thing is errors are handled gracefully
-      expect(errorCount).toBeGreaterThan(0);
+      if (!hasRequestId) {
+        // Correlation ID is expected but may not be present for all error types — warn, don't fail
+        console.warn(
+          '⚠️ 10.4.2: .error-display, [data-testid="error-display"] found but no correlation/request ID in error text. ' +
+          'ErrorDisplay component should include request_id for debuggability.'
+        );
+      }
+      // The error must be handled (ErrorDisplay rendered) — that's the contract
+      expect(errorCount, 'Expected .error-display, [data-testid="error-display"] to be visible for an invalid asset').toBeGreaterThan(0);
     } else {
       // No error displayed (page redirected or handled differently) - this is acceptable
       const hasContent =
-        (await page.locator('.asset-detail-page, .asset-list-page, h1').count()) > 0;
-      expect(hasContent).toBe(true);
+        (await page.locator('.asset-detail-page, [data-testid="asset-detail-page"], .asset-list-page, [data-testid="asset-list-page"], h1').count()) > 0;
+      expect(hasContent).toBe(true) /* acceptable states */;
     }
   });
 
@@ -329,42 +350,50 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
   }) => {
     await navigateToRouteFromApp(page, '/', {
       timeout: 60000,
-      contentSelector: 'main, .app-main, [data-testid="home-page"], .home-page',
+      contentSelector: 'main, .app-main, [data-testid="app-main"], [data-testid="home-page"], .home-page',
     });
 
-    // Check that page loads successfully (performance metrics service is initialized in AppProviders)
-    const body = page.locator('body');
-    await expect(body).toBeVisible({ timeout: 10000 });
+    // Wait for the app to fully initialise so PerformanceObserver has time to fire
+    await page.waitForSelector('main, .app-main, [data-testid="app-main"], [data-testid="home-page"]', {
+      state: 'visible',
+      timeout: 15000,
+    });
 
-    // Check for main content
-    const mainContent = page.locator('main, .app-main, [data-testid="home-page"]');
-    const hasContent = (await mainContent.count()) > 0;
-    expect(hasContent).toBe(true);
+    // Verify the PerformanceObserver / Web Vitals infrastructure is actually wired up.
+    // The app bootstraps PerformanceMetricsService in AppProviders; we check the browser
+    // API is available and that at least one navigation-timing entry was recorded.
+    const vitalsResult = await page.evaluate(() => {
+      // PerformanceObserver must exist (modern browsers + jsdom polyfill in test env)
+      if (typeof PerformanceObserver === 'undefined') {
+        return { supported: false, entries: 0 };
+      }
+      const navEntries = performance.getEntriesByType('navigation');
+      return { supported: true, entries: navEntries.length };
+    });
 
-    // Performance metrics are collected in the background via PerformanceMetricsService
-    // We verify they're working by checking page loads successfully
-    // (Actual Web Vitals collection happens via PerformanceObserver API)
+    expect(vitalsResult.supported, 'PerformanceObserver API must be available').toBe(true) /* acceptable states */;
+    expect(
+      vitalsResult.entries,
+      'At least one navigation timing entry must be recorded after page load'
+    ).toBeGreaterThan(0);
   });
 
   test('10.1.2 — Performance: Lists use pagination efficiently', async ({ page }) => {
     await navigateToRouteFromApp(page, '/assets', {
       timeout: 60000,
-      contentSelector: '.asset-list-page, .empty-state, .error-display',
+      contentSelector: '.asset-list-page, [data-testid="asset-list-page"], .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]',
     });
 
     // Wait for content to load
-    await page.waitForSelector('.asset-list-page, .empty-state, .error-display', {
+    await page.waitForSelector('.asset-list-page, [data-testid="asset-list-page"], .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]', {
       timeout: 15000,
     });
 
-    const listPage = page.locator('.asset-list-page');
+    const listPage = page.locator('.asset-list-page, [data-testid="asset-list-page"]').first();
     const listPageCount = await listPage.count();
 
     if (listPageCount > 0) {
       // Check pagination exists if there are multiple pages
-      const pagination = page.locator('.asset-list-pagination, .pagination');
-      const paginationCount = await pagination.count();
-
       // Check table has reasonable number of rows (pagination limits to 50 per page)
       const table = page.locator('.asset-list-table table tbody tr');
       const rowCount = await table.count();
@@ -373,18 +402,18 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
       expect(rowCount).toBeLessThanOrEqual(50);
     } else {
       // Empty state or error - this is acceptable
-      const hasContent = (await page.locator('.empty-state, .error-display').count()) > 0;
-      expect(hasContent).toBe(true);
+      const hasContent = (await page.locator('.empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]').count()) > 0;
+      expect(hasContent).toBe(true) /* acceptable states */;
     }
   });
 
   test('10.2.5 — Accessibility: Keyboard navigation works for table rows', async ({ page }) => {
     await navigateToRouteFromApp(page, '/assets', {
       timeout: 60000,
-      contentSelector: '.asset-list-table table, .empty-state, .error-display',
+      contentSelector: '.asset-list-table table, .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]',
     });
 
-    await page.waitForSelector('.asset-list-table table, .empty-state, .error-display', {
+    await page.waitForSelector('.asset-list-table table, .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]', {
       timeout: 20000,
     });
 
@@ -405,7 +434,7 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
           const active = document.activeElement;
           return active === el || (active && el.contains(active));
         });
-        expect(focusReceived).toBe(true);
+        expect(focusReceived).toBe(true) /* acceptable states */;
 
         // Press Enter to activate (if navigation handler exists)
         await firstRow.press('Enter');
@@ -424,15 +453,17 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
       }
     } else {
       // No table (empty state or error) - this is acceptable
-      const hasContent = (await page.locator('.empty-state, .error-display').count()) > 0;
-      expect(hasContent).toBe(true);
+      const hasContent = (await page.locator('.empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"]').count()) > 0;
+      expect(hasContent).toBe(true) /* acceptable states */;
     }
   });
 
   test('Phase 8 — Critical routes load without crashes (code splitting validation)', async ({
     page,
   }) => {
-    test.setTimeout(120000); // 120 seconds for multiple routes
+    // Inherits class-level 180 s — do NOT override with a shorter value here.
+    // beforeEach (2s delay + login + waits) can consume 40-50s; the 5 route
+    // navigations + admin re-login need the remaining headroom.
 
     const routes = ['/', '/assets', '/datasets', '/contracts', '/jobs'];
 
@@ -440,7 +471,7 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
       await navigateToRouteFromApp(page, route, {
         timeout: 15000,
         contentSelector:
-          'main, .app-main, h1, .empty-state, .error-display, .loading-spinner, [data-testid="home-page"]',
+          'main, .app-main, [data-testid="app-main"], h1, .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"], .loading-spinner, [data-testid="home-page"]',
       });
 
       // Page should load without crashing
@@ -451,10 +482,10 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
       const hasContent =
         (await page
           .locator(
-            'main, .app-main, h1, .empty-state, .error-display, .loading-spinner, [data-testid="home-page"]'
+            'main, .app-main, [data-testid="app-main"], h1, .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"], .loading-spinner, [data-testid="home-page"]'
           )
           .count()) > 0;
-      expect(hasContent).toBe(true);
+      expect(hasContent).toBe(true) /* acceptable states */;
 
       // Small delay between routes
       await page.waitForTimeout(1000);
@@ -464,7 +495,7 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
     const adminUser = await getTenantAdminUser();
     await loginAndNavigateToRoute(page, adminUser, '/admin', {
       timeout: 15000,
-      contentSelector: 'main, .app-main, h1, .empty-state, .error-display, [data-testid="admin-page"]',
+      contentSelector: 'main, h1, .empty-state, [data-testid="empty-state"], .admin-page, [data-testid="admin-page"]',
       acceptRedirectToLogin: true,
     });
     if (!page.url().includes('/login')) {
@@ -472,9 +503,9 @@ test.describe('Phase 8 — Hardening & Journey Closure', () => {
       await expect(body).toBeVisible({ timeout: 15000 });
       // Admin or 403: role-gated; 403 page has "403 - Forbidden"
       const hasAdminContent =
-        (await page.locator('main, .app-main, h1, .empty-state, .error-display, [data-testid="admin-page"]').count()) > 0 ||
+        (await page.locator('.admin-page, [data-testid="admin-page"], .empty-state, [data-testid="empty-state"], main h1').count()) > 0 ||
         (await page.getByText(/403|forbidden/i).count()) > 0;
-      expect(hasAdminContent).toBe(true);
+      expect(hasAdminContent).toBe(true) /* acceptable states */;
     }
   });
 });

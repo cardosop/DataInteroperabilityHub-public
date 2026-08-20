@@ -4,20 +4,20 @@ Tenant Service
 Business logic for tenant operations.
 """
 
+import contextlib
 import uuid
 from datetime import datetime, timedelta
-from typing import Any, Dict, Optional
+from typing import Any
 
 from django.core.exceptions import ObjectDoesNotExist
-from django.db import transaction
-from django.db.models import Count, Q, Sum
+from django.db import IntegrityError, transaction
+from django.db.models import Sum
 from django.utils import timezone
 
 from hub.apps.core.events.service_publishers import TenantEventPublisher
 from hub.apps.core.services.base import BaseService, NotFoundError, PermissionError, ValidationError
 from hub.apps.tenants.models import (
     KYCStatus,
-    PlanTier,
     Tenant,
     TenantConfig,
     TenantPlan,
@@ -27,7 +27,7 @@ from hub.apps.tenants.models import (
 from hub.apps.tenants.validators import get_platform_defaults
 
 
-def get_tenant_config(tenant: Tenant) -> Dict[str, Any]:
+def get_tenant_config(tenant: Tenant) -> dict[str, Any]:
     """
     Get tenant configuration with platform defaults.
 
@@ -118,6 +118,7 @@ def get_tenant_config(tenant: Tenant) -> Dict[str, Any]:
             if config.workflows_enabled is not None
             else platform_defaults["workflows_enabled"]
         ),
+        "compliance_risk_threshold": config.compliance_risk_threshold,
         "created_at": config.created_at.isoformat() if config.created_at else None,
         "updated_at": config.updated_at.isoformat() if config.updated_at else None,
     }
@@ -150,9 +151,13 @@ def get_tenant_config_value(tenant: Tenant, key: str, default: Any = None) -> An
             "max_file_size_bytes": ("max_file_size_bytes", lambda v: v if v is not None else None),
             "max_job_concurrency": ("max_job_concurrency", lambda v: v if v is not None else None),
             "max_queued_jobs": ("max_queued_jobs", lambda v: v if v is not None else None),
-            "trust_signals_enabled": ("trust_signals_enabled", lambda v: v if v is not None else None),
+            "trust_signals_enabled": (
+                "trust_signals_enabled",
+                lambda v: v if v is not None else None,
+            ),
             "versioning_enabled": ("versioning_enabled", lambda v: v if v is not None else None),
             "workflows_enabled": ("workflows_enabled", lambda v: v if v is not None else None),
+            "compliance_risk_threshold": ("compliance_risk_threshold", lambda v: v),
         }
 
         if key in key_to_attr:
@@ -235,7 +240,7 @@ def get_tenant_file_size_limit(tenant_id: str) -> int:
         return platform_defaults.get("max_file_size_bytes", 10737418240)
 
 
-def get_tenant_job_limits(tenant_id: str) -> Dict[str, int]:
+def get_tenant_job_limits(tenant_id: str) -> dict[str, int]:
     """
     Get tenant job concurrency and queuing limits with platform default fallback.
 
@@ -271,7 +276,7 @@ class TenantService(BaseService, TenantEventPublisher):
 
     service_name = "tenant_service"
 
-    def __init__(self, tenant_id: Optional[str] = None, user_id: Optional[str] = None):
+    def __init__(self, tenant_id: str | None = None, user_id: str | None = None):
         """
         Initialize TenantService.
 
@@ -334,7 +339,7 @@ class TenantService(BaseService, TenantEventPublisher):
         )
 
     @transaction.atomic
-    def create_tenant(self, name: str, slug: str, region: Optional[str] = None, **kwargs) -> Tenant:
+    def create_tenant(self, name: str, slug: str, region: str | None = None, **kwargs) -> Tenant:
         """
         Create a new tenant.
 
@@ -352,6 +357,11 @@ class TenantService(BaseService, TenantEventPublisher):
         """
 
         def _create():
+            if Tenant.objects.filter(slug=slug).exists():
+                raise ValidationError(
+                    f"A tenant with slug '{slug}' already exists.",
+                    code="DUPLICATE_SLUG",
+                )
             tenant = Tenant.objects.create(
                 name=name,
                 slug=slug,
@@ -374,17 +384,19 @@ class TenantService(BaseService, TenantEventPublisher):
             return tenant
 
         return self.execute_with_metrics(
-            operation="create_tenant", tenant_id=None, func=_create  # No tenant_id yet for creation
+            operation="create_tenant",
+            tenant_id=None,
+            func=_create,  # No tenant_id yet for creation
         )
 
     @transaction.atomic
     def update_tenant(
         self,
         tenant_id: str,
-        name: Optional[str] = None,
-        slug: Optional[str] = None,
-        kyc_status: Optional[str] = None,
-        region: Optional[str] = None,
+        name: str | None = None,
+        slug: str | None = None,
+        kyc_status: str | None = None,
+        region: str | None = None,
         **kwargs,
     ) -> Tenant:
         """
@@ -446,7 +458,7 @@ class TenantService(BaseService, TenantEventPublisher):
         )
 
     @transaction.atomic
-    def delete_tenant(self, tenant_id: str, reason: Optional[str] = None, **kwargs) -> Tenant:
+    def delete_tenant(self, tenant_id: str, reason: str | None = None, **kwargs) -> Tenant:
         """
         Delete a tenant (soft delete).
 
@@ -464,9 +476,14 @@ class TenantService(BaseService, TenantEventPublisher):
         """
 
         def _delete():
-            tenant = self.get_resource_or_raise(Tenant, tenant_id)
+            # Use all_objects to find even soft-deleted tenants (needed for
+            # the "already deleted" check to return the correct error).
+            try:
+                tenant = Tenant.all_objects.get(pk=tenant_id)
+            except Tenant.DoesNotExist:
+                raise NotFoundError(f"Tenant with id {tenant_id} not found")
 
-            if tenant.status == TenantStatus.DELETED:
+            if tenant.status == TenantStatus.DELETED or tenant.deleted_at is not None:
                 raise ValidationError("Tenant is already deleted")
 
             # Soft delete tenant
@@ -485,17 +502,18 @@ class TenantService(BaseService, TenantEventPublisher):
     def update_tenant_config(
         self,
         tenant_id: str,
-        default_dq_profile: Optional[str] = None,
-        allowed_compliance_regimes: Optional[list] = None,
-        default_compliance_regimes: Optional[list] = None,
-        data_retention_days: Optional[int] = None,
-        rate_limits: Optional[Dict[str, Any]] = None,
-        max_file_size_bytes: Optional[int] = None,
-        max_job_concurrency: Optional[int] = None,
-        max_queued_jobs: Optional[int] = None,
-        trust_signals_enabled: Optional[bool] = None,
-        versioning_enabled: Optional[bool] = None,
-        workflows_enabled: Optional[bool] = None,
+        default_dq_profile: str | None = None,
+        allowed_compliance_regimes: list | None = None,
+        default_compliance_regimes: list | None = None,
+        data_retention_days: int | None = None,
+        rate_limits: dict[str, Any] | None = None,
+        max_file_size_bytes: int | None = None,
+        max_job_concurrency: int | None = None,
+        max_queued_jobs: int | None = None,
+        trust_signals_enabled: bool | None = None,
+        versioning_enabled: bool | None = None,
+        workflows_enabled: bool | None = None,
+        compliance_risk_threshold: str | None = None,
         **kwargs,
     ) -> TenantConfig:
         """
@@ -527,7 +545,7 @@ class TenantService(BaseService, TenantEventPublisher):
             tenant = self.get_resource_or_raise(Tenant, tenant_id)
 
             # Get or create tenant config - use select_for_update to prevent race conditions
-            config, created = TenantConfig.objects.select_for_update().get_or_create(tenant=tenant)
+            config, _created = TenantConfig.objects.select_for_update().get_or_create(tenant=tenant)
 
             # Track quota changes
             quota_fields = {
@@ -594,6 +612,12 @@ class TenantService(BaseService, TenantEventPublisher):
                         **kwargs,
                     )
 
+            if compliance_risk_threshold is not None:
+                prev_thr = getattr(config, "compliance_risk_threshold", None)
+                if prev_thr != compliance_risk_threshold:
+                    config.compliance_risk_threshold = compliance_risk_threshold
+                    updated_fields.append("compliance_risk_threshold")
+
             # Save config - always save all fields to ensure JSONField changes are persisted
             # Using update_fields can sometimes cause issues with JSONField, so we save all fields
             config.save()
@@ -615,11 +639,15 @@ class PlanLimitService(BaseService):
     Provides business logic for:
     - Checking if a tenant has exceeded plan limits
     - Enforcing limits with proper error responses
+
+    The check_limit() method acquires a row-level lock on the Tenant row
+    and queries the current count internally, eliminating TOCTOU race
+    conditions where two concurrent requests could both pass the limit check.
     """
 
     service_name = "plan_limit_service"
 
-    def __init__(self, tenant_id: Optional[str] = None, user_id: Optional[str] = None):
+    def __init__(self, tenant_id: str | None = None, user_id: str | None = None):
         """
         Initialize PlanLimitService.
 
@@ -631,55 +659,118 @@ class PlanLimitService(BaseService):
         self.user_id = user_id
 
     def check_limit(
-        self, tenant_id: str, limit_key: str, current_usage: int, delta: int = 0
-    ) -> Dict[str, Any]:
+        self,
+        tenant_id: str,
+        limit_key: str,
+        delta: int = 1,
+        emit_warning: bool = True,
+    ) -> dict[str, Any]:
         """
         Check if tenant has exceeded plan limit for a specific limit key.
+
+        Acquires a SELECT FOR UPDATE lock on the Tenant row to serialize
+        concurrent limit checks. The current usage count is queried internally
+        from the resource counter registry — callers must NOT pass their own count.
+
+        The internal ``_check()`` closure is automatically wrapped in
+        ``transaction.atomic()`` via ``execute_with_transaction``, so callers
+        do NOT need to provide their own transaction context.
 
         Args:
             tenant_id: Tenant ID
             limit_key: Limit key (e.g., 'max_assets', 'max_api_calls_per_month')
-            current_usage: Current usage count
-            delta: Additional usage to check (default: 0)
+            delta: Number of resources being created (default: 1)
+            emit_warning: When True (default) and usage >= 80% of max,
+                includes ``warning`` and ``warning_percent`` keys in result.
 
         Returns:
             Dictionary with 'allowed' (bool), 'current' (int), 'max' (int or None),
-            'remaining' (int or None), 'limit_key' (str)
+            'remaining' (int or None), 'limit_key' (str), plus optional
+            'warning' and 'warning_percent' when emit_warning=True and
+            usage >= 80%.
 
         Raises:
             ValidationError: If limit exceeded (with code 'plan_limit_exceeded')
             NotFoundError: If tenant or plan not found
         """
+        # Phase 313 — billing is the paid layer. Core-only deployments have
+        # no plan counters: the private core mode raises RuntimeError (app
+        # uninstalled), the public tree raises ModuleNotFoundError (module
+        # absent). Either way limits are unlimited by construction — return
+        # the unlimited result before touching the registry.
+        try:
+            from hub.apps.billing.limit_registry import get_resource_count
+        except (RuntimeError, ModuleNotFoundError):
+            return {
+                "allowed": True,
+                "current": 0,
+                "max": None,
+                "remaining": None,
+                "limit_key": limit_key,
+                "plan_slug": None,
+                "plan_tier": None,
+            }
 
         def _check():
-            # Get tenant
-            tenant = self.get_resource_or_raise(Tenant, tenant_id)
-
-            # Get tenant's plan (or default to FREE if no plan assigned)
-            plan = tenant.plan
-            if not plan:
-                # Default to FREE plan if no plan assigned - create if doesn't exist
-                plan, _ = TenantPlan.objects.get_or_create(
-                    slug="free",
-                    is_active=True,
-                    defaults={
-                        "name": "Free Plan",
-                        "tier": PlanTier.FREE,
-                        "limits_json": {
-                            "max_assets": 10,
-                            "max_datasets": 20,
-                            "max_api_calls_per_month": 10000,
-                            "max_scheduled_ingestions": 5,
-                            "max_scheduled_runs_per_month": 50,
-                            "max_scheduled_exports": 5,
-                            "max_export_runs_per_month": 20,
-                            "max_storage_gb": 1,
-                        },
-                    },
+            # Acquire row-level lock on the tenant to serialize concurrent checks.
+            # This prevents two requests from both reading count=9 (limit=10)
+            # and both proceeding to create, resulting in 11 resources.
+            #
+            # Note: select_for_update() cannot be combined with
+            # select_related("plan") because plan is a nullable FK
+            # (LEFT OUTER JOIN) and PostgreSQL forbids FOR UPDATE on
+            # the nullable side of an outer join.
+            tenant = Tenant.objects.select_for_update().filter(pk=tenant_id).first()
+            if not tenant:
+                raise NotFoundError(
+                    f"Tenant {tenant_id} not found",
+                    code="TENANT_NOT_FOUND",
                 )
 
-            # Get limit from plan
-            max_limit = plan.get_limit(limit_key)
+            # Route ML limit keys to tenant.ml_plan; everything
+            # else goes to the base plan.
+            is_ml_key = limit_key in TenantPlan.ML_LIMIT_KEYS
+
+            if is_ml_key:
+                plan = tenant.ml_plan
+                if not plan:
+                    # No ML plan → max_limit = 0 (no ML access)
+                    plan = None
+            else:
+                plan = tenant.plan
+                if not plan:
+                    plan = TenantPlan.objects.filter(
+                        slug="free",
+                        is_active=True,
+                    ).first()
+                    if not plan:
+                        raise NotFoundError(
+                            "No FREE plan found. Run: manage.py seed_default_plans",
+                            code="PLAN_NOT_FOUND",
+                        )
+
+            # Get limit from plan (or 0 when no ML plan)
+            if plan is None:
+                max_limit = 0
+            else:
+                max_limit = plan.get_limit(limit_key)
+
+            # Query current usage from the resource counter registry.
+            # This count is authoritative — it runs inside the lock scope.
+            current_usage = get_resource_count(tenant_id, limit_key)
+
+            # For storage limits, the counter returns bytes and delta is
+            # also in bytes; convert both to GB for comparison against the
+            # limit (which is specified in GB in the plan).
+            if limit_key in ("max_storage_gb", "max_ml_storage_gb") and max_limit is not None:
+                current_usage_for_comparison = current_usage / (1024**3)
+                delta_for_comparison = delta / (1024**3)
+            else:
+                current_usage_for_comparison = current_usage
+                delta_for_comparison = delta
+
+            plan_slug = plan.slug if plan else "none"
+            plan_tier = plan.tier if plan else "NONE"
 
             # If max_limit is None, it means unlimited (typically for ENTERPRISE)
             if max_limit is None:
@@ -689,12 +780,12 @@ class PlanLimitService(BaseService):
                     "max": None,
                     "remaining": None,
                     "limit_key": limit_key,
-                    "plan_slug": plan.slug,
-                    "plan_tier": plan.tier,
+                    "plan_slug": plan_slug,
+                    "plan_tier": plan_tier,
                 }
 
             # Calculate new usage with delta
-            new_usage = current_usage + delta
+            new_usage = current_usage_for_comparison + delta_for_comparison
 
             # Check if limit exceeded
             if new_usage > max_limit:
@@ -707,8 +798,8 @@ class PlanLimitService(BaseService):
                         "max": max_limit,
                         "requested_delta": delta,
                         "new_usage": new_usage,
-                        "plan_slug": plan.slug,
-                        "plan_tier": plan.tier,
+                        "plan_slug": plan_slug,
+                        "plan_tier": plan_tier,
                     },
                     http_status=403,
                 )
@@ -716,17 +807,33 @@ class PlanLimitService(BaseService):
             # Calculate remaining
             remaining = max_limit - new_usage
 
-            return {
+            result = {
                 "allowed": True,
                 "current": current_usage,
                 "max": max_limit,
                 "remaining": remaining,
                 "limit_key": limit_key,
-                "plan_slug": plan.slug,
-                "plan_tier": plan.tier,
+                "plan_slug": plan_slug,
+                "plan_tier": plan_tier,
             }
 
-        return self.execute_with_metrics(operation="check_limit", tenant_id=tenant_id, func=_check)
+            # Phase 277.B.113 — soft-limit warnings when usage >= 80%
+            if emit_warning and max_limit is not None and max_limit > 0:
+                usage_pct = round(
+                    (current_usage_for_comparison + delta_for_comparison) / max_limit * 100, 1
+                )
+                if usage_pct >= 80.0 and usage_pct < 100.0:
+                    result["warning"] = "approaching_limit"
+                    result["warning_percent"] = usage_pct
+                elif usage_pct >= 100.0:
+                    result["warning"] = "at_or_exceeding_limit"
+                    result["warning_percent"] = usage_pct
+
+            return result
+
+        return self.execute_with_transaction(
+            operation="check_limit", tenant_id=tenant_id, func=_check
+        )
 
 
 class TenantUsageService(BaseService):
@@ -741,7 +848,7 @@ class TenantUsageService(BaseService):
 
     service_name = "tenant_usage_service"
 
-    def __init__(self, tenant_id: Optional[str] = None, user_id: Optional[str] = None):
+    def __init__(self, tenant_id: str | None = None, user_id: str | None = None):
         """
         Initialize TenantUsageService.
 
@@ -749,14 +856,13 @@ class TenantUsageService(BaseService):
             tenant_id: Optional tenant ID
             user_id: Optional user ID
         """
-        self.tenant_id = tenant_id
-        self.user_id = user_id
+        super().__init__(tenant_id=tenant_id, user_id=user_id)
 
     def calculate_usage_summary(
         self,
         tenant_id: str,
-        period_start: Optional[datetime] = None,
-        period_end: Optional[datetime] = None,
+        period_start: datetime | None = None,
+        period_end: datetime | None = None,
     ) -> TenantUsageSummary:
         """
         Calculate usage summary for a tenant for a given period.
@@ -795,23 +901,40 @@ class TenantUsageService(BaseService):
                         tzinfo=local_period_start.tzinfo,
                     ) - timedelta(seconds=1)
 
-            # Get or create usage summary
-            usage_summary, created = TenantUsageSummary.objects.get_or_create(
+            # Look up an existing summary first (cheap filter, no transaction).
+            # .get_or_create() wraps creation in transaction.atomic() whose
+            # commit() can hang under --reuse-db with RLS — avoided here by
+            # explicitly separating the read and write paths.
+            usage_summary = TenantUsageSummary.objects.filter(
                 tenant=tenant,
                 period_start=local_period_start,
                 period_end=local_period_end,
-                defaults={},
+            ).first()
+            if usage_summary is not None:
+                return usage_summary
+
+            # No cached summary exists — create a stub row (single INSERT,
+            # no nested transaction.atomic) then populate fields below.
+            usage_summary = TenantUsageSummary.objects.create(
+                tenant=tenant,
+                period_start=local_period_start,
+                period_end=local_period_end,
             )
 
-            # Calculate API calls count (from BaaS APIUsage or audit events)
-            from hub.apps.baas.models import APIKey, APIUsage
+            # Calculate API calls count (from BaaS APIUsage or audit events).
+            # Phase 313 — baas is the paid layer; in core-only mode no BaaS
+            # API usage records exist, so the dimension is 0.
+            try:
+                from hub.apps.baas.models import APIKey, APIUsage
 
-            api_keys = APIKey.objects.filter(tenant_id=tenant_id)
-            api_calls_count = APIUsage.objects.filter(
-                api_key__in=api_keys,
-                timestamp__gte=local_period_start,
-                timestamp__lte=local_period_end,
-            ).count()
+                api_keys = APIKey.objects.filter(tenant_id=tenant_id)
+                api_calls_count = APIUsage.objects.filter(
+                    api_key__in=api_keys,
+                    timestamp__gte=local_period_start,
+                    timestamp__lte=local_period_end,
+                ).count()
+            except (RuntimeError, ModuleNotFoundError):
+                api_calls_count = 0
 
             # Get current asset count
             from hub.apps.assets.models import Asset
@@ -845,7 +968,7 @@ class TenantUsageService(BaseService):
             from hub.apps.files.models import File, FileStatus
 
             storage_result = File.objects.filter(
-                tenant_id=tenant_id, status__in=[FileStatus.ACTIVE, FileStatus.COMPLETED]
+                tenant_id=tenant_id, status=FileStatus.ACTIVE
             ).aggregate(total_size=Sum("size"))
             storage_bytes = storage_result["total_size"] or 0
 
@@ -862,8 +985,8 @@ class TenantUsageService(BaseService):
                 ).aggregate(total=Sum("total_cost_usd"))["total"]
                 if ingestion_total is not None and ingestion_total > 0:
                     ingestion_cost = ingestion_total
-            except Exception:
-                # Cost tracking may not be available, skip
+            except (ImportError, LookupError):
+                # Cost tracking module may not be available, skip
                 pass
 
             # Update usage summary
@@ -874,6 +997,14 @@ class TenantUsageService(BaseService):
             usage_summary.scheduled_export_runs_count = scheduled_export_runs_count
             usage_summary.storage_bytes = storage_bytes
             usage_summary.ingestion_cost = ingestion_cost
+            # Phase 285.13.9.4 — snapshot the tenant's current notification
+            # opt-out configuration at calculation time so the summary
+            # reflects the state that was in effect during the period.
+            usage_summary.notification_opt_outs = getattr(
+                tenant,
+                "notification_opt_outs",
+                {},
+            )
             usage_summary.save()
 
             return usage_summary
@@ -882,59 +1013,52 @@ class TenantUsageService(BaseService):
             operation="calculate_usage_summary", tenant_id=tenant_id, func=_calculate
         )
 
-    def get_current_usage(self, tenant_id: str) -> Dict[str, Any]:
+    def get_current_usage(self, tenant_id: str) -> dict[str, Any]:
         """
-        Get current usage metrics for a tenant (not period-based, current counts).
+        Phase 277.B.106 — dynamic RESOURCE_COUNTERS usage.
+
+        Iterates every counter in ``RESOURCE_COUNTERS`` so all 30+
+        ``KNOWN_LIMIT_KEYS`` return real usage data instead of zero.
+        Cached in Redis for 60 s (30+ COUNT queries per uncached call).
 
         Args:
             tenant_id: Tenant ID
 
         Returns:
-            Dictionary with current usage metrics
+            Dictionary with ``{limit_key}_usage`` entries for every
+            registered counter, plus ``quota_warnings`` for >=80%.
         """
 
         def _get_current():
-            tenant = self.get_resource_or_raise(Tenant, tenant_id)
+            from django.core.cache import cache as _cache
 
-            # Get current counts
-            from hub.apps.assets.models import Asset
-            from hub.apps.datasets.models import Dataset
-            from hub.apps.files.models import File, FileStatus
-            from hub.apps.scheduled_export.models import ScheduledExport
-            from hub.apps.scheduled_ingestion.models import ScheduledIngestion
+            cache_key = f"tenant_usage:{tenant_id}"
+            cached = _cache.get(cache_key)
+            if cached is not None:
+                return cached
 
-            asset_count = Asset.objects.filter(tenant_id=tenant_id).count()
-            dataset_count = Dataset.objects.filter(tenant_id=tenant_id).count()
-            scheduled_ingestion_count = ScheduledIngestion.objects.filter(
-                tenant_id=tenant_id
-            ).count()
-            scheduled_export_count = ScheduledExport.objects.filter(tenant_id=tenant_id).count()
+            # Phase 313 — billing is the paid layer; in core-only mode there
+            # are no counters to read (private core raises RuntimeError for
+            # the uninstalled app, the public tree raises
+            # ModuleNotFoundError for the absent module).
+            try:
+                from hub.apps.billing.limit_registry import RESOURCE_COUNTERS, get_resource_count
+            except (RuntimeError, ModuleNotFoundError):
+                return {"tenant_id": str(tenant_id)}
 
-            storage_result = File.objects.filter(
-                tenant_id=tenant_id, status__in=[FileStatus.ACTIVE, FileStatus.COMPLETED]
-            ).aggregate(total_size=Sum("size"))
-            storage_bytes = storage_result["total_size"] or 0
+            usage: dict[str, Any] = {"tenant_id": str(tenant_id)}
 
-            # Get API calls for current month
-            from hub.apps.baas.models import APIKey, APIUsage
+            for limit_key in sorted(RESOURCE_COUNTERS.keys()):
+                try:
+                    count_or_size = get_resource_count(tenant_id, limit_key)
+                except Exception:
+                    count_or_size = 0
+                # Normalise limit_key → usage key: max_assets → asset_usage
+                usage_key = limit_key.replace("max_", "") + "_usage"
+                usage[usage_key] = count_or_size
 
-            now = timezone.now()
-            month_start = datetime(now.year, now.month, 1, tzinfo=now.tzinfo)
-            api_keys = APIKey.objects.filter(tenant_id=tenant_id)
-            api_calls_count = APIUsage.objects.filter(
-                api_key__in=api_keys, timestamp__gte=month_start
-            ).count()
-
-            return {
-                "tenant_id": str(tenant_id),
-                "asset_count": asset_count,
-                "dataset_count": dataset_count,
-                "scheduled_ingestion_count": scheduled_ingestion_count,
-                "scheduled_export_count": scheduled_export_count,
-                "storage_bytes": storage_bytes,
-                "storage_gb": storage_bytes / (1024**3),
-                "api_calls_this_month": api_calls_count,
-            }
+            _cache.set(cache_key, usage, timeout=60)
+            return usage
 
         return self.execute_with_metrics(
             operation="get_current_usage", tenant_id=tenant_id, func=_get_current
@@ -943,11 +1067,15 @@ class TenantUsageService(BaseService):
     def get_usage_summary(
         self,
         tenant_id: str,
-        period_start: Optional[datetime] = None,
-        period_end: Optional[datetime] = None,
+        period_start: datetime | None = None,
+        period_end: datetime | None = None,
     ) -> TenantUsageSummary:
         """
         Get or calculate usage summary for a period.
+
+        ``calculate_usage_summary`` eagerly populates on first access and
+        short-circuits (returns the cached row) on subsequent calls for the
+        same period, so this method is cheap after the initial warm-up.
 
         Args:
             tenant_id: Tenant ID
@@ -957,7 +1085,6 @@ class TenantUsageService(BaseService):
         Returns:
             TenantUsageSummary instance
         """
-        # Calculate if doesn't exist or is stale
         return self.calculate_usage_summary(tenant_id, period_start, period_end)
 
 
@@ -974,7 +1101,7 @@ class TenantOnboardingService(BaseService, TenantEventPublisher):
 
     service_name = "tenant_onboarding_service"
 
-    def __init__(self, tenant_id: Optional[str] = None, user_id: Optional[str] = None):
+    def __init__(self, tenant_id: str | None = None, user_id: str | None = None):
         """
         Initialize TenantOnboardingService.
 
@@ -995,8 +1122,8 @@ class TenantOnboardingService(BaseService, TenantEventPublisher):
         first_user_email: str = None,
         first_user_password: str = None,
         first_user_display_name: str = None,
-        region: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        region: str | None = None,
+    ) -> dict[str, Any]:
         """
         Create a tenant with first user (self-service onboarding).
 
@@ -1019,7 +1146,13 @@ class TenantOnboardingService(BaseService, TenantEventPublisher):
         def _create():
             import logging
 
-            from hub.apps.billing.services import SubscriptionService
+            # Phase 313 — billing is the paid layer; core-only mode has
+            # no subscription provisioning (the onboarding still succeeds
+            # with subscription=None).
+            try:
+                from hub.apps.billing.services import SubscriptionService
+            except (RuntimeError, ModuleNotFoundError):
+                SubscriptionService = None  # type: ignore[assignment]
             from hub.apps.tenants.models import TenantConfig
             from hub.apps.tenants.validators import get_platform_defaults
             from hub.apps.users.models import Role, User, UserRole, UserStatus
@@ -1032,38 +1165,63 @@ class TenantOnboardingService(BaseService, TenantEventPublisher):
             if not first_user_password:
                 raise ValidationError("first_user_password is required")
 
-            # Check if email already exists
-            if User.objects.filter(email=first_user_email).exists():
-                raise ValidationError("Email address is already registered", code="EMAIL_EXISTS")
-
-            # Check if tenant slug already exists
-            if Tenant.objects.filter(slug=slug).exists():
-                raise ValidationError(f"Tenant slug '{slug}' already exists", code="SLUG_EXISTS")
-
             # Get plan
             try:
                 plan = TenantPlan.objects.get(slug=plan_slug, is_active=True)
             except TenantPlan.DoesNotExist:
                 raise NotFoundError(f"Plan with slug '{plan_slug}' not found")
 
-            # Create tenant
-            tenant = Tenant.objects.create(
-                name=name,
-                slug=slug,
-                region=region,
-                status=TenantStatus.ACTIVE,
-                kyc_status=KYCStatus.UNVERIFIED,
-                plan=plan,
-            )
+            # Create tenant (nested atomic block acts as savepoint)
+            try:
+                with transaction.atomic():
+                    tenant = Tenant.objects.create(
+                        name=name,
+                        slug=slug,
+                        region=region,
+                        status=TenantStatus.ACTIVE,
+                        kyc_status=KYCStatus.UNVERIFIED,
+                        plan=plan,
+                        # Phase 250.6.D.1 (closes G2-1 / P2-1) — new
+                        # tenants START with the asset-creation gate
+                        # CLOSED. The post_save signal handlers in
+                        # ``tenants.signals`` watch the three onboarding
+                        # signals (TENANT_ADMIN role grant, KYC submission,
+                        # active Subscription) and call
+                        # ``mark_onboarding_complete_if_ready`` which
+                        # atomically sets ``onboarding_completed_at`` AND
+                        # flips this flag back to True. Existing tenants
+                        # are unaffected — the migration's DB-level
+                        # default for the field is True, and the
+                        # backfill stamps existing onboarded tenants
+                        # so they appear "complete" immediately.
+                        asset_creation_enabled=False,
+                    )
+            except IntegrityError:
+                raise ValidationError(
+                    f"Tenant with slug '{slug}' or name '{name}' already exists",
+                    code="SLUG_EXISTS",
+                )
 
-            # Create first user (tenant admin)
-            user = User.objects.create_user(
-                email=first_user_email,
-                password=first_user_password,
-                tenant=tenant,
-                display_name=first_user_display_name or first_user_email.split("@")[0],
-                status=UserStatus.ACTIVE,
-            )
+            # Create first user (nested atomic block acts as savepoint)
+            try:
+                with transaction.atomic():
+                    user = User.objects.create_user(
+                        email=first_user_email,
+                        password=first_user_password,
+                        tenant=tenant,
+                        display_name=first_user_display_name
+                        or (
+                            first_user_email.split("@")[0]
+                            if "@" in first_user_email
+                            else first_user_email
+                        ),
+                        status=UserStatus.ACTIVE,
+                    )
+            except IntegrityError:
+                raise ValidationError(
+                    "Email address is already registered",
+                    code="EMAIL_EXISTS",
+                )
 
             # Assign TENANT_ADMIN role
             try:
@@ -1094,12 +1252,10 @@ class TenantOnboardingService(BaseService, TenantEventPublisher):
 
             # Create Stripe customer and subscription
             subscription = None
-            if plan.tier != "FREE":
+            if plan.tier != "FREE" and SubscriptionService is not None:
                 try:
                     subscription_service = SubscriptionService()
-                    customer_result = subscription_service.create_customer(
-                        tenant=tenant, email=first_user_email
-                    )
+                    subscription_service.create_customer(tenant=tenant, email=first_user_email)
                     subscription = subscription_service.create_subscription(
                         tenant=tenant, plan=plan, trial_days=14 if plan.tier == "PRO" else 0
                     )
@@ -1112,17 +1268,24 @@ class TenantOnboardingService(BaseService, TenantEventPublisher):
                         message=f"Failed to create Stripe subscription during onboarding: {e}",
                     )
             else:
-                # For FREE plan, create a subscription record without Stripe
-                from hub.apps.billing.models import Subscription, SubscriptionStatus
-
-                subscription = Subscription.objects.create(
-                    tenant=tenant,
-                    plan=plan,
-                    status=SubscriptionStatus.ACTIVE,
-                    current_period_start=timezone.now(),
-                    current_period_end=timezone.now()
-                    + timedelta(days=365 * 100),  # Effectively forever
-                )
+                # For FREE plan, create a subscription record without Stripe.
+                # Phase 313 — core-only has no billing models; skip.
+                try:
+                    from hub.apps.billing.models import (
+                        Subscription,
+                        SubscriptionStatus,
+                    )
+                except (RuntimeError, ModuleNotFoundError):
+                    Subscription = None  # type: ignore[assignment]
+                if Subscription is not None:
+                    subscription = Subscription.objects.create(
+                        tenant=tenant,
+                        plan=plan,
+                        status=SubscriptionStatus.ACTIVE,
+                        current_period_start=timezone.now(),
+                        current_period_end=timezone.now()
+                        + timedelta(days=365 * 100),  # Effectively forever
+                    )
 
             # Publish tenant.created event
             self.publish_tenant_created(
@@ -1185,7 +1348,7 @@ class PersonalTenantService(BaseService, TenantEventPublisher):
 
     service_name = "personal_tenant_service"
 
-    def __init__(self, tenant_id: Optional[str] = None, user_id: Optional[str] = None):
+    def __init__(self, tenant_id: str | None = None, user_id: str | None = None):
         """Initialize PersonalTenantService."""
         self.tenant_id = tenant_id
         self.user_id = user_id
@@ -1193,7 +1356,7 @@ class PersonalTenantService(BaseService, TenantEventPublisher):
 
     @transaction.atomic
     def create_personal_tenant_for_user(
-        self, email: str, display_name: Optional[str] = None
+        self, email: str, display_name: str | None = None
     ) -> Tenant:
         """
         Create a personal tenant for a user (self-service registration).
@@ -1215,7 +1378,14 @@ class PersonalTenantService(BaseService, TenantEventPublisher):
         """
         from django.db import IntegrityError
 
-        from hub.apps.billing.models import Subscription, SubscriptionStatus
+        # Phase 313 — billing is the paid layer. The FREE-plan subscription
+        # row is a billing concept: private core mode raises RuntimeError
+        # (app uninstalled), the public tree raises ModuleNotFoundError
+        # (module absent). Skip the subscription row in core deployments.
+        try:
+            from hub.apps.billing.models import Subscription, SubscriptionStatus
+        except (RuntimeError, ModuleNotFoundError):
+            Subscription = SubscriptionStatus = None  # type: ignore[assignment]
         from hub.apps.users.models import Role
 
         def _create() -> Tenant:
@@ -1278,13 +1448,14 @@ class PersonalTenantService(BaseService, TenantEventPublisher):
                 max_queued_jobs=platform_defaults.get("max_queued_jobs"),
             )
 
-            Subscription.objects.create(
-                tenant=tenant,
-                plan=plan,
-                status=SubscriptionStatus.ACTIVE,
-                current_period_start=timezone.now(),
-                current_period_end=timezone.now() + timedelta(days=365 * 100),
-            )
+            if Subscription is not None:
+                Subscription.objects.create(
+                    tenant=tenant,
+                    plan=plan,
+                    status=SubscriptionStatus.ACTIVE,
+                    current_period_start=timezone.now(),
+                    current_period_end=timezone.now() + timedelta(days=365 * 100),
+                )
 
             for role_name, description in [
                 ("DATA_PROVIDER", "Can create and manage data assets"),
@@ -1317,7 +1488,7 @@ class TenantLifecycleService(BaseService, TenantEventPublisher):
 
     service_name = "tenant_lifecycle_service"
 
-    def __init__(self, tenant_id: Optional[str] = None, user_id: Optional[str] = None):
+    def __init__(self, tenant_id: str | None = None, user_id: str | None = None):
         """
         Initialize TenantLifecycleService.
 
@@ -1330,7 +1501,7 @@ class TenantLifecycleService(BaseService, TenantEventPublisher):
         TenantEventPublisher.__init__(self, tenant_id=tenant_id, user_id=user_id)
 
     @transaction.atomic
-    def suspend_tenant(self, tenant_id: str, reason: Optional[str] = None) -> Tenant:
+    def suspend_tenant(self, tenant_id: str, reason: str | None = None) -> Tenant:
         """
         Suspend a tenant (read-only mode).
 
@@ -1365,10 +1536,8 @@ class TenantLifecycleService(BaseService, TenantEventPublisher):
 
             actor_user = None
             if self.user_id:
-                try:
+                with contextlib.suppress(User.DoesNotExist):
                     actor_user = User.objects.get(id=self.user_id)
-                except User.DoesNotExist:
-                    pass
 
             create_audit_event(
                 resource_type="TENANT",
@@ -1424,10 +1593,8 @@ class TenantLifecycleService(BaseService, TenantEventPublisher):
 
             actor_user = None
             if self.user_id:
-                try:
+                with contextlib.suppress(User.DoesNotExist):
                     actor_user = User.objects.get(id=self.user_id)
-                except User.DoesNotExist:
-                    pass
 
             create_audit_event(
                 resource_type="TENANT",

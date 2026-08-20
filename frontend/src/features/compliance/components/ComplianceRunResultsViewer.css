@@ -15,12 +15,27 @@
   background: var(--color-background-secondary);
   border-radius: 8px;
   text-align: center;
+  /*
+   * The parent grid uses `auto-fit, minmax(150px, 1fr)` + default
+   * `align-items: stretch`, so every card in a row takes the same
+   * height. Labels have different word counts ("Overall Status" vs
+   * "Allowed to Store"), so they wrap to different numbers of lines.
+   * Without a vertical layout here, values sat at different Y offsets
+   * across cards and the row looked misaligned even though the card
+   * frames lined up. Flex-column + `justify-content: space-between`
+   * pins labels to the top and values to the bottom of the stretched
+   * card, giving a consistent value baseline across every card in the
+   * row regardless of how many lines the label wraps to.
+   */
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.5rem;
 }
 
 .summary-label {
   font-size: 0.85rem;
   color: var(--color-text-secondary);
-  margin-bottom: 0.5rem;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.5px;
@@ -374,6 +389,30 @@
   padding: 0.5rem;
   background: var(--color-background-secondary);
   border-radius: 4px;
+}
+
+/* PII-detection confidence label (HIGH / MEDIUM / LOW) — qualitative,
+ * not a percentage. See hub/apps/compliance/views.py:479. */
+.confidence-badge {
+  display: inline-block;
+  padding: 0.125rem 0.5rem;
+  border-radius: 12px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.confidence-badge.confidence-high {
+  background: var(--color-danger-50, #fee2e2);
+  color: var(--color-danger-700, #b91c1c);
+}
+.confidence-badge.confidence-medium {
+  background: var(--color-warning-50, #fef3c7);
+  color: var(--color-warning-700, #b45309);
+}
+.confidence-badge.confidence-low {
+  background: var(--color-neutral-100, #f3f4f6);
+  color: var(--color-neutral-700, #374151);
 }
 
 .violation-samples code {

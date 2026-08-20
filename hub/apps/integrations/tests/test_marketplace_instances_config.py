@@ -15,8 +15,7 @@ import os
 import warnings
 from unittest.mock import patch
 
-import pytest
-from django.test import TestCase, override_settings
+from django.test import TestCase
 
 from hub.apps.integrations.config.marketplace_instances import (
     CKAN_INSTANCES,
@@ -143,7 +142,7 @@ class TestCKANInstancesRegistry(TestCase):
         self.assertEqual(config.base_url, "https://demo.ckan.org")
         self.assertEqual(config.connector_type, "ckan")  # Standard CKAN API
         self.assertFalse(config.is_production)
-        self.assertTrue(config.is_test_default)
+        self.assertFalse(config.is_test_default)
 
         # Test backward compatibility alias
         self.assertIsInstance(config, CKANInstanceConfig)  # Should work via alias
@@ -174,7 +173,7 @@ class TestCKANInstancesRegistry(TestCase):
 
     def test_backward_compatibility_ckan_instances_alias(self):
         """Test that CKAN_INSTANCES alias still works (deprecated)"""
-        with warnings.catch_warnings(record=True) as w:
+        with warnings.catch_warnings(record=True):
             warnings.simplefilter("always")
             # CKAN_INSTANCES should be the same object as MARKETPLACE_INSTANCES
             self.assertIs(CKAN_INSTANCES, MARKETPLACE_INSTANCES)
@@ -247,13 +246,13 @@ class TestGetCKANInstanceConfig(TestCase):
 class TestGetDefaultTestInstance(TestCase):
     """Test get_default_test_instance helper function"""
 
-    def test_get_default_test_instance_returns_demo(self):
-        """Test that get_default_test_instance returns demo.ckan.org"""
+    def test_get_default_test_instance_returns_default(self):
+        """Test that get_default_test_instance returns the ckan-test local instance"""
         config = get_default_test_instance()
 
         self.assertIsNotNone(config)
         self.assertIsInstance(config, CKANInstanceConfig)
-        self.assertEqual(config.name, "demo.ckan.org")
+        self.assertEqual(config.name, "ckan-test")
         self.assertTrue(config.is_test_default)
 
     def test_default_test_instance_is_registered(self):
@@ -366,7 +365,7 @@ class TestCKANInstanceConfigIntegration(TestCase):
 
     def test_get_marketplace_instance_config_with_none(self):
         """Test get_marketplace_instance_config() error handling with None"""
-        config = get_marketplace_instance_config(None)  # type: ignore[arg-type]
+        config = get_marketplace_instance_config(None)  # type: ignore[arg-type]  # test: edge-case type exercise
         self.assertIsNone(config)
 
     def test_get_marketplace_instance_config_with_empty_string(self):
@@ -391,7 +390,7 @@ class TestCKANInstanceConfigIntegration(TestCase):
         """Test MarketplaceInstanceConfig error handling with None name"""
         try:
             config = MarketplaceInstanceConfig(
-                name=None,  # type: ignore[arg-type]
+                name=None,  # type: ignore[arg-type]  # test: edge-case type exercise
                 base_url="https://test.example.com",
             )
             # Should handle gracefully or raise ValueError
@@ -405,7 +404,7 @@ class TestCKANInstanceConfigIntegration(TestCase):
         config = MarketplaceInstanceConfig(
             name="test-instance",
             base_url="https://test.example.com",
-            api_key_env_var=None,  # type: ignore[arg-type]
+            api_key_env_var=None,  # type: ignore[arg-type]  # test: edge-case type exercise
         )
         api_key = config.get_api_key()
         self.assertIsNone(api_key)

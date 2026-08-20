@@ -3,14 +3,15 @@
  * Lists scheduled ingestions with status filter
  */
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { EmptyState } from '../../../shared/components/EmptyState';
 import { ErrorDisplay } from '../../../shared/components/ErrorDisplay';
-import { LoadingSpinner } from '../../../shared/components/LoadingSpinner';
+import { ListPageSkeleton } from '../../../shared/components/skeletons/ListPageSkeleton';
 import type { ScheduledIngestionStatus } from '../../../shared/types/scheduledIngestion';
 import { useScheduledIngestions } from '../hooks/useScheduledIngestion';
 import './ScheduledIngestionListPage.css';
+import { Button } from '../../../shared/components/Button';
 
 const STATUS_OPTIONS: { value: '' | ScheduledIngestionStatus; label: string }[] = [
   { value: '', label: 'All' },
@@ -37,34 +38,118 @@ export function ScheduledIngestionListPage() {
     navigate(`/scheduled-ingestions/${id}`);
   };
 
-  if (isLoading) {
-    return <LoadingSpinner message="Loading scheduled ingestions..." />;
-  }
+  const results = data?.results ?? [];
+  const count = data?.count ?? 0;
 
-  if (error) {
-    return (
+  // Track B structural inversion: header + filter bar render unconditionally.
+  let mainContent: ReactNode;
+  if (isLoading) {
+    mainContent = <ListPageSkeleton />;
+  } else if (error) {
+    mainContent = (
       <ErrorDisplay
         error={error}
         title="Failed to load scheduled ingestions"
         onRetry={() => refetch()}
       />
     );
+  } else if (results.length === 0) {
+    mainContent = (
+      <EmptyState
+        title="No scheduled ingestions"
+        message={
+          statusFilter
+            ? `No scheduled ingestions with status "${statusFilter}".`
+            : 'No scheduled ingestions yet. Create one to automate data ingestion from external sources.'
+        }
+        action={{
+          label: 'Create Schedule',
+          onClick: () => navigate('/scheduled-ingestions/create'),
+        }}
+      />
+    );
+  } else {
+    mainContent = (
+      <>
+        <table className="scheduled-ingestion-table" aria-label="Scheduled ingestions">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Source Type</th>
+              <th>Schedule</th>
+              <th>Status</th>
+              <th>Next Run</th>
+              <th>Created</th>
+            </tr>
+          </thead>
+          <tbody>
+            {results.map((schedule) => (
+              <tr
+                key={schedule.id}
+                className="row-link"
+                onClick={() => handleRowClick(schedule.id)}
+                onKeyDown={(e) => e.key === 'Enter' && handleRowClick(schedule.id)}
+                role="button"
+                tabIndex={0}
+              >
+                <td>{schedule.name}</td>
+                <td>{schedule.source_type}</td>
+                <td>{schedule.schedule_type}</td>
+                <td>
+                  <span
+                    className={`scheduled-ingestion-status-badge ${schedule.status.toLowerCase()}`}
+                  >
+                    {schedule.status}
+                  </span>
+                </td>
+                <td>
+                  {schedule.next_run_at
+                    ? new Date(schedule.next_run_at).toLocaleString()
+                    : '—'}
+                </td>
+                <td>{new Date(schedule.created_at).toLocaleString()}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="scheduled-ingestion-list-pagination">
+          <span className="pagination-info">
+            {count} result{count !== 1 ? 's' : ''}
+          </span>
+          {data?.next && (
+            <Button
+              variant="secondary"
+              onClick={() => {
+                // TODO: Implement pagination
+                console.log('Next page');
+              }}
+            >
+              Next
+            </Button>
+          )}
+          {data?.previous && (
+            <Button
+              variant="secondary"
+              onClick={() => {
+                // TODO: Implement pagination
+                console.log('Previous page');
+              }}
+            >
+              Previous
+            </Button>
+          )}
+        </div>
+      </>
+    );
   }
-
-  const results = data?.results ?? [];
-  const count = data?.count ?? 0;
 
   return (
     <div className="scheduled-ingestion-list-page" data-testid="scheduled-ingestion-list-page">
       <div className="scheduled-ingestion-list-header">
         <h1>Scheduled Ingestion</h1>
-        <button
-          type="button"
-          className="btn-primary"
-          onClick={() => navigate('/scheduled-ingestions/create')}
-        >
+        <Button variant="primary" onClick={() => navigate('/scheduled-ingestions/create')}>
           Create Schedule
-        </button>
+        </Button>
       </div>
 
       <div className="scheduled-ingestion-list-filters">
@@ -83,91 +168,7 @@ export function ScheduledIngestionListPage() {
         </select>
       </div>
 
-      {results.length === 0 ? (
-        <EmptyState
-          title="No scheduled ingestions"
-          message={
-            statusFilter
-              ? `No scheduled ingestions with status "${statusFilter}".`
-              : 'No scheduled ingestions yet. Create one to automate data ingestion from external sources.'
-          }
-          action={{
-            label: 'Create Schedule',
-            onClick: () => navigate('/scheduled-ingestions/create'),
-          }}
-        />
-      ) : (
-        <>
-          <table className="scheduled-ingestion-table" aria-label="Scheduled ingestions">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Source Type</th>
-                <th>Schedule</th>
-                <th>Status</th>
-                <th>Next Run</th>
-                <th>Created</th>
-              </tr>
-            </thead>
-            <tbody>
-              {results.map((schedule) => (
-                <tr
-                  key={schedule.id}
-                  className="row-link"
-                  onClick={() => handleRowClick(schedule.id)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleRowClick(schedule.id)}
-                  role="button"
-                  tabIndex={0}
-                >
-                  <td>{schedule.name}</td>
-                  <td>{schedule.source_type}</td>
-                  <td>{schedule.schedule_type}</td>
-                  <td>
-                    <span className={`scheduled-ingestion-status-badge ${schedule.status.toLowerCase()}`}>
-                      {schedule.status}
-                    </span>
-                  </td>
-                  <td>
-                    {schedule.next_run_at
-                      ? new Date(schedule.next_run_at).toLocaleString()
-                      : '—'}
-                  </td>
-                  <td>{new Date(schedule.created_at).toLocaleString()}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <div className="scheduled-ingestion-list-pagination">
-            <span className="pagination-info">
-              {count} result{count !== 1 ? 's' : ''}
-            </span>
-            {data?.next && (
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => {
-                  // TODO: Implement pagination
-                  console.log('Next page');
-                }}
-              >
-                Next
-              </button>
-            )}
-            {data?.previous && (
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => {
-                  // TODO: Implement pagination
-                  console.log('Previous page');
-                }}
-              >
-                Previous
-              </button>
-            )}
-          </div>
-        </>
-      )}
+      {mainContent}
     </div>
   );
 }

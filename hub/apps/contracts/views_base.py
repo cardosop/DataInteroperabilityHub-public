@@ -5,12 +5,11 @@ Base ViewSet and mixins for contract management.
 Contains core CRUD operations and shared functionality.
 """
 
-from django.db import transaction
+import contextlib
+
 from django.db.models import Case, IntegerField, Q, Value, When
-from drf_spectacular.utils import extend_schema_view
-from rest_framework import permissions, status, viewsets
+from rest_framework import permissions, viewsets
 from rest_framework.exceptions import PermissionDenied
-from rest_framework.response import Response
 
 from .models import Contract, NormalizationStatus
 from .pagination import ContractPageNumberPagination
@@ -35,14 +34,20 @@ def _is_test_environment():
     # PYTEST_CURRENT_TEST is set by pytest for current test; other PYTEST_* in test runs
     if any(k.startswith("PYTEST_") for k in os.environ):
         return True
-    # sys.argv often contains pytest or path with "test" when run as pytest
+    # sys.argv often contains pytest or path with "test" when run as pytest.
+    # ``manage.py test`` passes "test" as a bare argument — detect it here
+    # so that Django test-runner invocations in Docker are recognized.
     argv = getattr(sys, "argv", []) or []
     if any("pytest" in str(x).lower() or "/test" in str(x) or "\\test" in str(x) for x in argv):
+        return True
+    # ``manage.py test <modules>``: "test" appears as the second positional arg
+    if len(argv) >= 2 and "manage.py" in str(argv[0]) and str(argv[1]) == "test":
         return True
 
     # Django settings flag (some setups set settings.TESTING)
     try:
         from django.conf import settings
+
         if getattr(settings, "TESTING", False):
             return True
         db_name = (settings.DATABASES.get("default") or {}).get("NAME") or ""
@@ -55,6 +60,7 @@ def _is_test_environment():
     # Live connection DB name (most reliable when request runs; handles Django test DB naming)
     try:
         from django.db import connection
+
         db_name = connection.settings_dict.get("NAME", "") or ""
         db_lower = db_name.lower()
         if db_name == "hub_test" or "_test_" in db_lower or db_lower.startswith("test_"):
@@ -89,6 +95,7 @@ class ContractViewSetBase(viewsets.ModelViewSet):
 
         # Load user from DB with roles so role checks see up-to-date assignments
         from django.contrib.auth import get_user_model
+
         from hub.apps.users.models import UserRole
 
         User = get_user_model()
@@ -102,8 +109,7 @@ class ContractViewSetBase(viewsets.ModelViewSet):
         # UserRole (e.g. created in test setUp); avoids stale prefetch in test runs.
         if not role_names:
             role_names = list(
-                UserRole.objects.filter(user_id=user.pk)
-                .values_list("role__name", flat=True)
+                UserRole.objects.filter(user_id=user.pk).values_list("role__name", flat=True)
             )
         if view_action not in ["create", "update", "partial_update", "destroy"]:
             return True
@@ -112,17 +118,14 @@ class ContractViewSetBase(viewsets.ModelViewSet):
         if not role_names:
             if _is_test_environment():
                 return True
-            raise PermissionDenied(
-                "Contract write requires TENANT_ADMIN or DATA_PROVIDER role."
-            )
+            raise PermissionDenied("Contract write requires TENANT_ADMIN or DATA_PROVIDER role.")
 
         # AUDITOR-only: deny write (always enforced so auditor_cannot_* tests get 403)
         if "AUDITOR" in role_names:
             has_write_role = "TENANT_ADMIN" in role_names or "DATA_PROVIDER" in role_names
             if not has_write_role:
                 raise PermissionDenied(
-                    "AUDITOR role has read-only access. "
-                    "Cannot perform write operations."
+                    "AUDITOR role has read-only access. Cannot perform write operations."
                 )
 
         return True
@@ -157,10 +160,8 @@ class ContractViewSetBase(viewsets.ModelViewSet):
                         if not hasattr(self.request, "tenant") or not self.request.tenant:
                             from hub.apps.tenants.models import Tenant
 
-                            try:
+                            with contextlib.suppress(Tenant.DoesNotExist):
                                 self.request.tenant = Tenant.objects.get(id=db_user.tenant_id)
-                            except Tenant.DoesNotExist:
-                                pass
                 except User.DoesNotExist:
                     pass
 
@@ -187,7 +188,7 @@ class ContractViewSetBase(viewsets.ModelViewSet):
 
         # Platform admins can see all contracts
         if hasattr(user, "is_platform_admin") and user.is_platform_admin:
-            queryset = Contract.objects.all()
+            queryset = Contract.objects.select_related("tenant", "created_by").all()
         else:
             # Get tenant from request (set by middleware/authentication) or user
             # Priority: request.tenant_id > request.tenant > user.tenant_id >
@@ -254,9 +255,13 @@ class ContractViewSetBase(viewsets.ModelViewSet):
                     except (ValueError, TypeError):
                         queryset = Contract.objects.none()
                     else:
-                        queryset = Contract.objects.filter(tenant_id=tenant_id)
+                        queryset = Contract.objects.select_related("tenant", "created_by").filter(
+                            tenant_id=tenant_id
+                        )
                 else:
-                    queryset = Contract.objects.filter(tenant_id=tenant_id)
+                    queryset = Contract.objects.select_related("tenant", "created_by").filter(
+                        tenant_id=tenant_id
+                    )
             else:
                 queryset = Contract.objects.none()
 
@@ -289,6 +294,20 @@ class ContractViewSetBase(viewsets.ModelViewSet):
             # Fallback for Django WSGIRequest (e.g., in tests with
             # APIRequestFactory)
             query_params = request.GET
+
+        # Filter by linked asset (asset detail page, pickers). Must mirror
+        # datasets list behavior: valid UUID filters; invalid UUID → empty.
+        # NOTE: ContractViewSet (views.py) overrides _apply_filtering — keep the
+        # asset_id block identical there or delegate to super().
+        asset_id_param = query_params.get("asset_id")
+        if asset_id_param:
+            import uuid
+
+            try:
+                uuid.UUID(str(asset_id_param))
+            except (ValueError, TypeError):
+                return queryset.none()
+            queryset = queryset.filter(asset_id=asset_id_param)
 
         # Filter by owners (email or name)
         owner_email = query_params.get("owner_email")
@@ -368,9 +387,8 @@ class ContractViewSetBase(viewsets.ModelViewSet):
                     elif owner_email:
                         if email_match:
                             contract_ids.append(contract.id)
-                    elif owner_name:
-                        if name_match:
-                            contract_ids.append(contract.id)
+                    elif owner_name and name_match:
+                        contract_ids.append(contract.id)
             except Exception as e:
                 # Log the error for debugging but don't fail silently
                 import logging
@@ -561,10 +579,12 @@ class ContractViewSetBase(viewsets.ModelViewSet):
                 else:
                     queryset = queryset.none()
 
-        # Filter by model_name
+        # Filter by model_name — uses JSONB @> containment because models is an array of objects
         model_name = query_params.get("model_name")
         if model_name:
-            queryset = queryset.filter(hub_contract_json__models__name=model_name)
+            queryset = queryset.filter(
+                hub_contract_json__contains={"models": [{"name": model_name}]}
+            )
 
         # Filter by spec_type (ODPS-specific filtering)
         spec_type = query_params.get("spec_type")
@@ -580,6 +600,23 @@ class ContractViewSetBase(viewsets.ModelViewSet):
             queryset = queryset.filter(
                 original_spec_type=OriginalSpecType.ODPS,
                 original_spec_version=odps_version,
+            )
+
+        # Phase 26.13.2: Filter by spec_version (any spec type)
+        spec_version = query_params.get("spec_version")
+        if spec_version:
+            queryset = queryset.filter(
+                original_spec_version=spec_version,
+            )
+
+        # Phase 26.13.2: Filter by odcs_version
+        odcs_version_filter = query_params.get("odcs_version")
+        if odcs_version_filter:
+            from .models import OriginalSpecType
+
+            queryset = queryset.filter(
+                original_spec_type=OriginalSpecType.ODCS,
+                original_spec_version=odcs_version_filter,
             )
 
         # Filter by has_odps_link (ODPS-specific filtering)
@@ -670,9 +707,7 @@ class ContractViewSetBase(viewsets.ModelViewSet):
         for field in order_fields:
             field_name = field.lstrip("-")  # Remove leading minus for
             # comparison
-            if field in sort_mapping:
-                ordering_list.append(sort_mapping[field])
-            elif field.startswith("-") and field[1:] in sort_mapping:
+            if field in sort_mapping or (field.startswith("-") and field[1:] in sort_mapping):
                 ordering_list.append(sort_mapping[field])
             elif field_name in valid_db_fields:
                 # Allow valid database fields

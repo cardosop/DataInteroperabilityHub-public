@@ -76,54 +76,61 @@ class PluginViewSetTest(TestCase):
         data = response.data
         if isinstance(data, dict) and "results" in data:
             plugin_list = data["results"]
-        elif isinstance(data, list):
-            plugin_list = data
         else:
-            plugin_list = []
+            self.assertIsInstance(data, list, "Expected list or paginated dict response")
+            plugin_list = data
 
         # Should only return available plugins by default
-        if plugin_list:
-            plugin_names = [p["name"] for p in plugin_list]
-            self.assertIn("Test Plugin 1", plugin_names)
-            self.assertIn("Test Plugin 2", plugin_names)
-            self.assertNotIn("Deprecated Plugin", plugin_names)
+        self.assertGreater(len(plugin_list), 0, "Expected at least one plugin in response")
+        plugin_names = [p["name"] for p in plugin_list]
+        self.assertIn("Test Plugin 1", plugin_names)
+        self.assertIn("Test Plugin 2", plugin_names)
+        self.assertNotIn("Deprecated Plugin", plugin_names)
 
     def test_list_plugins_filter_by_category(self):
         """Test filtering plugins by category"""
         response = self.client.get("/api/v1/developer/plugins/?category=CONNECTOR")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        if "results" in response.data:
-            for plugin in response.data["results"]:
-                self.assertEqual(plugin["category"], "CONNECTOR")
+        data = response.data
+        plugin_list = data["results"] if isinstance(data, dict) and "results" in data else data
+        self.assertGreater(len(plugin_list), 0, "Expected at least one CONNECTOR plugin")
+        for plugin in plugin_list:
+            self.assertEqual(plugin["category"], "CONNECTOR")
 
     def test_list_plugins_search(self):
         """Test searching plugins"""
         response = self.client.get("/api/v1/developer/plugins/?search=Plugin 1")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        if "results" in response.data:
-            plugin_names = [p["name"] for p in response.data["results"]]
-            self.assertIn("Test Plugin 1", plugin_names)
-            self.assertNotIn("Test Plugin 2", plugin_names)
+        data = response.data
+        plugin_list = data["results"] if isinstance(data, dict) and "results" in data else data
+        self.assertGreater(len(plugin_list), 0, "Expected search to return at least one plugin")
+        plugin_names = [p["name"] for p in plugin_list]
+        self.assertIn("Test Plugin 1", plugin_names)
+        self.assertNotIn("Test Plugin 2", plugin_names)
 
     def test_list_plugins_sort_by_popularity(self):
         """Test sorting plugins by popularity"""
         response = self.client.get("/api/v1/developer/plugins/?sort=popularity")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        if "results" in response.data and len(response.data["results"]) > 1:
-            downloads = [p["download_count"] for p in response.data["results"]]
-            self.assertEqual(downloads, sorted(downloads, reverse=True))
+        data = response.data
+        plugin_list = data["results"] if isinstance(data, dict) and "results" in data else data
+        self.assertGreater(len(plugin_list), 1, "Expected at least 2 plugins to verify sort order")
+        downloads = [p["download_count"] for p in plugin_list]
+        self.assertEqual(downloads, sorted(downloads, reverse=True))
 
     def test_list_plugins_sort_by_rating(self):
         """Test sorting plugins by rating"""
         response = self.client.get("/api/v1/developer/plugins/?sort=rating")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        if "results" in response.data and len(response.data["results"]) > 1:
-            ratings = [p["rating"] or 0 for p in response.data["results"]]
-            self.assertEqual(ratings, sorted(ratings, reverse=True))
+        data = response.data
+        plugin_list = data["results"] if isinstance(data, dict) and "results" in data else data
+        self.assertGreater(len(plugin_list), 1, "Expected at least 2 plugins to verify sort order")
+        ratings = [p["rating"] or 0 for p in plugin_list]
+        self.assertEqual(ratings, sorted(ratings, reverse=True))
 
     def test_retrieve_plugin(self):
         """Test retrieving a single plugin"""
@@ -222,6 +229,14 @@ class SDKDocumentationViewSetTest(TestCase):
         response = self.client.get("/api/v1/developer/sdk/")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        # Verify the response contains the expected SDK listing structure.
+        # The endpoint returns {sdks: [...]}.
+        self.assertIn("sdks", response.data,
+                      "SDK list response must contain a 'sdks' key")
+        self.assertIsInstance(response.data["sdks"], list,
+                              "'sdks' value must be a list")
+        self.assertGreater(len(response.data["sdks"]), 0,
+                           "SDK list must not be empty")
 
     def test_retrieve_sdk(self):
         """Test retrieving SDK documentation by ID"""
@@ -230,3 +245,62 @@ class SDKDocumentationViewSetTest(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["language"], "python")
         self.assertEqual(response.data["version"], "1.0.0")
+
+
+class DeveloperFeatureFlagTests(TestCase):
+    """Gate checks Tenant.developer_enabled for authenticated users.
+
+    The "developer_enabled" gate is enforced on PluginViewSet (and
+    soon other developer endpoints).  Unauthenticated users pass
+    through (public docs); authenticated users from a non-developer
+    tenant must receive 403.
+    """
+
+    def setUp(self):
+        super().setUp()
+        from hub.apps.tenants.models import KYCStatus, Tenant, TenantStatus
+        from hub.apps.users.models import User, UserStatus
+
+        # Tenant with developer features DISABLED
+        self.no_dev_tenant = Tenant.objects.create(
+            name="no-dev-tenant",
+            slug="no-dev-tenant",
+            status=TenantStatus.ACTIVE,
+            kyc_status=KYCStatus.VERIFIED,
+            developer_enabled=False,
+        )
+        self.no_dev_user = User.objects.create_user(
+            email="nodev@example.com",
+            password="testpass123",
+            tenant=self.no_dev_tenant,
+            status=UserStatus.ACTIVE,
+        )
+
+        # Tenant with developer features ENABLED
+        self.dev_tenant = Tenant.objects.create(
+            name="dev-tenant",
+            slug="dev-tenant",
+            status=TenantStatus.ACTIVE,
+            kyc_status=KYCStatus.VERIFIED,
+            developer_enabled=True,
+        )
+        self.dev_user = User.objects.create_user(
+            email="dev@example.com",
+            password="testpass123",
+            tenant=self.dev_tenant,
+            status=UserStatus.ACTIVE,
+        )
+
+    def test_plugins_endpoint_blocked_when_developer_disabled(self):
+        """Authenticated user on tenant with developer_enabled=False gets 403."""
+        client = APIClient()
+        client.force_authenticate(user=self.no_dev_user)
+        response = client.get("/api/v1/developer/plugins/")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_plugins_endpoint_allowed_when_developer_enabled(self):
+        """Authenticated user on tenant with developer_enabled=True gets 200."""
+        client = APIClient()
+        client.force_authenticate(user=self.dev_user)
+        response = client.get("/api/v1/developer/plugins/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)

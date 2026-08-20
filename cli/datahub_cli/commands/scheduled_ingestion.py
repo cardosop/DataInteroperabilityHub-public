@@ -6,7 +6,6 @@ Uses real hub API - no mocks/stubs.
 """
 
 import json
-from typing import Optional
 
 import click
 
@@ -15,8 +14,7 @@ from ..api_client import api_client
 
 @click.group()
 def scheduled_ingestion():
-    """Scheduled ingestion management commands"""
-    pass
+    """Scheduled ingestion management commands [Post-MVP]"""
 
 
 @scheduled_ingestion.command("list")
@@ -32,7 +30,7 @@ def scheduled_ingestion():
     help="Output format",
 )
 def list_ingestions(
-    status: Optional[str], asset_id: Optional[str], limit: int, offset: int, output_format: str
+    status: str | None, asset_id: str | None, limit: int, offset: int, output_format: str
 ):
     """List scheduled ingestions"""
     params = {"limit": limit, "offset": offset}
@@ -125,6 +123,11 @@ def get_ingestion(ingestion_id: str, output_format: str):
                 click.echo(f"Next Run: {data.get('next_run_at')}")
             if data.get("description"):
                 click.echo(f"Description: {data.get('description')}")
+            # 118E.11: failure tracking fields
+            if data.get("consecutive_failure_count") is not None:
+                click.echo(f"Consecutive Failures: {data.get('consecutive_failure_count')}")
+            if data.get("auto_pause_status"):
+                click.echo(f"Auto-Pause Status: {data.get('auto_pause_status')}")
             click.echo(f"Created: {data.get('created_at')}")
             click.echo(f"Updated: {data.get('updated_at')}")
     except click.ClickException:
@@ -164,10 +167,10 @@ def create_ingestion(
     source_type: str,
     source_config: str,
     schedule_type: str,
-    schedule_config: Optional[str],
+    schedule_config: str | None,
     file_pattern: str,
-    asset_id: Optional[str],
-    description: Optional[str],
+    asset_id: str | None,
+    description: str | None,
     auto_create_asset: bool,
     auto_activate: bool,
     output_format: str,
@@ -240,13 +243,13 @@ def create_ingestion(
 )
 def update_ingestion(
     ingestion_id: str,
-    name: Optional[str],
-    source_config: Optional[str],
-    schedule_type: Optional[str],
-    schedule_config: Optional[str],
-    file_pattern: Optional[str],
-    status: Optional[str],
-    description: Optional[str],
+    name: str | None,
+    source_config: str | None,
+    schedule_type: str | None,
+    schedule_config: str | None,
+    file_pattern: str | None,
+    status: str | None,
+    description: str | None,
     output_format: str,
 ):
     """Update scheduled ingestion"""
@@ -331,9 +334,7 @@ def trigger_ingestion(ingestion_id: str, output_format: str):
     default="table",
     help="Output format",
 )
-def list_runs(
-    ingestion_id: str, status: Optional[str], limit: int, offset: int, output_format: str
-):
+def list_runs(ingestion_id: str, status: str | None, limit: int, offset: int, output_format: str):
     """List runs for scheduled ingestion"""
     params = {"limit": limit, "offset": offset}
     if status:
@@ -413,6 +414,9 @@ def get_run_detail(ingestion_id: str, run_id: str, output_format: str):
             click.echo(f"Datasets Created: {data.get('datasets_created', 0)}")
             if data.get("error_message"):
                 click.echo(f"Error: {data.get('error_message')}")
+            # 118E.11: DLQ sync status
+            if data.get("dlq_sync_status"):
+                click.echo(f"DLQ Sync Status: {data.get('dlq_sync_status')}")
             if data.get("result_json"):
                 click.echo(f"Result: {json.dumps(data.get('result_json'), indent=2)}")
     except click.ClickException:

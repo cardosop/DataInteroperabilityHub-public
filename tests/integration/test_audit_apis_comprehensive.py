@@ -8,7 +8,10 @@ Real services (no mocks/stubs). Plan: INTEGRATION_TEST_UPDATE_PLAN 3.3.1.1 (P1).
 from datetime import timedelta
 
 import pytest
-from django.utils import timezone
+
+pytestmark = pytest.mark.slow
+import uuid
+
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -25,8 +28,8 @@ class AuditAPIsComprehensiveIntegrationTest:
     def _setup(self, db):
         self.client = APIClient()
         self.tenant = Tenant.objects.create(
-            name="Audit Integration Tenant",
-            slug="audit-integration-tenant",
+            name=f"Audit Integration Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"audit-integration-tenant-{uuid.uuid4().hex[:8]}",
         )
         from django.contrib.auth import get_user_model
 
@@ -34,7 +37,7 @@ class AuditAPIsComprehensiveIntegrationTest:
 
         User = get_user_model()
         self.user = User.objects.create_user(
-            email="audit_integ@example.com",
+            email=f"audit_integ-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,

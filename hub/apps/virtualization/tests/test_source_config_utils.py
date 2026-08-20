@@ -3,6 +3,7 @@ Unit tests for virtualization source_config_utils.
 
 Tests credential masking for API responses.
 """
+
 import pytest
 from django.test import TestCase
 
@@ -11,7 +12,7 @@ from hub.apps.virtualization.source_config_utils import (
     mask_sources_for_api,
 )
 
-pytestmark = pytest.mark.django_db
+pytestmark = pytest.mark.django_db(transaction=True)
 
 
 class MaskSourceConfigTest(TestCase):

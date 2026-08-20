@@ -11,34 +11,31 @@
 
 import { expect, test } from '@playwright/test';
 import { createODPSProductViaApi } from '../../fixtures/api-assets';
-import { getTestUser, loginUser } from '../../fixtures/auth';
+import { getTestUser } from '../../fixtures/auth';
+import { loginAndNavigateToRoute } from '../../fixtures/helpers';
 
-test.describe('JOURNEY-DPO-017: Export ODPS Product', () => {
-  test.setTimeout(180000); // 3 min: visible/slowMo
+test.describe('JOURNEY-DPO-017: Export ODPS Product @critical', () => {
+  test.setTimeout(90000);
 
   test.describe('Success', () => {
     test('ODPS detail page loads and export button is accessible (API-seeded)', async ({
       page,
     }) => {
-      // Use createODPSProductViaApi to guarantee an ODPS product exists — eliminates the
-      // test.skip fallback for empty catalog that was a source of vacuous passes.
       const testUser = await getTestUser();
       const odpsContractId = await createODPSProductViaApi(testUser);
 
-      await loginUser(page, testUser);
-      await page.goto(`/odps/${odpsContractId}`);
-      await page.waitForLoadState('domcontentloaded');
-      await page.waitForSelector('.odps-detail-main, .odps-detail-page, .error-display, #email', {
-        timeout: 30000,
+      await loginAndNavigateToRoute(page, testUser, `/odps/${odpsContractId}`, {
+        timeout: 60000,
+        contentSelector: '.odps-detail-main, .odps-detail-page, .error-display, [data-testid="error-display"]',
       });
 
       if (page.url().includes('/login')) {
         throw new Error('Unexpected redirect to login on ODPS detail page');
       }
 
-      const hasError = (await page.locator('.error-display').count()) > 0;
+      const hasError = (await page.locator('.error-display, [data-testid="error-display"]').first().count()) > 0;
       if (hasError) {
-        const errText = (await page.locator('.error-display').first().textContent()) ?? '';
+        const errText = (await page.locator('.error-display, [data-testid="error-display"]').first().first().textContent()) ?? '';
         throw new Error(`ODPS detail page failed to load: ${errText.slice(0, 250)}`);
       }
 
@@ -48,7 +45,6 @@ test.describe('JOURNEY-DPO-017: Export ODPS Product', () => {
 
       expect(page.url()).toMatch(/\/odps\/[^/]+$/);
 
-      // Export button MUST be present on a loaded ODPS detail page
       const exportBtn = page.locator(
         'button:has-text("Export"), button:has-text("Download"), a:has-text("Export"), a:has-text("Download")'
       );
@@ -59,18 +55,25 @@ test.describe('JOURNEY-DPO-017: Export ODPS Product', () => {
   test.describe('Failure', () => {
     test('ODPS detail with non-existent id shows error', async ({ page }) => {
       const testUser = await getTestUser();
-      await loginUser(page, testUser);
-      await page.goto('/odps/00000000-0000-0000-0000-000000000000');
-      await page.waitForLoadState('domcontentloaded');
-      await page.waitForTimeout(3000);
+      // Use loginAndNavigateToRoute to ensure auth tokens survive navigation.
+      // ODPSDetailPage checks error state BEFORE loading skeleton, so ErrorDisplay
+      // with role="alert" renders immediately on 404.
+      await loginAndNavigateToRoute(
+        page,
+        testUser,
+        '/odps/00000000-0000-0000-0000-000000000000',
+        {
+          timeout: 60000,
+          contentSelector: '.error-display, [data-testid="error-display"], .odps-detail-page, [role="alert"]',
+        }
+      );
+
       if (page.url().includes('/login')) {
         throw new Error('Unexpected redirect to login when navigating to non-existent ODPS detail');
       }
-      // The UI MUST show an explicit error when a non-existent ODPS id is requested.
-      // Accepting "no success content" is a false positive — the detail page never renders for
-      // 404s regardless of whether an error is shown. Require an explicit error indicator.
+
       const hasExplicitError =
-        (await page.locator('.error-display').count()) > 0 ||
+        (await page.locator('.error-display, [data-testid="error-display"]').first().count()) > 0 ||
         (await page.locator('[role="alert"]').count()) > 0;
       expect(hasExplicitError).toBe(true);
     });
@@ -79,17 +82,15 @@ test.describe('JOURNEY-DPO-017: Export ODPS Product', () => {
   test.describe('Edge', () => {
     test('ODPS list with empty state', async ({ page }) => {
       const testUser = await getTestUser();
-      await loginUser(page, testUser);
-      await page.goto('/odps');
-      await page.waitForLoadState('domcontentloaded');
-      await page.waitForSelector('.odps-list-page, .odps-empty-state, .error-display, .loading-spinner-container, #email', {
-        timeout: 65000,
+      await loginAndNavigateToRoute(page, testUser, '/odps', {
+        timeout: 60000,
+        contentSelector: '.odps-list-page, .odps-empty-state, .error-display, [data-testid="error-display"]',
       });
-      if (page.url().includes('/login')) {
-        expect(page.url()).toContain('/login');
-        return;
-      }
+      test.skip(page.url().includes('/login'), 'Redirected to login');
       expect(page.url()).toContain('/odps');
+      const hasContent =
+        (await page.locator('.odps-list-page, .odps-empty-state, .empty-state, [data-testid="empty-state"]').count()) > 0;
+      expect(hasContent).toBe(true);
     });
   });
 });

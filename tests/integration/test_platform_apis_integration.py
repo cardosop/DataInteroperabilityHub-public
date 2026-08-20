@@ -4,6 +4,8 @@ Integration tests for Platform APIs: tenants list/suspend/resume, usage, erasure
 Real APIClient; admin where required. No mocks/stubs. Plan 3.3.1.1 (P1).
 """
 
+import uuid
+
 import pytest
 from django.contrib.auth import get_user_model
 from rest_framework import status
@@ -23,12 +25,13 @@ class TestPlatformAPIsIntegration:
     @pytest.fixture(autouse=True)
     def _setup(self, db):
         self.client = APIClient()
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Platform Integration Tenant",
-            slug="platform-integration-tenant",
+            name=f"Platform Integration Tenant {uid}",
+            slug=f"platform-integration-tenant-{uid}",
         )
         self.admin = User.objects.create_user(
-            email="platform_admin@example.com",
+            email=f"platform_admin-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -45,19 +48,37 @@ class TestPlatformAPIsIntegration:
         if isinstance(data, dict):
             assert "results" in data
 
+    @pytest.mark.timeout(30)
     def test_platform_tenants_usage_returns_200(self):
-        """GET /api/v1/platform/tenants/usage/ returns 200 for platform admin."""
-        response = self.client.get("/api/v1/platform/tenants/usage/")
+        """GET /api/v1/platform/tenants/usage/?tenant_id=<id> returns 200.
+
+        Uses the optional ``tenant_id`` query parameter for an O(1)
+        single-tenant lookup, avoiding O(n) iteration over every
+        ACTIVE/SUSPENDED tenant (6k+ under --reuse-db).
+        """
+        response = self.client.get(
+            f"/api/v1/platform/tenants/usage/?tenant_id={self.tenant.id}"
+        )
         assert response.status_code == status.HTTP_200_OK
         data = response.json()
         assert "results" in data or "count" in data
+        # The response must include the requested tenant
+        results = data.get("results", [data] if isinstance(data, dict) else data)
+        tenant_ids = [
+            r.get("tenant_id") for r in results
+            if isinstance(r, dict)
+        ]
+        assert str(self.tenant.id) in tenant_ids, (
+            f"Response should include test tenant {self.tenant.id}"
+        )
 
     def test_platform_tenant_suspend_resume_flow(self):
         """Platform admin can suspend and resume a tenant."""
         # Create a second tenant to suspend
+        uid2 = uuid.uuid4().hex[:8]
         other = Tenant.objects.create(
-            name="Other Tenant",
-            slug="other-tenant-platform-integration",
+            name=f"Other Tenant {uid2}",
+            slug=f"other-tenant-platform-integration-{uid2}",
         )
         # Suspend
         response_suspend = self.client.post(
@@ -90,19 +111,19 @@ class TestPlatformAPIsIntegration:
         from hub.apps.audit.models import AuditEvent
 
         regular_user = User.objects.create_user(
-            email="regular_platform_erasure@example.com",
+            email=f"regular_platform_erasure-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
         )
-        response = self.client.post(
-            f"/api/v1/platform/users/{regular_user.id}/request-erasure/"
-        )
+        response = self.client.post(f"/api/v1/platform/users/{regular_user.id}/request-erasure/")
         assert response.status_code == status.HTTP_201_CREATED
 
-        event = AuditEvent.objects.filter(
-            resource_type="ERASURE_REQUEST", action="ERASURE_REQUESTED"
-        ).order_by("-timestamp").first()
+        event = (
+            AuditEvent.objects.filter(resource_type="ERASURE_REQUEST", action="ERASURE_REQUESTED")
+            .order_by("-timestamp")
+            .first()
+        )
         assert event is not None
         assert event.actor_user_id == self.admin.id
         assert event.details_json.get("source") == "platform_admin"

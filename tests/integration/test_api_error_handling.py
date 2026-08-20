@@ -9,6 +9,7 @@ from django.test import TestCase
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from hub.apps.testing.role_support import ensure_user_has_data_provider_role
 from hub.apps.users.models import UserStatus
 from tests.factories import TenantFactory, UserFactory
 
@@ -23,6 +24,7 @@ class APIErrorHandlingIntegrationTest(TestCase):
         self.tenant = TenantFactory.create_tenant()
         self.user = UserFactory.create_user(tenant=self.tenant, status=UserStatus.ACTIVE)
         self.client.force_authenticate(user=self.user)
+        ensure_user_has_data_provider_role(self.user)
 
     def test_404_for_nonexistent_resource(self):
         """GET nonexistent resource returns 404."""

@@ -4,8 +4,8 @@
 # Or: bash scripts/e2e-batches.sh [1|2|3|4|5|6|7|8]
 # Prerequisites: backend (docker compose), frontend dev server (npm run dev).
 #
-# By default runs ALL projects (chromium, visible, chromium-routes) to match full run.
-# Same unique tests run 3x across projects. Set E2E_PROJECT=chromium for faster runs.
+# By default runs chromium project only (each test runs once).
+# Set E2E_VISIBLE=1 to add the headed+slowMo visible project for interactive debugging.
 #
 # Intentionally excluded from all batches (testIgnored in playwright.config.ts):
 #   e2e/dimensions/  — network-failure/rate-limit tests; flaky by design; run manually
@@ -17,7 +17,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FRONTEND_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$FRONTEND_DIR"
 
-# Run all projects by default (matches npm run test:e2e). Use E2E_PROJECT=chromium for faster runs.
+# Default to chromium project only (each test runs once). Set E2E_ALL_PROJECTS=1 to run all 3.
+# e2e-detect-api.sh adds --project=chromium automatically when no --project flag is passed.
 PROJECT_ARGS=()
 if [[ -n "${E2E_PROJECT:-}" ]]; then
   PROJECT_ARGS=(--project="$E2E_PROJECT")
@@ -35,18 +36,42 @@ run_batch() {
 
 case "${1:-}" in
   1)
-    # Auth, setup, cross-cutting, design system, tenant onboarding
-    # Note: alternate-flows-failure.spec.ts is already included via cross-cutting/ glob.
-    run_batch 1 "auth, setup, cross-cutting, design-system, tenant" \
+    # Master batch — delegates to 1a+1b+1c.  Kept for backward compatibility.
+    echo "=== Batch 1: running 1a → 1b → 1c ==="
+    bash "$0" 1a
+    bash "$0" 1b
+    bash "$0" 1c
+    ;;
+  1a)
+    # Auth core: setup, login, personas, tenant, accept-invitation.
+    # ~35 tests, ~5 min.  Run first — most auth failures surface here.
+    run_batch "1a (auth core)" \
+      --workers=1 \
+      e2e/setup/auth-storage.spec.ts \
+      e2e/features/auth.spec.ts \
       e2e/auth-visitor-journeys.spec.ts \
       e2e/login-app-shell.spec.ts \
-      e2e/features/auth.spec.ts \
-      e2e/cross-cutting/ \
-      e2e/setup/ \
+      e2e/use-cases/auth/ \
+      e2e/setup/persona-login-validation.spec.ts
+    ;;
+  1b)
+    # A11y + UX: accessibility scans, design-system, tenant journeys.
+    # ~100 tests, ~12 min.  Largest sub-batch — all a11y/design files.
+    export E2E_A11Y=1
+    run_batch "1b (a11y + UX)" \
+      --workers=1 \
       e2e/a11y/ \
       e2e/design-system/ \
-      e2e/use-cases/auth/ \
       e2e/journeys/tenant/
+    ;;
+  1c)
+    # Cross-cutting + security: edge cases, failure scenarios, infra canary,
+    # CSP/security headers.  ~65 tests, ~6 min.  Environment-sensitive —
+    # security headers and S3 canary may fail in local test env.
+    run_batch "1c (cross-cutting + security)" \
+      --workers=1 \
+      e2e/cross-cutting/ \
+      e2e/security/
     ;;
   2)
     # Route-level smoke tests for all major feature areas
@@ -63,7 +88,7 @@ case "${1:-}" in
     # DPO journeys + asset/contract/ODPS use cases (all Data Product Owner flows)
     # Reduce workers to 2: eases backend load (ECONNRESET/auth flakiness under 4 workers)
     run_batch 3 "DPO journeys + asset/contract/ODPS use cases" \
-      --workers=2 \
+      --workers=1 \
       e2e/journeys/dpo/ \
       e2e/use-cases/assets/ \
       e2e/use-cases/contracts/ \
@@ -73,7 +98,7 @@ case "${1:-}" in
     # Auth journeys + Data Consumer + Data Engineer + integrations use cases
     # Reduce workers to 2: eases backend load (consumer login connection errors under 4 workers)
     run_batch 4 "auth, DC, DE journeys + integrations use cases" \
-      --workers=2 \
+      --workers=1 \
       e2e/journeys/auth/ \
       e2e/journeys/dc/ \
       e2e/journeys/de/ \
@@ -81,7 +106,10 @@ case "${1:-}" in
     ;;
   5)
     # TA, PA, Dev, Aud journeys + cross-persona value-chain and isolation tests + webhook use cases
+    # Reduce workers to 2: PA/TA admin ops + cross-persona isolation tests are RAM-heavy (12 Chrome
+    # instances at 4 workers cause OOM kills between test 150-200 on a 61GiB host with Fuseki+API load)
     run_batch 5 "TA, PA, Dev, Aud, cross-persona journeys + webhook use cases" \
+      --workers=1 \
       e2e/journeys/ta/ \
       e2e/journeys/pa/ \
       e2e/journeys/dev/ \
@@ -91,7 +119,9 @@ case "${1:-}" in
     ;;
   6)
     # CPO, DS, DMO, DA, CM, Marketplace journeys + compliance/DQ/marketplace use cases
+    # Reduce workers to 2: ~390 tests × 3 projects; same OOM risk as batch5 at 4 workers
     run_batch 6 "CPO, DS, DMO, DA, CM, Marketplace journeys + compliance/DQ/marketplace use cases" \
+      --workers=1 \
       e2e/journeys/cpo/ \
       e2e/journeys/ds/ \
       e2e/journeys/dmo/ \
@@ -103,20 +133,29 @@ case "${1:-}" in
       e2e/use-cases/marketplace/
     ;;
   7)
-    # Feature smoke tests + all phase specs (including phase3/4/5 previously missing) + governance + scheduled
-    run_batch 7 "features, all phase specs, governance, scheduled" \
+    # Feature smoke tests + phase7.5/phase8 + governance + scheduled journeys.
+    # phase2–phase7 removed: superseded by journey specs in batches 3–6.
+    # They remain on disk (run manually via batch 9) until deletion sign-off.
+    # Reduce workers to 2: ~220 tests × 3 projects; same OOM risk as batch5 at 4 workers
+    run_batch 7 "features, phase7.5, phase8, governance, scheduled" \
+      --workers=1 \
       e2e/features/ \
+      e2e/phase7.5-features-gap-closure.spec.ts \
+      e2e/phase8-hardening.spec.ts \
+      e2e/journeys/governance-retention/ \
+      e2e/journeys/scheduled-export/ \
+      e2e/journeys/scheduled-ingestion/
+    ;;
+  9)
+    # Deprecated phase specs (manual regression only — not in CI).
+    # These are superseded by journey specs in batches 3–6. Run before deleting.
+    run_batch 9 "deprecated phase specs (manual regression)" \
       e2e/phase2-catalog-journey.spec.ts \
       e2e/phase3-quality-gates.spec.ts \
       e2e/phase4-marketplace-journey.spec.ts \
       e2e/phase5-odps-journey.spec.ts \
       e2e/phase6-mesh-virtualization.spec.ts \
-      e2e/phase7.5-features-gap-closure.spec.ts \
-      e2e/phase7-social-ai-developer-baas-ml.spec.ts \
-      e2e/phase8-hardening.spec.ts \
-      e2e/journeys/governance-retention/ \
-      e2e/journeys/scheduled-export/ \
-      e2e/journeys/scheduled-ingestion/
+      e2e/phase7-social-ai-developer-baas-ml.spec.ts
     ;;
   8)
     # UX flows: resource pickers, asset-dataset flows, files upload, dataset edit, ODPS link
@@ -125,27 +164,32 @@ case "${1:-}" in
     ;;
   list)
     echo "E2E Batches (run with: npm run test:e2e:batchN or bash scripts/e2e-batches.sh N)"
-    echo "  1: auth, setup, cross-cutting, design-system, tenant onboarding (~100 tests)"
-    echo "  2: routes - contracts, marketplace, dq, mesh, integrations, admin (~115 tests)"
+    echo "  1:  master — delegates to 1a → 1b → 1c sequentially"
+    echo "  1a: auth core — setup, login, personas, accept-invitation (~35 tests, ~5 min)"
+    echo "  1b: a11y + UX — 15 a11y files, design-system, tenant (~100 tests, ~12 min)"
+    echo "  1c: cross-cutting + security — edge cases, failure, infra canary, CSP (~65 tests, ~6 min)"
+    echo "  2:  routes - contracts, marketplace, dq, mesh, integrations, admin (~115 tests)"
     echo "  3: DPO journeys + asset/contract/ODPS use cases (~275 tests)"
     echo "  4: auth, DC, DE journeys + integrations use cases (~385 tests)"
     echo "  5: TA, PA, Dev, Aud, cross-persona journeys + webhook use cases (~375 tests)"
     echo "  6: CPO, DS, DMO, DA, CM, Marketplace journeys + compliance/DQ/marketplace use cases (~390 tests)"
-    echo "  7: features, all phase specs, governance, scheduled (~430 tests)"
+    echo "  7: features, phase7.5, phase8, governance, scheduled (~220 tests)"
     echo "  8: UX - pickers, asset-dataset flow, dataset edit, files upload, ODPS link (~25 tests)"
+    echo "  9: deprecated phase specs — manual regression only, not in CI (~210 tests)"
     echo ""
     echo "Intentionally excluded (testIgnored in playwright.config.ts — run manually):"
     echo "  e2e/dimensions/  — network-failure/rate-limit/timeout/concurrent tests (flaky by design)"
     echo "  e2e/personas/    — full persona journey suites (very long-running)"
     echo ""
-    echo "Total: ~2095 tests across 8 batches"
+    echo "Total: ~1885 tests across 8 CI batches (batch 9 is manual-only)"
     echo ""
     echo "Faster iteration: E2E_PROJECT=chromium npm run test:e2e:batch1  (runs ~34 tests)"
     echo "Skip API restart (avoids socket hang up): E2E_SKIP_API_RESTART=1 npm run test:e2e:batch3"
     ;;
   *)
-    echo "Usage: $0 <1|2|3|4|5|6|7|8|list>"
+    echo "Usage: $0 <1|2|3|4|5|6|7|8|9|list>"
     echo "  Run batch N for iterate-and-fix cycles. Use 'list' to see batch definitions."
+    echo "  Batch 9 = deprecated phase specs (manual regression only, not in CI)."
     exit 1
     ;;
 esac

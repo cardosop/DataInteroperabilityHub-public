@@ -2,6 +2,8 @@
 Unit tests for API key authentication.
 """
 
+import uuid
+
 import pytest
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -24,13 +26,17 @@ class APIKeyAuthenticationTest(TestCase):
         self.client = APIClient()
 
         # Create tenant
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
 
         # Create user
         self.user = User.objects.create_user(
-            email="user@example.com",
+            email=f"user-{uid}@example.com",
             password="testpass123",
             tenant=self.tenant,
             status=UserStatus.ACTIVE,
@@ -49,25 +55,17 @@ class APIKeyAuthenticationTest(TestCase):
         self.plaintext_key = plaintext_key
 
     def test_api_key_authentication_authorization_header(self):
-        """Test API key authentication via Authorization header"""
+        """Test API key via Authorization: ApiKey header authenticates successfully."""
         self.client.credentials(HTTP_AUTHORIZATION=f"ApiKey {self.plaintext_key}")
-
-        # Try to access a protected endpoint
-        response = self.client.get("/api/v1/users/")
-
-        # Should succeed (assuming users endpoint exists and is protected)
-        # Note: This test might need adjustment based on actual endpoint requirements
-        self.assertIn(response.status_code, [status.HTTP_200_OK, status.HTTP_401_UNAUTHORIZED])
+        response = self.client.get("/api/v1/auth/me/")
+        # me/ requires authentication — 200 proves the API key was accepted
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
 
     def test_api_key_authentication_x_api_key_header(self):
-        """Test API key authentication via X-API-Key header"""
+        """Test API key via X-API-Key header authenticates successfully."""
         self.client.credentials(HTTP_X_API_KEY=self.plaintext_key)
-
-        # Try to access a protected endpoint
-        response = self.client.get("/api/v1/users/")
-
-        # Should succeed
-        self.assertIn(response.status_code, [status.HTTP_200_OK, status.HTTP_401_UNAUTHORIZED])
+        response = self.client.get("/api/v1/auth/me/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
 
     def test_api_key_invalid(self):
         """Test API key authentication with invalid key"""
@@ -87,7 +85,7 @@ class APIKeyAuthenticationTest(TestCase):
         # Create expired API key
         plaintext_key = APIKey.generate_key()
         key_hash = APIKey.hash_key(plaintext_key)
-        expired_key = APIKey.objects.create(
+        APIKey.objects.create(
             tenant=self.tenant,
             user=self.user,
             key_hash=key_hash,
@@ -366,14 +364,7 @@ class APIKeyAuthenticationTest(TestCase):
             )
 
         response = self.client.get("/api/v1/auth/api-keys/?page=2&page_size=10")
-
-        # Handle both DRF Response and JsonResponse
-        if hasattr(response, 'data'):
-            data = response.data
-        else:
-            import json
-            data = json.loads(response.content)
-
+        data = response.data
         self.assertEqual(data["page"], 2)
 
     def test_list_api_keys_pagination_page_2_limits_results(self):
@@ -415,14 +406,7 @@ class APIKeyAuthenticationTest(TestCase):
         # This test expects capped page_size, but middleware rejects it first
         # Using 100 to verify the max is respected
         response = self.client.get("/api/v1/auth/api-keys/?page_size=100")
-
-        # Handle both DRF Response and JsonResponse
-        if hasattr(response, 'data'):
-            data = response.data
-        else:
-            import json
-            data = json.loads(response.content)
-
+        data = response.data
         self.assertLessEqual(data["page_size"], 100)
 
     # ========== ERROR HANDLING ==========
@@ -461,12 +445,20 @@ class APIKeyAuthenticationTest(TestCase):
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_revoke_api_key(self):
-        """Test API key revocation"""
+        """Test API key revocation (single identity D2 — soft revoke).
+
+        DELETE keeps the row with ``revoked_at`` set so usage records and
+        audit history keep their FK attribution; ``is_active()`` becomes
+        False and authentication with the key is rejected. This is the
+        canonical contract shared with the BaaS developer portal.
+        """
         self.client.force_authenticate(user=self.user)
 
         response = self.client.delete(f"/api/v1/auth/api-keys/{self.api_key.id}/")
 
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
 
-        # Verify API key was deleted
-        self.assertFalse(APIKey.objects.filter(id=self.api_key.id).exists())
+        # Verify the key was revoked (soft delete), not removed.
+        self.api_key.refresh_from_db()
+        self.assertIsNotNone(self.api_key.revoked_at)
+        self.assertFalse(self.api_key.is_active())

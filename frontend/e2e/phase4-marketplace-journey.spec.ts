@@ -2,14 +2,17 @@
  * Phase 4 E2E Test — DEPRECATED (journey-aligned)
  *
  * Content maps to: JOURNEY-DPO-002 (Publish Asset to Marketplace), JOURNEY-DC-001 (Discover and Purchase).
- * Prefer journey specs under journeys/dpo/, journeys/dc/. Kept for backward compatibility.
+ * EXCLUDED FROM CI: removed from batch 7 (2026-03-14). Run manually via: bash scripts/e2e-batches.sh 9
+ * Prefer journey specs under journeys/dpo/, journeys/dc/. Deletion target: after sign-off.
  *
  * Tests complete marketplace journey: browse listing → purchase → entitlement visible
  */
 
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { clearAuthStorage, getConsumerTestUser, getTestUser, loginAsPersona } from './fixtures/auth';
-import { loginAndNavigateToRoute, navigateToRouteFromApp, waitForAppMainReady } from './fixtures/helpers';
+import { loginAndNavigateToRoute, waitForAppMainReady } from './fixtures/helpers';
+import { isBenignConsoleError } from './fixtures/console-utils';
+import { verifyViaApi } from './fixtures/verifyViaApi';
 
 const getApiBaseUrl = () => process.env.VITE_API_BASE_URL || 'http://localhost:8000/api/v1';
 
@@ -21,7 +24,7 @@ function stepTiming(stepName: string, startMs: number): number {
 }
 
 // Helper to activate asset via API (since UI flow is complex)
-async function activateAssetViaAPI(page: any, assetId: string): Promise<boolean> {
+async function activateAssetViaAPI(page: Page, assetId: string): Promise<boolean> {
   try {
     const apiBaseUrl = getApiBaseUrl();
     const result = await page.evaluate(
@@ -314,7 +317,7 @@ async function activateAssetViaAPI(page: any, assetId: string): Promise<boolean>
 
 /** Create a marketplace listing via API (fallback when publish-page dropdown does not show asset). */
 async function createListingViaAPI(
-  page: any,
+  page: Page,
   assetId: string
 ): Promise<{ listingId: string } | { success: false; error: string }> {
   const apiBase = getApiBaseUrl().replace(/\/$/, '');
@@ -372,9 +375,9 @@ async function createListingViaAPI(
   return result as { listingId: string } | { success: false; error: string };
 }
 
-test.describe('Phase 4 Marketplace Journey', () => {
+test.describe('Phase 4 Marketplace Journey @deprecated', () => {
   test('complete journey: browse listing → purchase → entitlement visible', async ({ page }) => {
-    test.setTimeout(300000); // 5 min (listing creation is API-first ~5–15s; rest is UI)
+    test.setTimeout(120000);
     const t0 = Date.now();
 
     page.on('console', (msg) => {
@@ -400,25 +403,25 @@ test.describe('Phase 4 Marketplace Journey', () => {
     console.log('Step 1: Creating asset...');
     await loginAndNavigateToRoute(page, testUser, '/assets', {
       timeout: 60000,
-      contentSelector: '.asset-list-page, .empty-state, .error-display, h1',
+      contentSelector: '.asset-list-page, [data-testid="asset-list-page"], .empty-state, [data-testid="empty-state"], .error-display, [data-testid="error-display"], h1',
     });
 
     await page.waitForTimeout(2000);
 
     const createButton = page
       .locator('button:has-text("Create Asset")')
-      .or(page.locator('.empty-state-action:has-text("Create Asset")'));
+      .or(page.locator('[data-testid="empty-state-action"]:has-text("Create Asset")'));
     await createButton.first().waitFor({ timeout: 10000 });
     await createButton.first().click();
 
     await expect(page).toHaveURL(/\/assets\/create/, { timeout: 10000 });
-    await page.waitForSelector('input[id="key"]', { timeout: 10000 });
+    await page.waitForSelector('input[id="asset-key"]', { timeout: 10000 });
 
     const assetKey = `test-asset-marketplace-${Date.now()}`;
-    await page.fill('input[id="key"]', assetKey);
-    await page.fill('input[id="name"]', 'Test Asset for Marketplace');
-    await page.fill('textarea[id="description"]', 'Test asset for marketplace listing');
-    await page.selectOption('select[id="visibility"]', 'INTERNAL');
+    await page.fill('input[id="asset-name"]', 'Test Asset for Marketplace');
+    await page.fill('input[id="asset-key"]', assetKey);
+    await page.fill('textarea[id="asset-description"]', 'Test asset for marketplace listing');
+    await page.selectOption('select[id="asset-visibility"]', 'INTERNAL');
 
     const submitButton = page.locator('button:has-text("Create Asset")');
     await submitButton.waitFor({ timeout: 10000 });
@@ -454,7 +457,8 @@ test.describe('Phase 4 Marketplace Journey', () => {
       assetUrl = page.url();
       const finalMatch = assetUrl.match(/\/assets\/([^/]+)/);
       if (!finalMatch || finalMatch[1] === 'create') {
-        const errEl = await page.locator('.error-display').first().textContent().catch(() => '');
+        // intentional: tolerates a detached/removed element while extracting text for a diagnostic message; the surrounding throw/expect below this catch is the primary failure path.
+        const errEl = await page.locator('.error-display, [data-testid="error-display"]').first().first().textContent().catch(() => '');
         const errHint = errEl ? ` Backend error: ${errEl.slice(0, 200)}` : '';
         throw new Error(
           `Asset creation failed (URL still on create). Current URL: ${assetUrl}.${errHint}`
@@ -465,7 +469,7 @@ test.describe('Phase 4 Marketplace Journey', () => {
     const assetId = assetUrl.match(/\/assets\/([^/]+)/)?.[1] ?? '';
 
     // Verify asset was created - wait for asset detail page
-    await page.waitForSelector('.asset-detail-page, .asset-detail-content', { timeout: 10000 });
+    await page.waitForSelector('.asset-detail-content, .asset-detail-page, [data-testid="asset-detail-page"]', { timeout: 10000 });
     await page.waitForTimeout(2000);
     stepTiming('Step 1: create asset', t1);
     const t2 = Date.now();
@@ -483,7 +487,7 @@ test.describe('Phase 4 Marketplace Journey', () => {
         await page.waitForTimeout(5000);
         try {
           activated = await activateAssetViaAPI(page, assetId);
-        } catch (_) {
+        } catch {
           console.log('Asset activation failed after retry - will try to continue anyway');
         }
       } else {
@@ -570,6 +574,7 @@ test.describe('Phase 4 Marketplace Journey', () => {
             clearTimeout(timeoutId);
             if (!response.ok) {
               const errorText = await response.text();
+              // intentional: tolerates non-JSON response body (error pages, streaming); the status-code check or shape-check below is the primary pass/fail decision, not this catch.
               const errorJson = await response.json().catch(() => null);
               return {
                 success: false,
@@ -619,7 +624,7 @@ test.describe('Phase 4 Marketplace Journey', () => {
     console.log(`📝 Looking for listing ID: ${listingId}`);
     await loginAndNavigateToRoute(page, testUser, '/marketplace', {
       timeout: 90000,
-      contentSelector: '.listing-list-page, .listing-list-grid, .empty-state, h1',
+      contentSelector: '.listing-list-page, .listing-list-grid, [data-testid="listing-list-grid"], .empty-state, [data-testid="empty-state"], h1',
     });
     console.log('📍 Navigated to /marketplace');
     console.log('✅ Marketplace content loaded');
@@ -645,12 +650,12 @@ test.describe('Phase 4 Marketplace Journey', () => {
     }
 
     console.log('⏳ Waiting for listing detail page to load...');
-    await page.waitForSelector('.listing-detail-page, .error-display', { timeout: 30000 });
+    await page.waitForSelector('.listing-detail-page, .error-display, [data-testid="error-display"]', { timeout: 30000 });
     if (page.url().includes('/login')) {
       throw new Error('Provider auth redirect: listing page redirected to login.');
     }
-    if ((await page.locator('.error-display').count()) > 0) {
-      const errText = await page.locator('.error-display').first().textContent();
+    if ((await page.locator('.error-display, [data-testid="error-display"]').first().count()) > 0) {
+      const errText = await page.locator('.error-display, [data-testid="error-display"]').first().first().textContent();
       throw new Error(`Listing detail failed: ${errText}`);
     }
     console.log('✅ Listing detail page loaded');
@@ -682,7 +687,7 @@ test.describe('Phase 4 Marketplace Journey', () => {
       try {
         await loginAndNavigateToRoute(page, consumerUser, listingUrl, {
           timeout: 60000,
-          contentSelector: '.listing-detail-page, .error-display',
+          contentSelector: '.listing-detail-page, .error-display, [data-testid="error-display"]',
         });
         consumerOnListing = !page.url().includes('/login');
       } catch (err) {
@@ -700,8 +705,8 @@ test.describe('Phase 4 Marketplace Journey', () => {
         { cause: lastErr }
       );
     }
-    if ((await page.locator('.error-display').count()) > 0) {
-      const errText = await page.locator('.error-display').first().textContent();
+    if ((await page.locator('.error-display, [data-testid="error-display"]').first().count()) > 0) {
+      const errText = await page.locator('.error-display, [data-testid="error-display"]').first().first().textContent();
       throw new Error(`Listing detail failed for consumer: ${errText}`);
     }
     console.log('✅ Listing page loaded for consumer');
@@ -722,9 +727,8 @@ test.describe('Phase 4 Marketplace Journey', () => {
     console.log(`📝 Purchase button text: "${buttonText}"`);
 
     // Monitor network request to capture order creation response
-    let orderCreateRequest: any = null;
+    let orderCreateRequest: unknown = null;
     let orderCreateError: string | null = null;
-    let orderCreateResponse: any = null;
 
     page.on('request', async (request) => {
       if (request.url().includes('/marketplace/orders/') && request.method() === 'POST') {
@@ -743,6 +747,7 @@ test.describe('Phase 4 Marketplace Journey', () => {
       }
     });
 
+    // intentional: best-effort .catch on an optional step — primary pass/fail is made by a downstream assertion (verifyViaApi, waitFor, explicit expect). The fallback value tolerates well-known transient or absent-UI cases without papering over real failures.
     const orderResponsePromise = page
       .waitForResponse(
         (response) =>
@@ -758,15 +763,17 @@ test.describe('Phase 4 Marketplace Journey', () => {
     // Wait for response
     const orderResponse = await orderResponsePromise;
     if (orderResponse) {
-      orderCreateResponse = orderResponse;
       if (!orderResponse.ok()) {
+        // intentional: tolerates non-text / streaming response body when building a diagnostic message; the `throw new Error(...)` immediately below this catch is the primary failure path — this catch is not the pass/fail decision.
         const errorText = await orderResponse.text().catch(() => '');
+        // intentional: tolerates non-JSON response body (error pages, streaming); the status-code check or shape-check below is the primary pass/fail decision, not this catch.
         const errorJson = await orderResponse.json().catch(() => null);
         orderCreateError = `Status ${orderResponse.status()}: ${errorJson ? JSON.stringify(errorJson, null, 2) : errorText}`;
         console.log('❌ Order creation error:', orderCreateError);
         console.log('📤 Request payload was:', JSON.stringify(orderCreateRequest, null, 2));
         throw new Error(`Order creation failed: ${orderCreateError}`);
       } else {
+        // intentional: tolerates non-JSON response body (error pages, streaming); the status-code check or shape-check below is the primary pass/fail decision, not this catch.
         const responseData = await orderResponse.json().catch(() => null);
         console.log('✅ Order creation API call succeeded');
         if (responseData) {
@@ -785,6 +792,19 @@ test.describe('Phase 4 Marketplace Journey', () => {
     console.log(`✅ Created order: ${orderId}`);
     console.log(`📍 Order URL: ${orderUrl}`);
 
+    // Dual-channel verification (PR 7a-ext2e). The URL match proves the UI
+    // routed on a 201/202 response; it does not prove the Order row is
+    // backed by the expected listing or that the entitlement-creation
+    // side-effects fired. Hit /api/v1/marketplace/orders/<id>/ directly so
+    // subsequent steps (entitlement list check) don't race a silently
+    // failed order-finalise job.
+    await verifyViaApi(
+      page,
+      `/api/v1/marketplace/orders/${orderId}/`,
+      (body: { listing_id?: string; listing?: { id?: string } }) =>
+        body.listing_id === listingId || body.listing?.id === listingId,
+    );
+
     console.log('⏳ Waiting for order detail page to load...');
     await page.waitForSelector('.order-detail-page, .order-detail-content', { timeout: 10000 });
     console.log('✅ Order detail page loaded');
@@ -798,7 +818,7 @@ test.describe('Phase 4 Marketplace Journey', () => {
     await page.goto('/marketplace/entitlements');
     await waitForAppMainReady(page, {
       timeout: 60000,
-      contentSelector: '.entitlement-list-page, .entitlement-list-table, .empty-state, h1',
+      contentSelector: '.entitlement-list-page, .entitlement-list-table, .empty-state, [data-testid="empty-state"], h1',
     });
     console.log('✅ Entitlements page content loaded');
 

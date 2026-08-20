@@ -2,8 +2,6 @@
 Tests for typed HubContract models and validation helpers.
 """
 
-import pytest
-
 from hub.apps.contracts.typed_models import HubContractModel, validate_hub_contract_dict
 
 
@@ -24,7 +22,7 @@ class TestTypedModels:
         assert errors == []
         assert isinstance(model, HubContractModel)
         assert model.info.name == "Typed Contract"
-        assert model.schema.fields[0].name == "id"
+        assert model.schema_.fields[0].name == "id"
 
     def test_validate_hub_contract_missing_fields(self):
         hub_contract = {
@@ -120,7 +118,7 @@ class TestTypedModels:
 
         assert errors == []
         assert model is not None
-        field = model.schema.fields[0]
+        field = model.schema_.fields[0]
         assert field.name == "id"
         assert field.data_type == "string"
         assert field.nullable is False
@@ -140,7 +138,7 @@ class TestTypedModels:
         assert errors == []
         assert model is not None
         # Extra fields should be preserved in the model
-        dumped = model.model_dump(exclude_none=True)
+        dumped = model.model_dump(exclude_none=True, by_alias=True)
         assert (
             "custom_info_field" in dumped.get("info", {})
             or "custom_field" in dumped.get("schema", {}).get("fields", [{}])[0]
@@ -160,7 +158,7 @@ class TestTypedModels:
         assert errors == []
         assert model is not None
 
-        dumped = model.model_dump(exclude_none=True)
+        dumped = model.model_dump(exclude_none=True, by_alias=True)
         assert isinstance(dumped, dict)
         assert dumped["hub_contract_version"] == "1.0.0"
         assert dumped["id"] == "dump-test"
@@ -292,7 +290,7 @@ class TestTypedModels:
             "schema": {"fields": [{"name": "id", "data_type": "string"}]},
         }
 
-        model, errors = validate_hub_contract_dict(hub_contract)
+        model, _errors = validate_hub_contract_dict(hub_contract)
         # Should handle very long strings
         assert model is None or isinstance(model, HubContractModel)
 
@@ -305,7 +303,7 @@ class TestTypedModels:
             "schema": {"fields": [{"name": "field-name_v2", "data_type": "string"}]},
         }
 
-        model, errors = validate_hub_contract_dict(hub_contract)
+        model, _errors = validate_hub_contract_dict(hub_contract)
         # Should handle special characters
         assert model is None or isinstance(model, HubContractModel)
 
@@ -318,7 +316,7 @@ class TestTypedModels:
             "schema": {"fields": [{"name": "字段名称", "data_type": "string"}]},
         }
 
-        model, errors = validate_hub_contract_dict(hub_contract)
+        model, _errors = validate_hub_contract_dict(hub_contract)
         # Should handle unicode characters
         assert model is None or isinstance(model, HubContractModel)
 
@@ -334,7 +332,7 @@ class TestTypedModels:
             "schema": {"fields": [{"name": "id", "data_type": "string"}]},
         }
 
-        model, errors = validate_hub_contract_dict(hub_contract)
+        model, _errors = validate_hub_contract_dict(hub_contract)
         # Should handle nested structures
         assert model is None or isinstance(model, HubContractModel)
 
@@ -347,7 +345,7 @@ class TestTypedModels:
             "schema": {"fields": [{"name": "id", "data_type": "string"}]},
         }
 
-        model, errors = validate_hub_contract_dict(hub_contract)
+        model, _errors = validate_hub_contract_dict(hub_contract)
         # May accept or reject invalid version
         assert model is None or isinstance(model, HubContractModel)
 
@@ -362,7 +360,7 @@ class TestTypedModels:
             },
         }
 
-        model, errors = validate_hub_contract_dict(hub_contract)
+        model, _errors = validate_hub_contract_dict(hub_contract)
         # Should handle many fields
         assert model is None or isinstance(model, HubContractModel)
 
@@ -379,7 +377,7 @@ class TestTypedModels:
             ],
         }
 
-        model, errors = validate_hub_contract_dict(hub_contract)
+        model, _errors = validate_hub_contract_dict(hub_contract)
         # Should handle many models
         assert model is None or isinstance(model, HubContractModel)
 
@@ -402,7 +400,7 @@ class TestTypedModels:
             },
         }
 
-        model, errors = validate_hub_contract_dict(hub_contract)
+        model, _errors = validate_hub_contract_dict(hub_contract)
         # Should handle many rules
         assert model is None or isinstance(model, HubContractModel)
 
@@ -432,7 +430,7 @@ class TestTypedModels:
             },
         }
 
-        model, errors = validate_hub_contract_dict(hub_contract)
+        model, _errors = validate_hub_contract_dict(hub_contract)
         # Should handle all field properties
         assert model is None or isinstance(model, HubContractModel)
 
@@ -450,7 +448,7 @@ class TestTypedModels:
         assert errors == []
         assert model is not None
 
-        dumped = model.model_dump(exclude_none=True)
+        dumped = model.model_dump(exclude_none=True, by_alias=True)
         # Should preserve structure
         assert dumped["hub_contract_version"] == "1.0.0"
         assert dumped["id"] == "test"

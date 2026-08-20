@@ -1,24 +1,29 @@
 """
 Authentication URL Configuration
 """
-from django.urls import path, include
+
+from django.urls import include, path
 from rest_framework.routers import DefaultRouter
+
+from .sso_views import SSOViewSet
 from .views import (
-    login,
-    refresh_token,
-    logout,
-    password_reset_request,
-    password_reset_confirm,
+    APIKeyViewSet,
     accept_invitation,
-    register,
+    end_all_other_sessions,
+    list_active_sessions,
+    login,
+    logout,
     me,
     me_tenants,
+    password_reset_confirm,
+    password_reset_request,
+    refresh_token,
+    register,
+    resend_verification_email,
+    revoke_session,
     switch_tenant,
-    APIKeyViewSet,
-    list_active_sessions,
-    revoke_session
+    verify_email,
 )
-from .sso_views import SSOViewSet
 
 router = DefaultRouter()
 router.register(r"api-keys", APIKeyViewSet, basename="api-key")
@@ -34,9 +39,11 @@ urlpatterns = [
     path("logout/", logout, name="logout"),
     path("password-reset/", password_reset_request, name="password-reset-request"),
     path("password-reset/confirm/", password_reset_confirm, name="password-reset-confirm"),
+    path("verify-email/", verify_email, name="verify-email"),
+    path("resend-verification/", resend_verification_email, name="resend-verification"),
     path("accept-invitation/", accept_invitation, name="accept-invitation"),
     path("sessions/", list_active_sessions, name="list-active-sessions"),
+    path("sessions/end-all-others/", end_all_other_sessions, name="end-all-other-sessions"),
     path("sessions/<uuid:session_id>/revoke/", revoke_session, name="revoke-session"),
     path("", include(router.urls)),
 ]
-

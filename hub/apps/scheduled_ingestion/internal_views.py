@@ -11,10 +11,8 @@ import logging
 from django.db import transaction
 from django.utils import timezone
 from drf_spectacular.utils import (
-    OpenApiParameter,
     OpenApiResponse,
     extend_schema,
-    extend_schema_view,
 )
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
@@ -35,16 +33,15 @@ from hub.apps.observability.otel_metrics import (
 
 from .internal_auth import WorkerAPIKeyAuthentication, WorkerInternalAPIPermission
 from .internal_serializers import (
+    InternalCreateIngestionRunSerializer,
     InternalCreateJobSerializer,
-    InternalCreateRunSerializer,
     InternalProcessFileSerializer,
-    InternalUpdateRunSerializer,
+    InternalUpdateIngestionRunSerializer,
 )
 from .models import (
     ScheduledIngestion,
     ScheduledIngestionRun,
     ScheduledIngestionRunStatus,
-    ScheduledIngestionStatus,
 )
 from .services import IngestionService
 from .worker_run_lifecycle import apply_run_completion_side_effects
@@ -90,7 +87,7 @@ class InternalRunViewSet(ViewSet):
             "Idempotent by idempotency_key or prefect_flow_run_id. "
             "Requires worker authentication and X-Tenant-ID header."
         ),
-        request=InternalCreateRunSerializer,
+        request=InternalCreateIngestionRunSerializer,
         responses={
             201: OpenApiResponse(description="Run created successfully"),
             200: OpenApiResponse(description="Run already exists (idempotent replay)"),
@@ -102,7 +99,7 @@ class InternalRunViewSet(ViewSet):
     )
     def create(self, request):
         """POST .../internal/runs/ — create ScheduledIngestionRun (status RUNNING). Idempotent by idempotency_key or prefect_flow_run_id."""
-        serializer = InternalCreateRunSerializer(data=request.data)
+        serializer = InternalCreateIngestionRunSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         tenant_id = _get_tenant_id(request)
@@ -248,7 +245,7 @@ class InternalRunViewSet(ViewSet):
             "cost tracking, DLQ sync, notifications, domain events). "
             "Requires worker authentication and X-Tenant-ID header."
         ),
-        request=InternalUpdateRunSerializer,
+        request=InternalUpdateIngestionRunSerializer,
         responses={
             200: OpenApiResponse(description="Run updated successfully"),
             400: OpenApiResponse(description="Validation error"),
@@ -278,7 +275,7 @@ class InternalRunViewSet(ViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        serializer = InternalUpdateRunSerializer(data=request.data, partial=True)
+        serializer = InternalUpdateIngestionRunSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
@@ -628,13 +625,32 @@ class InternalProcessFileView(APIView):
 class InternalTestDataView(APIView):
     """
     Serves a small test file for Phase 2 integration tests only.
-    Only responds when X-Internal-Test-Data header is set (used by Prefect full flow tests).
+
+    Security (Phase 220.2):
+    - **Environment gate**: hidden in production / staging (returns 404).
+    - **Authentication**: WorkerAPIKeyAuthentication (consistent with all
+      other internal endpoints in this module).
+    - **Authorization**: WorkerInternalAPIPermission (requires
+      ``scheduled_ingestion:internal`` scope).
+    - **Header guard**: X-Internal-Test-Data header must be set.
     """
 
-    authentication_classes = []  # No auth for test-data; guarded by header
-    permission_classes = []
+    authentication_classes = [WorkerAPIKeyAuthentication]
+    permission_classes = [IsAuthenticated, WorkerInternalAPIPermission]
 
     def get(self, request, filename):
+        from django.conf import settings
+
+        # Environment gate — dev / test only (220.2.2)
+        if getattr(settings, "ENVIRONMENT", "development") not in (
+            "development",
+            "test",
+        ):
+            return Response(
+                {"error": "Not found", "code": "NOT_FOUND", "details": {}},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
         if request.headers.get("X-Internal-Test-Data") != "1":
             return Response(
                 {"error": "Not found", "code": "NOT_FOUND", "details": {}},

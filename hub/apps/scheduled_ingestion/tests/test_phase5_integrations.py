@@ -5,10 +5,11 @@ Semantic when configured. No mocks: real services.
 """
 
 import os
+import unittest
 import uuid
 
 import pytest
-from django.test import TransactionTestCase, override_settings
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
 # Force MinIO endpoint and credentials in tests so we never hit real AWS.
@@ -26,22 +27,29 @@ try:
     if not hasattr(pg_operations.DatabaseOperations.sql_flush, "_patched_for_cascade"):
         _original_sql_flush = pg_operations.DatabaseOperations.sql_flush
 
-        def _patched_sql_flush(
-            self, style, tables, *, reset_sequences=False, allow_cascade=False
-        ):
+        def _patched_sql_flush(self, style, tables, *, reset_sequences=False, allow_cascade=False):
             return _original_sql_flush(
                 self, style, tables, reset_sequences=reset_sequences, allow_cascade=True
             )
 
         _patched_sql_flush._patched_for_cascade = True
         pg_operations.DatabaseOperations.sql_flush = _patched_sql_flush
-except Exception:
-    pass
+except AttributeError:
+    # Django ORM internals changed — the flush patch is a non-critical
+    # test infrastructure helper; log and continue without it.
+    import logging
 
-from hub.apps.audit.models import AuditEvent
+    logging.getLogger(__name__).warning(
+        "sql_flush patch failed (Django internals changed) — "
+        "tests may run against non-empty tables"
+    )
+
+import contextlib
+
 from hub.apps.auth.models import APIKey
 from hub.apps.datasets.models import Dataset
 from hub.apps.files.models import File
+from hub.apps.files.storage import S3StorageClient
 from hub.apps.scheduled_ingestion.internal_auth import SCOPE_SCHEDULED_INGESTION_INTERNAL
 from hub.apps.scheduled_ingestion.models import (
     ScheduledIngestion,
@@ -50,7 +58,6 @@ from hub.apps.scheduled_ingestion.models import (
     ScheduleType,
     SourceType,
 )
-from hub.apps.files.storage import S3StorageClient
 from hub.apps.scheduled_ingestion.worker_services import process_file_for_run
 from hub.apps.tenants.models import Tenant
 from hub.apps.users.models import User, UserStatus
@@ -58,7 +65,7 @@ from hub.apps.users.models import User, UserStatus
 # TransactionTestCase flush (teardown) can exceed 300s with many tables; allow 600s so
 # test body + teardown complete (real DQ, MinIO, Semantic, DB flush).
 pytestmark = [
-    pytest.mark.django_db(transaction=True),
+    pytest.mark.django_db,
     pytest.mark.timeout(600),
 ]
 
@@ -83,7 +90,7 @@ def _create_worker_api_key(tenant, user):
     AWS_S3_ENDPOINT_URL=_TEST_S3_ENDPOINT,
     AWS_S3_USE_SSL=_TEST_S3_USE_SSL,
 )
-class ProcessFileIntegrationsTest(TransactionTestCase):
+class ProcessFileIntegrationsTest(TestCase):
     """
     Verify process-file path uses real DQ, Files, Datasets, Search, DLQ;
     Compliance and Semantic when configured. No mocks.
@@ -95,12 +102,6 @@ class ProcessFileIntegrationsTest(TransactionTestCase):
     def _fixture_teardown(cls):
         pass
 
-    def tearDown(self):
-        """Ensure DB connection is usable before teardown (avoids hang)."""
-        from django.db import connection
-        connection.ensure_connection()
-        super().tearDown()
-
     def setUp(self):
         # Detect MinIO availability so storage-dependent tests can skip when unavailable
         self._storage_available = False
@@ -110,10 +111,17 @@ class ProcessFileIntegrationsTest(TransactionTestCase):
             self._storage_available = True
         except Exception as e:
             err = str(e).lower()
-            if "invalidaccesskeyid" in err or "access key" in err:
-                pass
-            elif "connection" in err or "could not connect" in err or "name resolution" in err:
-                pass
+            if (
+                "invalidaccesskeyid" in err
+                or "access key" in err
+                or "connection" in err
+                or "could not connect" in err
+                or "name resolution" in err
+            ):
+                logging.getLogger(__name__).warning(
+                    "MinIO storage unavailable — storage-dependent tests "
+                    "will be skipped: %s", e
+                )
 
         suffix = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
@@ -151,16 +159,14 @@ class ProcessFileIntegrationsTest(TransactionTestCase):
         # TransactionTestCase teardown runs flush; ensure DB connection is open so flush does not raise "connection already closed"
         from django.db import connection
 
-        try:
+        with contextlib.suppress(Exception):
             connection.ensure_connection()
-        except Exception:
-            pass
         super().tearDown()
 
     def test_process_file_creates_file_and_dataset_and_indexes(self):
         """process_file_for_run creates File, Dataset, and indexes (Search); real services."""
         if not self._storage_available:
-            pytest.skip("MinIO storage not available in test environment")
+            raise unittest.SkipTest("MinIO storage not available in test environment")
         csv_content = b"id,name\n1,alpha\n2,beta\n"
         result = process_file_for_run(
             run_id=str(self.ingestion_run.id),
@@ -203,8 +209,10 @@ class ProcessFileIntegrationsTest(TransactionTestCase):
     def test_process_file_with_run_compliance_creates_compliance_run_when_configured(self):
         """When source_config.run_compliance is True, process_file_for_run creates a compliance run for the dataset."""
         if not self._storage_available:
-            pytest.skip("MinIO storage not available in test environment")
-        self.scheduled_ingestion.source_config["run_compliance"] = True
+            raise unittest.SkipTest("MinIO storage not available in test environment")
+        cfg = self.scheduled_ingestion.get_source_config()
+        cfg["run_compliance"] = True
+        self.scheduled_ingestion.source_config = cfg
         self.scheduled_ingestion.save(update_fields=["source_config"])
         csv_content = b"id,name\n1,alpha\n2,beta\n"
         result = process_file_for_run(
@@ -228,8 +236,10 @@ class ProcessFileIntegrationsTest(TransactionTestCase):
     def test_process_file_with_run_semantic_mapping_invokes_semantic_path(self):
         """When source_config.run_semantic_mapping is True, process_file_for_run invokes semantic mapping (non-fatal)."""
         if not self._storage_available:
-            pytest.skip("MinIO storage not available in test environment")
-        self.scheduled_ingestion.source_config["run_semantic_mapping"] = True
+            raise unittest.SkipTest("MinIO storage not available in test environment")
+        cfg = self.scheduled_ingestion.get_source_config()
+        cfg["run_semantic_mapping"] = True
+        self.scheduled_ingestion.source_config = cfg
         self.scheduled_ingestion.save(update_fields=["source_config"])
         csv_content = b"id,name\n1,alpha\n2,beta\n"
         result = process_file_for_run(
@@ -249,5 +259,5 @@ class ProcessFileIntegrationsTest(TransactionTestCase):
             resource_id=dataset.id,
             tenant=self.tenant,
         ).first()
-        if semantic is not None:
-            self.assertEqual(semantic.resource_id, dataset.id)
+        self.assertIsNotNone(semantic, "SemanticResource must be created for the dataset")
+        self.assertEqual(semantic.resource_id, dataset.id)

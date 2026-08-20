@@ -15,6 +15,7 @@ Tests use real implementations (no mocks/stubs) and follow TDD principles.
 
 import json
 import time
+import uuid
 
 import pytest
 import yaml
@@ -107,7 +108,7 @@ class ODCSExportIntegrationTest(ContractsAPITestBase):
                 self.assertEqual(response.status_code, status.HTTP_200_OK)
                 self.assertEqual(response["Content-Type"], "application/json")
 
-                data = json.loads(response.content)
+                data = response.data
                 self.assertEqual(data["apiVersion"], f"odcs.io/v{version}")
                 self.assertEqual(data["kind"], "DataContract")
                 self.assertEqual(data["id"], "test-contract-integration")
@@ -145,7 +146,7 @@ class ODCSExportIntegrationTest(ContractsAPITestBase):
             {"format": "odcs", "output_format": "json", "version": "3.0.2"},
         )
         self.assertEqual(response_json.status_code, status.HTTP_200_OK)
-        data_json = json.loads(response_json.content)
+        data_json = response_json.data
 
         # Export as YAML
         response_yaml = self.client.get(
@@ -178,7 +179,7 @@ class ODCSExportIntegrationTest(ContractsAPITestBase):
             {"format": "odcs", "output_format": "json", "version": "3.0.2"},
         )
         self.assertEqual(response_json.status_code, status.HTTP_200_OK)
-        data_json = json.loads(response_json.content)
+        data_json = response_json.data
 
         # Verify data is equivalent
         self.assertEqual(data_yaml["id"], data_json["id"])
@@ -220,11 +221,7 @@ class ODCSExportIntegrationTest(ContractsAPITestBase):
             {"format": "odcs", "output_format": "json", "version": "3.0.2"},
         )
 
-        # Should return 400 or 500 with error details (implementation returns 400 for missing data)
-        self.assertIn(
-            response.status_code,
-            [status.HTTP_400_BAD_REQUEST, status.HTTP_500_INTERNAL_SERVER_ERROR],
-        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("error", response.data)
 
     def test_export_performance_under_2s(self):
@@ -234,7 +231,7 @@ class ODCSExportIntegrationTest(ContractsAPITestBase):
         durations = []
         iterations = 10  # Run multiple iterations to get p95
 
-        for i in range(iterations):
+        for _i in range(iterations):
             start_time = time.time()
             response = self.client.get(
                 f"/api/v1/contracts/{self.contract_without_original.id}/export/",
@@ -386,8 +383,8 @@ class ODCSDownloadIntegrationTest(ContractsAPITestBase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("error", json.loads(response.content))
-        error_msg = str(json.loads(response.content)["error"]).lower()
+        self.assertIn("error", response.data)
+        error_msg = str(response.data["error"]).lower()
         self.assertIn("version", error_msg)
 
     def test_download_performance_under_2s(self):
@@ -397,7 +394,7 @@ class ODCSDownloadIntegrationTest(ContractsAPITestBase):
         durations = []
         iterations = 10  # Run multiple iterations to get p95
 
-        for i in range(iterations):
+        for _i in range(iterations):
             start_time = time.time()
             response = self.client.get(
                 f"/api/v1/contracts/{self.contract_without_original.id}/download/",
@@ -538,7 +535,7 @@ class ODCSRoundTripIntegrationTest(ContractsAPITestBase):
 
                 # Step 2: Normalize ODCS → HubContract
                 odcs_json = json.dumps(original_odcs)
-                hub_contract_dict, spec_type, spec_version, norm_status, errors, warnings = (
+                hub_contract_dict, _spec_type, _spec_version, norm_status, errors, _warnings = (
                     normalize_contract(raw_contract=odcs_json, format="json", spec_type="ODCS")
                 )
 
@@ -608,7 +605,7 @@ class ODCSRoundTripIntegrationTest(ContractsAPITestBase):
 
         # Normalize ODCS → HubContract
         odcs_json = json.dumps(original_odcs)
-        hub_contract_dict, spec_type, spec_version, norm_status, errors, warnings = (
+        hub_contract_dict, _spec_type, _spec_version, norm_status, _errors, _warnings = (
             normalize_contract(raw_contract=odcs_json, format="json", spec_type="ODCS")
         )
 
@@ -639,7 +636,7 @@ class ODCSRoundTripIntegrationTest(ContractsAPITestBase):
 
         # Normalize ODCS 3.0.2 → HubContract
         odcs_json = json.dumps(original_odcs_v302)
-        hub_contract_dict, spec_type, spec_version, norm_status, errors, warnings = (
+        hub_contract_dict, _spec_type, _spec_version, _norm_status, _errors, _warnings = (
             normalize_contract(raw_contract=odcs_json, format="json", spec_type="ODCS")
         )
 
@@ -682,7 +679,7 @@ class ODCSRoundTripIntegrationTest(ContractsAPITestBase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         # Verify unicode characters are preserved in export
-        exported_data = json.loads(response.content)
+        exported_data = response.data
         self.assertIsNotNone(exported_data)
 
     def test_export_handles_special_characters(self):
@@ -712,7 +709,7 @@ class ODCSRoundTripIntegrationTest(ContractsAPITestBase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         # Verify special characters are preserved in export
-        exported_data = json.loads(response.content)
+        exported_data = response.data
         self.assertIsNotNone(exported_data)
 
     def test_export_handles_very_large_documents(self):
@@ -806,21 +803,21 @@ class ODCSRoundTripIntegrationTest(ContractsAPITestBase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         # Verify nested structures are preserved in export
-        exported_data = json.loads(response.content)
+        exported_data = response.data
         self.assertIsNotNone(exported_data)
 
     def test_export_maintains_cross_tenant_isolation(self):
         """Test that export maintains cross-tenant isolation."""
         # Create second tenant
         tenant2 = Tenant.objects.create(
-            name="Test Tenant 2",
-            slug="test-tenant-2",
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}",
+            slug=f"test-tenant-{uuid.uuid4().hex[:8]}",
             status="ACTIVE",
             kyc_status="UNVERIFIED",
         )
 
         user2 = User.objects.create_user(
-            email="user2@example.com",
+            email=f"user2-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=tenant2,
             status=UserStatus.ACTIVE,

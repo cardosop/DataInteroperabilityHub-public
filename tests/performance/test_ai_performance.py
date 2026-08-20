@@ -3,7 +3,10 @@ Performance tests for AI API.
 
 Measures list endpoint latency. Uses real implementations - no mocks or stubs.
 """
+
 import pytest
+
+pytestmark = pytest.mark.slow
 
 from tests.performance.performance_test_base import APIPerformanceTestBase
 

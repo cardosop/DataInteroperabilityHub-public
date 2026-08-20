@@ -4,14 +4,16 @@ Unit tests for SSO Integration
 Tests for SAML and OIDC authentication.
 """
 
+import urllib.parse
+import uuid
+
 import pytest
 from django.test import TestCase
 
 from hub.apps.auth.sso import OIDCProvider, SAMLProvider, SSOService
 from hub.apps.tenants.models import Tenant, TenantConfig
-from hub.apps.users.models import User, UserStatus
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.uc("UC-AUTH-006"), pytest.mark.journey("JOURNEY-AUTH-006")]
 
 
 class SSOServiceTest(TestCase):
@@ -19,8 +21,12 @@ class SSOServiceTest(TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
+        uid = uuid.uuid4().hex[:8]
         self.tenant = Tenant.objects.create(
-            name="Test Tenant", slug="test-tenant", status="ACTIVE", kyc_status="UNVERIFIED"
+            name=f"Test Tenant {uid}",
+            slug=f"test-tenant-{uid}",
+            status="ACTIVE",
+            kyc_status="UNVERIFIED",
         )
 
         # Create tenant config with SSO
@@ -37,9 +43,11 @@ class SSOServiceTest(TestCase):
         )
 
     def test_get_saml_provider_returns_provider(self):
-        """Test getting SAML provider returns provider."""
+        """Test getting SAML provider returns SAMLProvider for the tenant."""
         provider = SSOService.get_provider(str(self.tenant.id), "SAML")
         self.assertIsNotNone(provider)
+        self.assertIsInstance(provider, SAMLProvider)
+        self.assertEqual(provider.tenant_id, str(self.tenant.id))
 
     def test_get_saml_provider_returns_saml_provider_instance(self):
         """Test getting SAML provider returns SAMLProvider instance."""
@@ -47,9 +55,11 @@ class SSOServiceTest(TestCase):
         self.assertIsInstance(provider, SAMLProvider)
 
     def test_get_oidc_provider_returns_provider(self):
-        """Test getting OIDC provider returns provider."""
+        """Test getting OIDC provider returns OIDCProvider for the tenant."""
         provider = SSOService.get_provider(str(self.tenant.id), "OIDC")
         self.assertIsNotNone(provider)
+        self.assertIsInstance(provider, OIDCProvider)
+        self.assertEqual(provider.tenant_id, str(self.tenant.id))
 
     def test_get_oidc_provider_returns_oidc_provider_instance(self):
         """Test getting OIDC provider returns OIDCProvider instance."""
@@ -57,34 +67,51 @@ class SSOServiceTest(TestCase):
         self.assertIsInstance(provider, OIDCProvider)
 
     def test_get_sso_login_url_saml_returns_url(self):
-        """Test getting SAML login URL returns URL."""
+        """SAML login URL targets the configured sso_url with expected params."""
         login_url = SSOService.get_sso_login_url(
             tenant_id=str(self.tenant.id),
             provider_type="SAML",
             redirect_uri="https://example.com/callback",
         )
-
         self.assertIsNotNone(login_url)
+        self.assertIsInstance(login_url, str)
+        parsed = urllib.parse.urlparse(login_url)
+        self.assertEqual(parsed.scheme, "https")
+        self.assertEqual(parsed.hostname, "saml.example.com")
+        self.assertEqual(parsed.path, "/sso")
+        self.assertIn("SAMLRequest", parsed.query)
 
     def test_get_sso_login_url_oidc_returns_url(self):
-        """Test getting OIDC login URL returns URL."""
+        """OIDC login URL targets the configured authorization_endpoint with
+        client_id, redirect_uri, response_type, scope, and state."""
         login_url = SSOService.get_sso_login_url(
             tenant_id=str(self.tenant.id),
             provider_type="OIDC",
             redirect_uri="https://example.com/callback",
         )
-
         self.assertIsNotNone(login_url)
+        self.assertIsInstance(login_url, str)
+        parsed = urllib.parse.urlparse(login_url)
+        self.assertEqual(parsed.scheme, "https")
+        self.assertEqual(parsed.hostname, "oidc.example.com")
+        self.assertEqual(parsed.path, "/auth")
+        qs = urllib.parse.parse_qs(parsed.query)
+        self.assertIn("client_id", qs)
+        self.assertEqual(qs["client_id"][0], "test-client-id")
+        self.assertEqual(qs["redirect_uri"][0], "https://example.com/callback")
+        self.assertEqual(qs["response_type"][0], "code")
+        self.assertIn("openid", qs["scope"][0])
 
     def test_get_sso_login_url_oidc_includes_client_id(self):
-        """Test getting OIDC login URL includes client_id."""
+        """OIDC URL client_id matches the tenant config."""
         login_url = SSOService.get_sso_login_url(
             tenant_id=str(self.tenant.id),
             provider_type="OIDC",
             redirect_uri="https://example.com/callback",
         )
-
-        self.assertIn("client_id", login_url)
+        parsed = urllib.parse.urlparse(login_url)
+        qs = urllib.parse.parse_qs(parsed.query)
+        self.assertEqual(qs["client_id"][0], "test-client-id")
 
     def test_get_sso_login_url_oidc_includes_redirect_uri(self):
         """Test getting OIDC login URL includes redirect_uri."""

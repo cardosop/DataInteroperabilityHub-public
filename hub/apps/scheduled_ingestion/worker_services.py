@@ -6,10 +6,11 @@ create File + Dataset, index, update incremental state; on failure mark_file_fai
 Same order and semantics as hub ScheduledIngestionWorkflow per-file processing.
 """
 
+import contextlib
 import hashlib
 import logging
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 from django.core.files.base import ContentFile
 from django.db import transaction
@@ -44,11 +45,11 @@ def process_file_for_run(
     file_path: str,
     file_content: bytes,
     tenant_id: str,
-    user_id: Optional[str] = None,
-    asset_id: Optional[str] = None,
-    contract_id: Optional[str] = None,
-    dq_options: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    user_id: str | None = None,
+    asset_id: str | None = None,
+    contract_id: str | None = None,
+    dq_options: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """
     Process one file for a run: validate (business rules), optional DQ, create File + Dataset,
     index, update incremental state. On permanent failure: mark_file_failed (DLQ sync at run completion).
@@ -93,10 +94,8 @@ def process_file_for_run(
         from django.contrib.auth import get_user_model
 
         User = get_user_model()
-        try:
+        with contextlib.suppress(User.DoesNotExist):
             user = User.objects.get(id=user_id)
-        except User.DoesNotExist:
-            pass
     file_validation_result = rules.validate(
         schedule=scheduled_ingestion,
         tenant=tenant,
@@ -123,10 +122,8 @@ def process_file_for_run(
     if contract_id:
         from hub.apps.contracts.models import Contract
 
-        try:
+        with contextlib.suppress(Contract.DoesNotExist):
             contract = Contract.objects.get(id=contract_id, tenant=tenant)
-        except Contract.DoesNotExist:
-            pass
     try:
         from hub.apps.dq.service_client import DQServiceClient
 
@@ -149,7 +146,7 @@ def process_file_for_run(
                     "DQ_QUALITY_BELOW_THRESHOLD",
                 )
                 raise ServiceValidationError(
-                    f"DQ quality score below threshold",
+                    "DQ quality score below threshold",
                     code="DQ_VALIDATION_ERROR",
                     details={
                         "quality_score": quality_score,
@@ -175,6 +172,112 @@ def process_file_for_run(
             _mark_permanent_failure(scheduled_ingestion, file_path, str(e), "DQ_ERROR")
             raise ServiceValidationError(str(e), code="DQ_ERROR", details={})
         logger.warning("DQ check failed (non-strict), continuing: %s", e)
+
+    # 4. Schema inference + compat check (outside transaction so audits
+    #    survive even when a ServiceValidationError rolls back the
+    #    File/Dataset atomic block below).
+    created_by = scheduled_ingestion.created_by
+    from hub.apps.assets.models import Asset, AssetStatus
+    from hub.apps.datasets.models import Dataset
+    from hub.apps.datasets.schema_inference import (
+        extract_sample_data,
+        infer_schema_from_csv,
+        infer_schema_from_json,
+        infer_schema_from_parquet,
+    )
+
+    schema_json = {}
+    try:
+        if file_format == "CSV":
+            schema_json = infer_schema_from_csv(file_content)
+        elif file_format == "JSON":
+            schema_json = infer_schema_from_json(file_content)
+        elif file_format == "PARQUET":
+            schema_json = infer_schema_from_parquet(file_content)
+        elif file_format in ("XLSX", "XLS"):
+            try:
+                from hub.apps.datasets.schema_inference import infer_schema_from_excel
+
+                schema_json = infer_schema_from_excel(file_content)
+            except (ImportError, ValueError, AttributeError) as e:
+                logger.debug(
+                    "Excel schema inference not available",
+                    extra={"error_type": type(e).__name__},
+                )
+    except (ValueError, AttributeError, TypeError) as e:
+        logger.warning(
+            "Schema inference failed",
+            extra={"file_format": file_format, "error_type": type(e).__name__},
+        )
+    except Exception as e:
+        logger.warning(
+            "Unexpected error during schema inference",
+            extra={"file_format": file_format, "error_type": type(e).__name__},
+            exc_info=True,
+        )
+    try:
+        sample_data_json = extract_sample_data(file_content, file_format)
+    except (ValueError, AttributeError, TypeError) as e:
+        logger.debug(
+            "Sample data extraction failed",
+            extra={"file_format": file_format, "error_type": type(e).__name__},
+        )
+        sample_data_json = []
+    except Exception as e:
+        logger.warning(
+            "Unexpected error during sample data extraction",
+            extra={"file_format": file_format, "error_type": type(e).__name__},
+        )
+        sample_data_json = []
+
+    # Resolve parent_version outside the transaction so the schema-
+    # compatibility check can emit an audit that survives rollback.
+    version = 1
+    parent_version = None
+    asset = scheduled_ingestion.asset
+    if asset_id:
+        with contextlib.suppress(Asset.DoesNotExist):
+            asset = Asset.objects.get(id=asset_id, tenant=tenant)
+    if asset:
+        latest = Dataset.objects.filter(tenant=tenant, asset=asset).order_by("-version").first()
+        if latest:
+            version = latest.version + 1
+            parent_version = latest
+
+    # Schema-compatibility check: if a prior version exists, verify that
+    # the new schema does not remove fields that were present before.
+    if parent_version is not None and parent_version.schema_json:
+        new_fields = set(
+            (f.get("name") or f.get("field")) for f in (schema_json.get("fields") or [])
+        )
+        old_fields = set(
+            (f.get("name") or f.get("field"))
+            for f in (parent_version.schema_json.get("fields") or [])
+        )
+        missing_fields = old_fields - new_fields
+        if missing_fields:
+            from hub.apps.audit.utils import create_audit_event
+
+            create_audit_event(
+                resource_type="scheduled_ingestion",
+                action="SCHEDULED_INGESTION_SCHEMA_INCOMPATIBLE_REJECTED",
+                actor_user=created_by,
+                tenant=tenant,
+                resource_id=str(scheduled_ingestion.id),
+                result="FAILURE",
+                details={
+                    "missing_fields": sorted(missing_fields),
+                    "prior_version": parent_version.version,
+                    "prior_dataset_id": str(parent_version.id),
+                    "audience": "TENANT_ADMIN",
+                },
+            )
+            raise ServiceValidationError(
+                "Schema incompatible: the following fields were removed "
+                f"from the prior version: {', '.join(sorted(missing_fields))}",
+                code="SCHEMA_INCOMPATIBLE",
+                details={"missing_fields": sorted(missing_fields)},
+            )
 
     # 4. Create File + Dataset (same as workflow _create_dataset_version_task)
     with transaction.atomic():
@@ -210,81 +313,110 @@ def process_file_for_run(
         file_obj.storage_path = storage_path
         file_obj.save(update_fields=["storage_path"])
 
-        schema_json = {}
-        try:
-            if file_format == "CSV":
-                schema_json = infer_schema_from_csv(file_content)
-            elif file_format == "JSON":
-                schema_json = infer_schema_from_json(file_content)
-            elif file_format == "PARQUET":
-                schema_json = infer_schema_from_parquet(file_content)
-            elif file_format in ("XLSX", "XLS"):
-                try:
-                    from hub.apps.datasets.schema_inference import infer_schema_from_excel
-
-                    schema_json = infer_schema_from_excel(file_content)
-                except (ImportError, ValueError, AttributeError) as e:
-                    logger.debug(
-                        "Excel schema inference not available",
-                        extra={"error_type": type(e).__name__},
-                    )
-        except (ValueError, AttributeError, TypeError) as e:
-            logger.warning(
-                "Schema inference failed",
-                extra={"file_format": file_format, "error_type": type(e).__name__},
-            )
-        except Exception as e:
-            logger.warning(
-                "Unexpected error during schema inference",
-                extra={"file_format": file_format, "error_type": type(e).__name__},
-                exc_info=True,
-            )
-        try:
-            sample_data_json = extract_sample_data(file_content, file_format)
-        except (ValueError, AttributeError, TypeError) as e:
-            logger.debug(
-                "Sample data extraction failed",
-                extra={"file_format": file_format, "error_type": type(e).__name__},
-            )
-            sample_data_json = []
-        except Exception as e:
-            logger.warning(
-                "Unexpected error during sample data extraction",
-                extra={"file_format": file_format, "error_type": type(e).__name__},
-            )
-            sample_data_json = []
-
         asset = scheduled_ingestion.asset
         if asset_id:
-            try:
+            with contextlib.suppress(Asset.DoesNotExist):
                 asset = Asset.objects.get(id=asset_id, tenant=tenant)
-            except Asset.DoesNotExist:
-                pass
         if not asset and scheduled_ingestion.auto_create_asset:
             asset_key = f"scheduled-ingestion-{scheduled_ingestion.id}"
-            c = 1
-            while Asset.objects.filter(tenant=tenant, key=asset_key).exists():
-                asset_key = f"scheduled-ingestion-{scheduled_ingestion.id}-{c}"
-                c += 1
-            asset = Asset.objects.create(
-                tenant=tenant,
-                key=asset_key,
-                name=scheduled_ingestion.name,
-                description=scheduled_ingestion.description
-                or f"Asset from scheduled ingestion {scheduled_ingestion.name}",
-                status=AssetStatus.DRAFT,
-                created_by=created_by,
+            # Phase 250.2.C.2 (closes Gap 4 / B2-9) — replace the
+            # raw ``Asset.objects.get_or_create`` (which bypassed
+            # business rules + plan limit + audit emission +
+            # webhook publication) with the canonical
+            # ``AssetService.create_or_get_idempotent`` so the
+            # worker path runs the same pipeline as the
+            # ``POST /assets/`` API path. RETIRED-key collisions
+            # raise ``ConflictError(code="ASSET_KEY_RETIRED")``;
+            # we mark the file as a permanent failure so the run
+            # surfaces the precise reason to ops + bumps the
+            # alerting counter.
+            from hub.apps.assets.services import AssetService
+            from hub.apps.core.services.base import (
+                ConflictError as _AssetConflictError,
             )
+            from hub.apps.core.services.base import (
+                ValidationError as _AssetValidationError,
+            )
+            from hub.apps.observability.otel_metrics import (
+                scheduled_ingestion_asset_key_retired_total,
+            )
+
+            asset_service = AssetService(
+                tenant_id=str(tenant.id),
+                user_id=str(created_by.id) if created_by else None,
+            )
+            try:
+                asset = asset_service.create_or_get_idempotent(
+                    tenant_id=str(tenant.id),
+                    user_id=str(created_by.id) if created_by else None,
+                    key=asset_key,
+                    name=scheduled_ingestion.name,
+                    description=(
+                        scheduled_ingestion.description
+                        or f"Asset from scheduled ingestion {scheduled_ingestion.name}"
+                    ),
+                    created_by=created_by,
+                )
+            except _AssetConflictError as exc:
+                # Audit-pass GAP-A: mark every ConflictError as a
+                # permanent file-failure first. The original
+                # implementation only marked ``ASSET_KEY_RETIRED``,
+                # leaving the rare ``ASSET_KEY_EXISTS`` race-recovery
+                # edge case (when the racer's row vanished between
+                # commit and re-fetch in
+                # ``create_or_get_idempotent``) without a DLQ-sync
+                # record. Now every ConflictError code lands a
+                # permanent-failure entry so the run summary always
+                # reflects the rejection.
+                _mark_permanent_failure(
+                    scheduled_ingestion,
+                    file_path,
+                    exc.message,
+                    exc.code or "ASSET_CONFLICT",
+                )
+                if exc.code == "ASSET_KEY_RETIRED":
+                    logger.warning(
+                        "scheduled_ingestion_asset_key_retired",
+                        extra={
+                            "scheduled_ingestion_id": str(scheduled_ingestion.id),
+                            "tenant_id": str(tenant.id),
+                            "asset_key": asset_key,
+                            "asset_id": exc.details.get("asset_id"),
+                        },
+                    )
+                    scheduled_ingestion_asset_key_retired_total.add(
+                        1,
+                        attributes={
+                            "scheduled_ingestion_id": str(scheduled_ingestion.id),
+                            "tenant_id": str(tenant.id),
+                        },
+                    )
+                # Re-raise as ServiceValidationError so the worker
+                # run-lifecycle treats this the same as any other
+                # business-rules / validation rejection.
+                raise ServiceValidationError(
+                    exc.message,
+                    code=exc.code,
+                    details=exc.details,
+                )
+            except _AssetValidationError as exc:
+                # Phase 250.2.C.4 — worker error shape == HTTP API
+                # error shape; the raise contract here MUST mirror
+                # ``POST /assets/`` so a downstream consumer of
+                # the run failure can handle both paths uniformly.
+                _mark_permanent_failure(
+                    scheduled_ingestion,
+                    file_path,
+                    exc.message,
+                    exc.code or "VALIDATION_ERROR",
+                )
+                raise ServiceValidationError(
+                    exc.message,
+                    code=exc.code or "VALIDATION_ERROR",
+                    details=exc.details,
+                )
             scheduled_ingestion.asset = asset
             scheduled_ingestion.save(update_fields=["asset"])
-
-        version = 1
-        parent_version = None
-        if asset:
-            latest = Dataset.objects.filter(tenant=tenant, asset=asset).order_by("-version").first()
-            if latest:
-                version = latest.version + 1
-                parent_version = latest
 
         snapshot_metadata = {}
         if dq_result:
@@ -311,6 +443,27 @@ def process_file_for_run(
         VersionHistoryManager.create_version(
             dataset=dataset, parent_version=parent_version, is_current=True
         )
+
+        # 260.7.F — empty-data warning: emit audit when row_count is 0
+        # (e.g., header-only CSV). The dataset IS created; the warning
+        # is informational so ops can spot empty-snapshot feeds.
+        if (schema_json.get("row_count_estimated") or 0) == 0:
+            from hub.apps.audit.utils import create_audit_event as _ce
+
+            _ce(
+                resource_type="scheduled_ingestion",
+                action="SCHEDULED_INGESTION_EMPTY_DATA_WARN",
+                actor_user=created_by,
+                tenant=tenant,
+                resource_id=str(dataset.id),
+                result="WARNING",
+                details={
+                    "dataset_id": str(dataset.id),
+                    "row_count": 0,
+                    "audience": "TENANT_ADMIN",
+                },
+            )
+
         if asset and scheduled_ingestion.auto_activate:
             asset.status = AssetStatus.ACTIVE
             asset.save(update_fields=["status"])
@@ -339,7 +492,7 @@ def process_file_for_run(
         )
 
         # 7. Compliance (if configured in ingestion source_config; requires created_by for job ownership)
-        source_config = scheduled_ingestion.source_config or {}
+        source_config = scheduled_ingestion.get_source_config()
         if source_config.get("run_compliance") and dataset and created_by:
             try:
                 from hub.apps.compliance.services import ComplianceService
@@ -408,7 +561,7 @@ def _mark_permanent_failure(
     scheduled_ingestion: ScheduledIngestion,
     file_path: str,
     error_message: str,
-    error_code: Optional[str] = None,
+    error_code: str | None = None,
 ) -> None:
     """Record permanent failure in ingestion state (DLQ sync at run completion)."""
     state_manager = IncrementalStateManager(scheduled_ingestion)

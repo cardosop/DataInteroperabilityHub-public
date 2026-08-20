@@ -8,9 +8,11 @@ Tests with real database and event publishing to verify:
 - Database transactions work correctly
 """
 
+import contextlib
+import uuid
+
 import pytest
 from django.test import TestCase, override_settings
-from django.utils import timezone
 
 from hub.apps.assets.models import Asset, AssetSourceType
 from hub.apps.audit.models import AuditEvent
@@ -33,9 +35,10 @@ from hub.apps.integrations.models import (
     MarketplaceSyncJob,
 )
 from hub.apps.integrations.services import MarketplaceIntegrationService
-from hub.apps.jobs.models import Job, JobStatus, JobType
+from hub.apps.jobs.models import JobStatus, JobType
 from hub.apps.tenants.models import Tenant
 from hub.apps.users.models import User, UserStatus
+from tests.utils.wait_helpers import wait_for_event_persistence
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -63,9 +66,10 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         except (ImportError, AttributeError):
             pass
 
-        self.tenant = Tenant.objects.create(name="Test Tenant", slug="test-tenant")
+        uid = uuid.uuid4().hex[:8]
+        self.tenant = Tenant.objects.create(name=f"Test Tenant {uid}", slug=f"test-tenant-{uid}")
         self.user = User.objects.create_user(
-            email="test@example.com", tenant=self.tenant, status=UserStatus.ACTIVE
+            email=f"test-{uid}@example.com", tenant=self.tenant, status=UserStatus.ACTIVE
         )
         self.service = MarketplaceIntegrationService(
             tenant_id=str(self.tenant.id), user_id=str(self.user.id), request_id="test-request-123"
@@ -163,20 +167,14 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
     def tearDown(self):
         """Clean up test connectors"""
         # Unregister test connectors
-        try:
+        with contextlib.suppress(ValueError):
             MarketplaceConnectorFactory.unregister_connector(
                 MarketplaceType.SNOWFLAKE_DATA_MARKETPLACE
             )
-        except ValueError:
-            pass
-        try:
+        with contextlib.suppress(ValueError):
             MarketplaceConnectorFactory.unregister_connector(MarketplaceType.AWS_DATA_EXCHANGE)
-        except ValueError:
-            pass
-        try:
+        with contextlib.suppress(ValueError):
             MarketplaceConnectorFactory.unregister_connector(MarketplaceType.DATABRICKS_MARKETPLACE)
-        except ValueError:
-            pass
         """Reconnect signals after test"""
         from django.db.models.signals import post_save
 
@@ -193,7 +191,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
     def test_create_connection_creates_audit_log(self):
         """Test that connection creation creates audit log"""
         # Count initial audit events
-        initial_count = AuditEvent.objects.filter(resource_type="MARKETPLACE_CONNECTION").count()
+        AuditEvent.objects.filter(resource_type="MARKETPLACE_CONNECTION").count()
 
         # Create connection
         connection = self.service.create_connection(
@@ -347,7 +345,6 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
 
     def test_delete_connection_publishes_event(self):
         """Test that connection deletion publishes event"""
-        import time
 
         # Create connection
         connection = self.service.create_connection(
@@ -366,7 +363,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         )
 
         # Wait a moment for synchronous persistence to complete
-        time.sleep(0.1)
+        wait_for_event_persistence()
 
         # Verify event was published
         events = Event.objects.filter(event_type="integration.connection.deleted").order_by(
@@ -395,7 +392,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         # Test connection with real connector
         # Note: Connector may not be available in test environment
         try:
-            result = self.service.test_connection(
+            self.service.test_connection(
                 connection_id=str(connection.id),
                 tenant_id=str(self.tenant.id),
                 user_id=str(self.user.id),
@@ -431,7 +428,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         # Test connection with real connector
         # Note: Connector may not be available in test environment
         try:
-            result = self.service.test_connection(
+            self.service.test_connection(
                 connection_id=str(connection.id),
                 tenant_id=str(self.tenant.id),
                 user_id=str(self.user.id),
@@ -470,9 +467,11 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         )
         self.assertEqual(connections.count(), 0)
 
-        # Verify no audit log was created for failed operation
+        # Verify no audit log was created for this tenant's failed operation
         audit_events = AuditEvent.objects.filter(
-            resource_type="MARKETPLACE_CONNECTION", action="CONNECTION_CREATED"
+            resource_type="MARKETPLACE_CONNECTION",
+            action="CONNECTION_CREATED",
+            tenant=self.tenant,
         )
         # Should have no events for this failed operation
         self.assertEqual(audit_events.count(), 0)
@@ -480,9 +479,13 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
     def test_tenant_isolation(self):
         """Test that connections are isolated by tenant"""
         # Create second tenant
-        tenant2 = Tenant.objects.create(name="Test Tenant 2", slug="test-tenant-2")
+        tenant2 = Tenant.objects.create(
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}", slug=f"test-tenant-{uuid.uuid4().hex[:8]}"
+        )
         user2 = User.objects.create_user(
-            email="test2@example.com", tenant=tenant2, status=UserStatus.ACTIVE
+            email=f"test2-{uuid.uuid4().hex[:8]}@example.com",
+            tenant=tenant2,
+            status=UserStatus.ACTIVE,
         )
 
         # Create connection for tenant 1
@@ -535,15 +538,9 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         )
 
         # Use real asset UUIDs so workflow validate_assets step succeeds (Asset.id is UUID)
-        asset1 = Asset.objects.create(
-            tenant=self.tenant, key="sync-asset-1", name="Sync Asset 1"
-        )
-        asset2 = Asset.objects.create(
-            tenant=self.tenant, key="sync-asset-2", name="Sync Asset 2"
-        )
-        asset3 = Asset.objects.create(
-            tenant=self.tenant, key="sync-asset-3", name="Sync Asset 3"
-        )
+        asset1 = Asset.objects.create(tenant=self.tenant, key="sync-asset-1", name="Sync Asset 1")
+        asset2 = Asset.objects.create(tenant=self.tenant, key="sync-asset-2", name="Sync Asset 2")
+        asset3 = Asset.objects.create(tenant=self.tenant, key="sync-asset-3", name="Sync Asset 3")
         asset_ids = [str(asset1.id), str(asset2.id), str(asset3.id)]
 
         sync_job = self.service.sync_assets_to_marketplace(
@@ -559,14 +556,24 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         self.assertEqual(sync_job.direction, SyncDirection.PUSH.value)
         self.assertEqual(sync_job.status, SyncStatus.PENDING.value)
         self.assertEqual(sync_job.metadata["asset_ids"], asset_ids)
+        self.assertEqual(sync_job.metadata.get("options"), {"dry_run": False})
+        self.assertEqual(sync_job.metadata.get("request_id"), "test-request-123")
 
-        # Service uses workflow engine; sync job metadata includes workflow_instance_id
+        # Service uses workflow engine; sync job metadata includes a valid workflow_instance_id
         self.assertIn("workflow_instance_id", sync_job.metadata)
+        wf_id = sync_job.metadata["workflow_instance_id"]
+        self.assertIsNotNone(wf_id, "workflow_instance_id must not be None")
+        self.assertNotEqual(wf_id, "", "workflow_instance_id must not be empty")
+        # Must be a valid UUID string (36 chars with hyphens)
+        import uuid as _uuid
+
+        try:
+            _uuid.UUID(wf_id)
+        except (ValueError, AttributeError):
+            self.fail(f"workflow_instance_id must be a valid UUID, got: {wf_id!r}")
 
         # Verify audit log (when job is created; workflow path may publish different events)
-        import time
-
-        time.sleep(0.1)  # Allow for transaction commit
+        wait_for_event_persistence()
         audit_event = (
             AuditEvent.objects.filter(
                 resource_type="MARKETPLACE_SYNC_JOB",
@@ -582,7 +589,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         self.assertEqual(audit_event.details_json["direction"], SyncDirection.PUSH.value)
 
         # Verify event was published
-        time.sleep(0.1)  # Allow for event persistence
+        wait_for_event_persistence()
         event = (
             Event.objects.filter(
                 event_type="integration.sync_job.created", data__sync_job_id=str(sync_job.id)
@@ -621,14 +628,23 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         self.assertEqual(sync_job.status, SyncStatus.PENDING.value)
         self.assertEqual(sync_job.metadata["listing_ids"], listing_ids)
         self.assertEqual(sync_job.metadata["filters"], filters)
+        self.assertEqual(sync_job.metadata.get("options"), {"create_assets": True})
+        self.assertEqual(sync_job.metadata.get("request_id"), "test-request-123")
 
-        # Service uses workflow engine; sync job metadata includes workflow_instance_id
+        # Service uses workflow engine; sync job metadata includes a valid workflow_instance_id
         self.assertIn("workflow_instance_id", sync_job.metadata)
+        wf_id = sync_job.metadata["workflow_instance_id"]
+        self.assertIsNotNone(wf_id, "workflow_instance_id must not be None")
+        self.assertNotEqual(wf_id, "", "workflow_instance_id must not be empty")
+        import uuid as _uuid
+
+        try:
+            _uuid.UUID(wf_id)
+        except (ValueError, AttributeError):
+            self.fail(f"workflow_instance_id must be a valid UUID, got: {wf_id!r}")
 
         # Verify audit log
-        import time
-
-        time.sleep(0.1)
+        wait_for_event_persistence()
         audit_event = (
             AuditEvent.objects.filter(
                 resource_type="MARKETPLACE_SYNC_JOB",
@@ -642,7 +658,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         self.assertEqual(audit_event.details_json["direction"], SyncDirection.PULL.value)
 
         # Verify event was published
-        time.sleep(0.1)
+        wait_for_event_persistence()
         event = (
             Event.objects.filter(
                 event_type="integration.sync_job.created", data__sync_job_id=str(sync_job.id)
@@ -700,7 +716,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
             direction=SyncDirection.PUSH.value,
             status=SyncStatus.PENDING.value,
         )
-        sync_job2 = MarketplaceSyncJob.objects.create(
+        MarketplaceSyncJob.objects.create(
             tenant=self.tenant,
             connection=connection2,
             direction=SyncDirection.PULL.value,
@@ -791,9 +807,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         self.assertEqual(job.status, JobStatus.CANCELLED)
 
         # Verify audit log
-        import time
-
-        time.sleep(0.1)
+        wait_for_event_persistence()
         audit_event = (
             AuditEvent.objects.filter(
                 resource_type="MARKETPLACE_SYNC_JOB",
@@ -809,7 +823,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         self.assertEqual(audit_event.details_json["reason"], "Integration test cancellation")
 
         # Verify event was published
-        time.sleep(0.1)
+        wait_for_event_persistence()
         event = (
             Event.objects.filter(
                 event_type="integration.sync_job.cancelled", data__sync_job_id=str(sync_job.id)
@@ -848,9 +862,13 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
     def test_sync_job_tenant_isolation(self):
         """Test that sync jobs are isolated by tenant."""
         # Create second tenant
-        tenant2 = Tenant.objects.create(name="Test Tenant 2", slug="test-tenant-2")
-        user2 = User.objects.create_user(
-            email="test2@example.com", tenant=tenant2, status=UserStatus.ACTIVE
+        tenant2 = Tenant.objects.create(
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}", slug=f"test-tenant-{uuid.uuid4().hex[:8]}"
+        )
+        User.objects.create_user(
+            email=f"test2-{uuid.uuid4().hex[:8]}@example.com",
+            tenant=tenant2,
+            status=UserStatus.ACTIVE,
         )
 
         connection1 = self.service.create_connection(
@@ -914,9 +932,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
             sync_metadata={"test": "metadata"},
         )
 
-        import time
-
-        time.sleep(0.1)
+        wait_for_event_persistence()
         audit_event = (
             AuditEvent.objects.filter(
                 resource_type="MARKETPLACE_MAPPING",
@@ -949,9 +965,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
             external_listing_id="listing-456",
         )
 
-        import time
-
-        time.sleep(0.1)
+        wait_for_event_persistence()
         event = (
             Event.objects.filter(
                 event_type="integration.mapping.created", data__mapping_id=str(mapping.id)
@@ -1013,7 +1027,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
             hub_asset_id=str(asset1.id),
             external_listing_id="listing-1",
         )
-        mapping2 = self.service.create_mapping(
+        self.service.create_mapping(
             connection_id=str(connection2.id),
             hub_asset_id=str(asset2.id),
             external_listing_id="listing-2",
@@ -1075,9 +1089,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         self.assertEqual(updated_mapping.sync_metadata["last_sync"], "2024-01-01")
 
         # Verify audit log
-        import time
-
-        time.sleep(0.1)
+        wait_for_event_persistence()
         audit_event = (
             AuditEvent.objects.filter(
                 resource_type="MARKETPLACE_MAPPING",
@@ -1092,7 +1104,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         self.assertIn("external_listing_id", audit_event.details_json["changes"])
 
         # Verify event was published
-        time.sleep(0.1)
+        wait_for_event_persistence()
         event = (
             Event.objects.filter(
                 event_type="integration.mapping.updated", data__mapping_id=str(mapping.id)
@@ -1132,9 +1144,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         self.assertEqual(MarketplaceMapping.objects.filter(id=mapping.id).count(), 0)
 
         # Verify audit log
-        import time
-
-        time.sleep(0.1)
+        wait_for_event_persistence()
         audit_event = (
             AuditEvent.objects.filter(
                 resource_type="MARKETPLACE_MAPPING",
@@ -1149,7 +1159,7 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
         self.assertEqual(audit_event.details_json["reason"], "Integration test deletion")
 
         # Verify event was published
-        time.sleep(0.1)
+        wait_for_event_persistence()
         event = (
             Event.objects.filter(
                 event_type="integration.mapping.deleted", data__mapping_id=str(mapping.id)
@@ -1163,9 +1173,13 @@ class MarketplaceIntegrationServiceIntegrationTest(TestCase):
     def test_mapping_tenant_isolation(self):
         """Test that mappings are isolated by tenant."""
         # Create second tenant
-        tenant2 = Tenant.objects.create(name="Test Tenant 2", slug="test-tenant-2")
-        user2 = User.objects.create_user(
-            email="test2@example.com", tenant=tenant2, status=UserStatus.ACTIVE
+        tenant2 = Tenant.objects.create(
+            name=f"Test Tenant {uuid.uuid4().hex[:8]}", slug=f"test-tenant-{uuid.uuid4().hex[:8]}"
+        )
+        User.objects.create_user(
+            email=f"test2-{uuid.uuid4().hex[:8]}@example.com",
+            tenant=tenant2,
+            status=UserStatus.ACTIVE,
         )
 
         connection1 = self.service.create_connection(

@@ -5,6 +5,7 @@
 
 export const ComplianceRunStatus = {
   PENDING: 'PENDING',
+  QUEUED: 'QUEUED',
   RUNNING: 'RUNNING',
   SUCCEEDED: 'SUCCEEDED',
   FAILED: 'FAILED',
@@ -28,11 +29,19 @@ export const RiskLevel = {
 export type RiskLevel = (typeof RiskLevel)[keyof typeof RiskLevel];
 
 export interface ComplianceColumnFinding {
-  column_name: string;
-  pii_types: string[];
-  risk_score: number;
+  column: string;
+  categories: string[];
+  match_ratio: number;
+  confidence?: string;
+  sample_matches?: number;
+  total_sampled?: number;
+  /** @deprecated Use `column` instead */
+  column_name?: string;
+  /** @deprecated Use `categories` instead */
+  pii_types?: string[];
+  /** @deprecated Use `match_ratio` instead */
+  risk_score?: number;
   regulations_affected?: string[];
-  confidence?: number;
   sample_values?: string[];
 }
 
@@ -100,7 +109,14 @@ export interface ComplianceRunResults {
     risk_score: number;
     severity: string;
     regulations_affected?: string[];
-    detection_confidence?: number;
+    /**
+     * Qualitative PII-detection confidence label from the DataContract CLI
+     * (HIGH / MEDIUM / LOW). The field was incorrectly typed as `number`
+     * previously — the backend always shipped the string label, which broke
+     * the render site in ComplianceRunResultsViewer ("Confidence: NaN%").
+     * See hub/apps/compliance/views.py:479 (renamed comment).
+     */
+    detection_confidence?: 'HIGH' | 'MEDIUM' | 'LOW' | null;
     sample_values?: string[];
   }>;
   remediation_suggestions: Array<{
@@ -131,4 +147,45 @@ export interface ComplianceRunResults {
   column_findings: ComplianceColumnFinding[];
   started_at?: string;
   completed_at?: string;
+}
+
+export interface ComplianceCrossBorderAlert {
+  id?: string;
+  regulation?: string;
+  severity?: string;
+  message?: string;
+  created_at?: string;
+  applicable?: boolean;
+  applicable_regulations?: string[];
+  regulations?: string[];
+  requires_safeguards?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ComplianceLocalisationAlert {
+  id?: string;
+  regulation?: string;
+  country?: string;
+  message?: string;
+  applicable?: boolean;
+  applicable_regulations?: string[];
+  regulations?: string[];
+  [key: string]: unknown;
+}
+
+export interface ComplianceLegalBasisViolation {
+  id: string;
+  regulation: string;
+  violation_type: string;
+  violation?: string;
+  basis?: string;
+  message: string;
+}
+
+export interface ComplianceRegulationSummaryRow {
+  regulation: string;
+  status: string;
+  alert_count: number;
+  violations?: number;
+  last_updated: string;
 }

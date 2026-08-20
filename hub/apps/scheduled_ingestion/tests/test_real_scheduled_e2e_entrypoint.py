@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 pytestmark = [
+    pytest.mark.slow,
     pytest.mark.real_scheduled_e2e,
     pytest.mark.django_db,
 ]

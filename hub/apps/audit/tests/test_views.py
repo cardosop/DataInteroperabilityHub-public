@@ -5,7 +5,7 @@ Tests cover all viewset methods: list, retrieve, export with comprehensive
 scenarios including success, failure, edge cases, and error handling.
 """
 
-import json
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -18,7 +18,19 @@ from rest_framework.test import APIClient
 from hub.apps.audit.models import AuditEvent
 from hub.apps.audit.utils import create_audit_event
 from hub.apps.tenants.models import Tenant
-from hub.apps.users.models import UserStatus
+from hub.apps.users.models import Role, UserRole, UserStatus
+
+
+def grant_role(user, tenant, name):
+    """Assign a tenant-scoped role to ``user`` idempotently.
+
+    Phase 224.3.1 — raw audit list/retrieve/export now require
+    TENANT_ADMIN or AUDITOR, so existing tests that exercise these
+    endpoints must grant an appropriate role during setup.
+    """
+    role, _ = Role.objects.get_or_create(tenant=tenant, name=name, defaults={"description": name})
+    UserRole.objects.get_or_create(user=user, tenant=tenant, role=role)
+
 
 pytestmark = pytest.mark.django_db(transaction=True)
 User = get_user_model()
@@ -47,13 +59,13 @@ class AuditEventViewSetTest(TestCase):
 
         # Create users
         self.user1 = User.objects.create_user(
-            email="viewuser1@example.com",
+            email=f"viewuser1-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant1,
             status=UserStatus.ACTIVE,
         )
         self.user2 = User.objects.create_user(
-            email="viewuser2@example.com",
+            email=f"viewuser2-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=self.tenant2,
             status=UserStatus.ACTIVE,
@@ -61,11 +73,18 @@ class AuditEventViewSetTest(TestCase):
 
         # Create platform admin
         self.platform_admin = User.objects.create_user(
-            email="viewadmin@example.com",
+            email=f"viewadmin-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             is_platform_admin=True,
             status=UserStatus.ACTIVE,
         )
+
+        # Phase 224.3.1: raw audit endpoints require AUDITOR/TENANT_ADMIN.
+        # user1 tests tenant-scoped read behavior, user2 lives on tenant2 and
+        # only appears in negative/platform-admin assertions here, but grant
+        # the role anyway so either may be used as an authenticated caller.
+        grant_role(self.user1, self.tenant1, "AUDITOR")
+        grant_role(self.user2, self.tenant2, "AUDITOR")
 
         # Create audit events
         self.event1 = create_audit_event(
@@ -310,9 +329,19 @@ class AuditEventViewSetTest(TestCase):
 
         response = self.client.get("/api/v1/audit/audit-events/")
         results = response.data["results"]
+        self.assertGreater(len(results), 1, "Expected at least 2 events to verify ordering")
 
         # First event should be the newest
         self.assertEqual(results[0]["id"], str(newer_event.id))
+
+        # Verify full descending order: each timestamp must be >= the next
+        for i in range(len(results) - 1):
+            self.assertGreaterEqual(
+                results[i]["timestamp"],
+                results[i + 1]["timestamp"],
+                f"Events at indices {i} and {i + 1} are not in descending "
+                f"order: {results[i]['timestamp']} < {results[i + 1]['timestamp']}",
+            )
 
     # ========== RETRIEVE TESTS ==========
 
@@ -448,8 +477,18 @@ class AuditEventViewSetTest(TestCase):
         )
 
         # Verify all returned events match the filter
-        if response.data:
-            self.assertEqual(response.data[0]["resource_type"], "ASSET")
+        self.assertGreater(
+            len(response.data),
+            0,
+            "Expected at least one result for ASSET resource_type filter",
+        )
+        for i, event in enumerate(response.data):
+            self.assertEqual(
+                event["resource_type"],
+                "ASSET",
+                f"Event at index {i} has resource_type={event.get('resource_type')!r}, "
+                f"expected 'ASSET'",
+            )
 
     def test_export_audit_events_csv_returns_200(self):
         """Test exporting audit events as CSV returns 200."""
@@ -505,54 +544,53 @@ class AuditEventViewSetTest(TestCase):
 
         self.assertIn("Resource Type", lines[0])
 
-    def test_export_audit_events_size_limit_exceeded_returns_400(self):
-        """Test exporting audit events exceeding size limit returns 400."""
-        self.client.force_authenticate(user=self.user1)
+    def _create_bulk_audit_events(self, count):
+        """Create *count* audit events via bulk_create (fast)."""
+        from hub.apps.audit.models import AuditEvent
 
-        # Create many events (more than limit)
-        for i in range(10001):
-            create_audit_event(
+        events = [
+            AuditEvent(
                 resource_type="TEST",
                 action=f"TEST_ACTION_{i}",
                 actor_user=self.user1,
                 tenant=self.tenant1,
+                result="SUCCESS",
             )
+            for i in range(count)
+        ]
+        AuditEvent.objects.bulk_create(events, batch_size=2000)
 
-        response = self.client.get("/api/v1/audit/audit-events/export/?format=json")
+    def test_export_audit_events_size_limit_exceeded_returns_400(self):
+        """Test exporting audit events exceeding size limit returns 400."""
+        self.client.force_authenticate(user=self.user1)
+        self._create_bulk_audit_events(10001)
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        response = self.client.get(
+            "/api/v1/audit/audit-events/export/?format=json",
+        )
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
 
     def test_export_audit_events_size_limit_exceeded_has_error_key(self):
         """Test exporting audit events exceeding size limit has error key."""
         self.client.force_authenticate(user=self.user1)
+        self._create_bulk_audit_events(10001)
 
-        # Create many events (more than limit)
-        for i in range(10001):
-            create_audit_event(
-                resource_type="TEST",
-                action=f"TEST_ACTION_{i}",
-                actor_user=self.user1,
-                tenant=self.tenant1,
-            )
-
-        response = self.client.get("/api/v1/audit/audit-events/export/?format=json")
-
+        response = self.client.get(
+            "/api/v1/audit/audit-events/export/?format=json",
+        )
         self.assertIn("error", response.data)
 
     def test_export_audit_events_size_limit_error_message(self):
         """Test exporting audit events size limit error message."""
         self.client.force_authenticate(user=self.user1)
+        self._create_bulk_audit_events(10001)
 
-        # Create many events (more than limit)
-        for i in range(10001):
-            create_audit_event(
-                resource_type="TEST",
-                action=f"TEST_ACTION_{i}",
-                actor_user=self.user1,
-                tenant=self.tenant1,
-            )
-
-        response = self.client.get("/api/v1/audit/audit-events/export/?format=json")
+        response = self.client.get(
+            "/api/v1/audit/audit-events/export/?format=json",
+        )
 
         self.assertIn("maximum", response.data["error"].lower())
 
@@ -573,10 +611,20 @@ class AuditEventViewSetTest(TestCase):
         self.assertNotIn(str(self.event3.id), event_ids)
 
     def test_export_audit_events_platform_admin_sees_all(self):
-        """Test that platform admin export includes all events."""
+        """Test that platform admin export includes events from all tenants."""
         self.client.force_authenticate(user=self.platform_admin)
 
-        response = self.client.get("/api/v1/audit/audit-events/export/?format=json")
+        # Scope to a recent date range to avoid hitting the 10k export cap
+        # when running with --reuse-db accumulated data.
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        since = (timezone.now() - timedelta(hours=1)).isoformat()
+        response = self.client.get(
+            f"/api/v1/audit/audit-events/export/?format=json&start_date={since}"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
         event_ids = [event["id"] for event in response.data]
 
         self.assertIn(str(self.event1.id), event_ids)

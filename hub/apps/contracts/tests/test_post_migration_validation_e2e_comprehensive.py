@@ -12,16 +12,14 @@ Tests verify that the system continues to work correctly after migrations and co
 """
 
 import json
+
+import pytest
+from django.conf import settings as _settings
 import uuid
 
 from django.db import transaction
 from rest_framework import status
 
-from hub.apps.contracts.linking_validation import (
-    validate_odcs_to_odps_link,
-    validate_odps_to_odcs_link,
-    validate_referential_integrity,
-)
 from hub.apps.contracts.management.commands.migrate_contracts_to_odps import (
     Command as MigrateCommand,
 )
@@ -33,7 +31,7 @@ from hub.apps.contracts.models import (
     OriginalFormat,
     OriginalSpecType,
 )
-from hub.apps.contracts.normalization import normalize_contract, parse_contract
+from hub.apps.contracts.normalization import normalize_contract
 from hub.apps.contracts.spec_detection import detect_spec_type
 from hub.apps.contracts.tests.test_base import ContractsAPITestBase
 from hub.apps.tenants.models import KYCStatus, Tenant, TenantStatus
@@ -221,6 +219,14 @@ class PostMigrationValidationE2EComprehensiveTest(ContractsAPITestBase):
         self.assertEqual(response_data["original_spec_type"], OriginalSpecType.ODCS)
         self.assertEqual(response_data["original_spec_version"], "3.0.2")
 
+    @pytest.mark.skipif(
+        _settings.HUB_CORE_ONLY,
+        reason=(
+            "Product-First flow runs the paid marketplace "
+            "ProductCreationWorkflow — core-only returns "
+            "FEATURE_NOT_AVAILABLE (404) by design."
+        ),
+    )
     def test_odps_contract_creation_still_works(self):
         """Test that ODPS contract creation still works after code removal"""
         odps_data = create_valid_odps_4_1()
@@ -249,8 +255,8 @@ class PostMigrationValidationE2EComprehensiveTest(ContractsAPITestBase):
             detected_spec_type,
             detected_spec_version,
             norm_status,
-            norm_errors,
-            norm_warnings,
+            _norm_errors,
+            _norm_warnings,
         ) = normalize_contract(raw_contract=odcs_raw, format="JSON")
 
         # Should succeed
@@ -298,6 +304,14 @@ class PostMigrationValidationE2EComprehensiveTest(ContractsAPITestBase):
         self.assertTrue(len(contract.normalization_warnings) > 0)
         self.assertIn("migrated", contract.normalization_warnings[0].lower())
 
+    @pytest.mark.skipif(
+        _settings.HUB_CORE_ONLY,
+        reason=(
+            "Product-First flow runs the paid marketplace "
+            "ProductCreationWorkflow — core-only returns "
+            "FEATURE_NOT_AVAILABLE (404) by design."
+        ),
+    )
     def test_odcs_to_odps_migration_creates_links(self):
         """Test that ODCS to ODPS migration creates correct bidirectional links"""
         # Create ODCS contract with marketplace metadata
@@ -392,6 +406,14 @@ class PostMigrationValidationE2EComprehensiveTest(ContractsAPITestBase):
         self.assertIn(str(contract1.id), contract_ids)
         self.assertIn(str(contract2.id), contract_ids)
 
+    @pytest.mark.skipif(
+        _settings.HUB_CORE_ONLY,
+        reason=(
+            "Product-First flow runs the paid marketplace "
+            "ProductCreationWorkflow — core-only returns "
+            "FEATURE_NOT_AVAILABLE (404) by design."
+        ),
+    )
     def test_contract_filtering_still_works(self):
         """Test that contract filtering still works after code removal"""
         # Create ODCS and ODPS contracts
@@ -400,7 +422,7 @@ class PostMigrationValidationE2EComprehensiveTest(ContractsAPITestBase):
         odcs_raw = json.dumps(odcs_data)
         odps_raw = json.dumps(odps_data)
 
-        odcs_contract = self.contract_service.create_contract(
+        self.contract_service.create_contract(
             original_raw=odcs_raw, original_format=OriginalFormat.JSON, user_id=str(self.user.id)
         )
 
@@ -422,6 +444,14 @@ class PostMigrationValidationE2EComprehensiveTest(ContractsAPITestBase):
         odcs_contracts = [c for c in results if c["original_spec_type"] == OriginalSpecType.ODCS]
         self.assertTrue(len(odcs_contracts) > 0)
 
+    @pytest.mark.skipif(
+        _settings.HUB_CORE_ONLY,
+        reason=(
+            "Product-First flow runs the paid marketplace "
+            "ProductCreationWorkflow — core-only returns "
+            "FEATURE_NOT_AVAILABLE (404) by design."
+        ),
+    )
     def test_contract_linking_still_works(self):
         """Test that contract linking still works after code removal"""
         # Create ODCS contract
@@ -476,6 +506,14 @@ class PostMigrationValidationE2EComprehensiveTest(ContractsAPITestBase):
 
     # ========== TESTS FOR MIGRATION RESULTS CORRECTNESS ==========
 
+    @pytest.mark.skipif(
+        _settings.HUB_CORE_ONLY,
+        reason=(
+            "Product-First flow runs the paid marketplace "
+            "ProductCreationWorkflow — core-only returns "
+            "FEATURE_NOT_AVAILABLE (404) by design."
+        ),
+    )
     def test_migration_validator_validates_links(self):
         """Test that migration validator correctly validates bidirectional links"""
         # Create ODCS contract
@@ -588,6 +626,14 @@ class PostMigrationValidationE2EComprehensiveTest(ContractsAPITestBase):
             # Pricing plans and access methods may or may not be preserved
             # The test verifies that marketplace metadata structure is preserved
 
+    @pytest.mark.skipif(
+        _settings.HUB_CORE_ONLY,
+        reason=(
+            "Product-First flow runs the paid marketplace "
+            "ProductCreationWorkflow — core-only returns "
+            "FEATURE_NOT_AVAILABLE (404) by design."
+        ),
+    )
     def test_migration_validator_detects_data_loss(self):
         """Test that migration validator detects data loss"""
         # Create ODCS contract
@@ -652,7 +698,7 @@ class PostMigrationValidationE2EComprehensiveTest(ContractsAPITestBase):
                     result = report.validation_results[0]
                     if result.is_migrated:
                         # Check if data loss is detected
-                        data_comparison = result.data_comparison
+                        pass
                         # Note: Marketplace section removal might be detected
                         # depending on validator implementation
 
@@ -796,7 +842,7 @@ class PostMigrationValidationE2EComprehensiveTest(ContractsAPITestBase):
 
         User = get_user_model()
         user2 = User.objects.create_user(
-            email="migration-validator-test-2@example.com",
+            email=f"migration-validator-test-2-{uuid.uuid4().hex[:8]}@example.com",
             password="testpass123",
             tenant=tenant2,
             status=UserStatus.ACTIVE,
