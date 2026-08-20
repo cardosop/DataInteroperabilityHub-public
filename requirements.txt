@@ -83,7 +83,7 @@ drf-spectacular>=0.27.0
 
 # WebSocket Support
 channels>=4.0.0
-channels-redis>=4.2.0
+channels-redis>=4.3.0
 django-filter>=23.0
 
 # Payment Processing
