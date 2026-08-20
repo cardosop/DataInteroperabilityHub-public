@@ -27,7 +27,7 @@ pip-audit>=2.6.1
 
 # Testing Utilities
 factory-boy>=3.3.0
-pytest-timeout>=2.2.0
+pytest-timeout>=2.4.0
 faker>=20.0.0
 freezegun>=1.4.0
 locust>=2.17.0
