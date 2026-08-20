@@ -16,7 +16,7 @@ redis>=5.0.0
 
 # GraphQL
 strawberry-graphql[django]>=0.287.0
-graphene-django>=3.2.0
+graphene-django>=3.2.3
 
 # Authentication & Security
 PyJWT>=2.8.0
