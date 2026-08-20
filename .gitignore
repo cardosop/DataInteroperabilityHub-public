@@ -1,4 +1,11 @@
 openspec/
+# The ACTIVE change is source-of-truth documentation — track it (the
+# rest of the openspec tree stays local-only). Prevents the repeated
+# "ignored file" friction when committing change records.
+!openspec/
+!openspec/changes/
+!openspec/changes/preprod01/
+openspec/changes/preprod01/tasks.md.bak
 InputDocs/
 AGENTS.md
 .cursor/
