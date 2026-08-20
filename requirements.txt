@@ -39,7 +39,7 @@ opentelemetry-instrumentation-django>=0.42b0
 opentelemetry-instrumentation-requests>=0.42b0  # Required for HTTP request tracing
 opentelemetry-instrumentation-httpx>=0.42b0  # Required for HTTPX client tracing
 # Jaeger exporter removed: conflicts with opentelemetry-proto (protobuf>=5) and googleapis-common-protos (protobuf<5). Use OTLP for tracing.
-opentelemetry-exporter-otlp>=1.20.0  # OTLP exporter for tracing (Jaeger can ingest OTLP)
+opentelemetry-exporter-otlp>=1.44.0  # OTLP exporter for tracing (Jaeger can ingest OTLP)
 opentelemetry-exporter-prometheus>=0.60b0
 
 # Error Tracking
