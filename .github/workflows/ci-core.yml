@@ -34,7 +34,7 @@ jobs:
           python scripts/check_core_boundary.py --check-guards
           python scripts/check_core_boundary.py --check-guards --check-guard-growth
       - name: gitleaks
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
